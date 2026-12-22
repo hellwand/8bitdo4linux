@@ -56,6 +56,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
+- The controller picture lights the profile LEDs as the controller does: profile 2 is LEDs 1 and 2,
+  presumably profile 3 all three, not checked yet (it lit only the profile's own LED).
 - The Sticks & Triggers sliders stop where the other one is (dead zone at the outer limit, limit at
   the dead zone) instead of failing on Apply. Motion: "Steers" no longer offers "Off" while motion
   control is on (the switch covers it; a profile with motion off still shows "Off"). The macro upload

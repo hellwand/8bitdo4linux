@@ -339,7 +339,7 @@ struct ArtState {
     highlight: Vec<Button>,
     on_select: Option<OnSelect>,
     /// Rasterised art: (view, dark, pixel width, pixel height) and the picture.
-    /// Active profile 0..2: its LED is lit in the front view; `None` lights none.
+    /// Active profile 0..2: LEDs 1 to N are lit in the front view; `None` lights none.
     active_profile: Option<usize>,
     cache: Option<(RasterKey, Option<Pixbuf>)>,
 }
@@ -549,7 +549,7 @@ impl Art {
         }
     }
 
-    /// Which profile is active on the controller (its LED lights up in the front view).
+    /// Which profile is active on the controller (LEDs 1 to N light up in the front view).
     pub fn set_active_profile(&self, slot: Option<usize>) {
         self.st.borrow_mut().active_profile = slot.filter(|s| *s < PROFILE_LEDS.len());
         self.area.queue_draw();
@@ -594,15 +594,24 @@ impl Art {
     }
 }
 
+/// The LEDs (0-based) lit for active profile `slot` (0-based): the controller counts up.
+fn lit_leds(slot: usize) -> std::ops::Range<usize> {
+    0..(slot + 1).min(PROFILE_LEDS.len())
+}
+
 fn raster(view: View, dark: bool, led: Option<usize>, w: i32, h: i32) -> Option<Pixbuf> {
     let mut bytes = glib::Bytes::from_static(svg_bytes(view, dark));
     if let (View::Front, Some(n)) = (view, led) {
-        // Light the LED of the active profile by recolouring its element.
+        // Light the LEDs as the controller does: profile N lights LEDs 1 to N (checked on the
+        // hardware: profile 1 = LED 1, profile 2 = LEDs 1 and 2, no profile = all off).
         let d = usize::from(dark);
-        let svg = String::from_utf8_lossy(&bytes).replace(
-            &format!("fill=\"{}\" id=\"led-{}\"", LED_OFF[d], n + 1),
-            &format!("fill=\"{}\" id=\"led-{}\"", LED_ON[d], n + 1),
-        );
+        let mut svg = String::from_utf8_lossy(&bytes).into_owned();
+        for i in lit_leds(n) {
+            svg = svg.replace(
+                &format!("fill=\"{}\" id=\"led-{}\"", LED_OFF[d], i + 1),
+                &format!("fill=\"{}\" id=\"led-{}\"", LED_ON[d], i + 1),
+            );
+        }
         bytes = glib::Bytes::from_owned(svg.into_bytes());
     }
     let stream = gio::MemoryInputStream::from_bytes(&bytes);
@@ -642,13 +651,13 @@ fn draw(area: &gtk::DrawingArea, cr: &cairo::Context, w: i32, h: i32, st: &mut A
     }
     cr.scale(k, k);
     let px = 1.0 / k;
-    if let (View::Front, Some(n)) = (st.view, st.active_profile)
-        && let Some((x, y)) = PROFILE_LEDS.get(n)
-    {
-        // A soft glow around the lit LED.
-        cr.arc(*x, *y, 11.0, 0.0, std::f64::consts::TAU);
-        cr.set_source_rgba(accent.0, accent.1, accent.2, 0.30);
-        let _ = cr.fill();
+    if let (View::Front, Some(n)) = (st.view, st.active_profile) {
+        // A soft glow around each lit LED.
+        for (x, y) in lit_leds(n).filter_map(|i| PROFILE_LEDS.get(i)) {
+            cr.arc(*x, *y, 11.0, 0.0, std::f64::consts::TAU);
+            cr.set_source_rgba(accent.0, accent.1, accent.2, 0.30);
+            let _ = cr.fill();
+        }
     }
 
     let v = st.art.view(st.view);
@@ -701,6 +710,15 @@ mod tests {
     use super::*;
 
     const VIEWS: [View; 3] = [View::Front, View::Back, View::Top];
+
+    /// The picture must match what the user sees on the controller: profile 2 lights LEDs 1 and 2
+    /// (seen on the hardware), not LED 2 alone.
+    #[test]
+    fn profile_leds_count_up_like_the_controller() {
+        assert_eq!(lit_leds(0).collect::<Vec<_>>(), [0]);
+        assert_eq!(lit_leds(1).collect::<Vec<_>>(), [0, 1]);
+        assert_eq!(lit_leds(2).collect::<Vec<_>>(), [0, 1, 2]);
+    }
 
     #[test]
     fn every_button_has_a_key_in_some_view() {

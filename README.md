@@ -113,7 +113,7 @@ the controller. Settings pages are edited locally and written with **Apply** (or
 **Revert**); a dot in the sidebar marks unsaved changes. A slot that was never written is edited
 from the factory defaults and created ("Profile N") by its first Apply. Lighting and motion belong to
 the controller, not to a profile slot. The controller picture (front, back and top view; artwork and
-generator in `crates/app/data/art`) lights the LED of the active profile.
+generator in `crates/app/data/art`) lights the profile LEDs as the controller does (profile 2: LEDs 1 and 2).
 
 To try it without hardware or root, run the mock daemon, which keeps a profile set in memory:
 
