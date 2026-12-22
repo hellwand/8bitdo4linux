@@ -3,7 +3,7 @@
 //!
 //! Editing model: every settings page edits a local copy; nothing is written until the page's
 //! "Apply" is pressed (flash writes are slow and wear the memory, so no write per change). A page
-//! with unsaved changes shows a dot in the sidebar and a bar with "Revert" and "Apply". Pages that
+//! with unsaved changes shows a dot in the sidebar and, in the status bar, "Revert" and "Apply". Pages that
 //! act directly (profiles, macros) ask for confirmation where it matters.
 
 use crate::art::{Art, View};
@@ -81,6 +81,34 @@ fn guard_body(titles: &[&str]) -> String {
     } else {
         format!("Your changes on {names} are not written to the controller yet.")
     }
+}
+
+/// What the one status bar at the bottom shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Status {
+    Busy,
+    Unsaved,
+    Saved,
+    Idle,
+}
+
+/// Busy wins because the page is locked and the write's progress is what matters; unsaved edits
+/// win over the "Saved" note, which must never hide the Apply button of a page edited since.
+fn status_state(busy: bool, unsaved: bool, recently_saved: bool) -> Status {
+    if busy {
+        Status::Busy
+    } else if unsaved {
+        Status::Unsaved
+    } else if recently_saved {
+        Status::Saved
+    } else {
+        Status::Idle
+    }
+}
+
+/// The idle line: parts that are unknown are left out.
+fn idle_line(parts: &[&str]) -> String {
+    parts.iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(" \u{b7} ")
 }
 
 type Hook = Box<dyn Fn(&Rc<Ctl>)>;
@@ -181,18 +209,25 @@ pub struct Ctl {
     /// The controller disappeared from the state (set by the window).
     pub gone: Cell<bool>,
     busy: Cell<bool>,
-    unsaved: gtk::Label,
+    /// The status bar: constant height, its text is a live region.
+    status: gtk::Label,
+    status_icon: gtk::Image,
+    status_spinner: gtk::Spinner,
+    status_end: gtk::Stack,
+    busy_text: RefCell<String>,
+    /// Connection and battery of the idle line (set by [`DeviceView::update`]).
+    device_info: RefCell<(String, String)>,
+    cur_dirty: Cell<bool>,
+    recently_saved: Cell<bool>,
+    saved_gen: Cell<u32>,
     slot_chosen: Cell<bool>,
     syncing: Cell<bool>,
     current: RefCell<&'static str>,
     // chrome
     banner: adw::Banner,
-    busy_box: gtk::Revealer,
-    busy_label: gtk::Label,
     busy_bar: gtk::ProgressBar,
     content_area: gtk::Box,
     stack: gtk::Stack,
-    apply_bar: gtk::Revealer,
     slot_drop: gtk::DropDown,
     active_menu: gtk::MenuButton,
     /// The menu button's text; ellipsized so the header fits narrow windows (full text in the tooltip).
@@ -228,17 +263,80 @@ impl Ctl {
         self.multi.get().then(|| self.dev_id.borrow().clone())
     }
 
-    fn set_busy(&self, on: bool, text: &str) {
+    pub fn set_busy(&self, on: bool, text: &str) {
         self.busy.set(on);
-        self.busy_label.set_text(text);
+        *self.busy_text.borrow_mut() = text.to_owned();
         self.busy_bar.set_fraction(0.0);
-        self.busy_box.set_reveal_child(on);
         self.content_area.set_sensitive(!on);
-        for w in
-            [self.apply_bar.upcast_ref::<gtk::Widget>(), self.slot_drop.upcast_ref(), self.active_menu.upcast_ref()]
-        {
+        for w in [self.slot_drop.upcast_ref::<gtk::Widget>(), self.active_menu.upcast_ref()] {
             w.set_sensitive(!on);
         }
+        self.refresh_status();
+    }
+
+    /// Shows "Saved to the controller." in the status bar for a few seconds.
+    fn show_saved(self: &Rc<Self>) {
+        self.recently_saved.set(true);
+        let n = self.saved_gen.get().wrapping_add(1);
+        self.saved_gen.set(n);
+        self.refresh_status();
+        let c = Rc::downgrade(self);
+        glib::timeout_add_local_once(std::time::Duration::from_secs(3), move || {
+            if let Some(c) = c.upgrade()
+                && c.saved_gen.get() == n
+            {
+                c.recently_saved.set(false);
+                c.refresh_status();
+            }
+        });
+    }
+
+    /// Picks what the status bar shows (see [`status_state`]); its height never changes.
+    fn refresh_status(&self) {
+        let state = status_state(self.busy.get(), self.cur_dirty.get(), self.recently_saved.get());
+        let key = *self.current.borrow();
+        let text = match state {
+            Status::Busy => format!("{}\u{2026}", self.busy_text.borrow().trim_end_matches('\u{2026}')),
+            Status::Unsaved => {
+                let new_profile = SECTIONS.iter().any(|s| s.key == key && s.per_profile) && !self.slot_valid();
+                format!(
+                    "Unsaved changes on {}{}",
+                    section_title(key),
+                    if new_profile { " (new profile, not on the controller yet)" } else { "" }
+                )
+            }
+            Status::Saved => "Saved to the controller.".to_owned(),
+            Status::Idle => {
+                let active = self.list.borrow().as_ref().map(|l| usize::from(l.cur_slot)).map(|s| {
+                    if s < 3 {
+                        let name =
+                            self.list.borrow().as_ref().and_then(|l| l.slots.get(s).and_then(|i| i.name.clone()));
+                        format!("{} active", model::slot_title(s, name.as_deref(), true))
+                    } else {
+                        "No profile active".to_owned()
+                    }
+                });
+                let info = self.device_info.borrow();
+                idle_line(&[active.as_deref().unwrap_or(""), &info.0, &info.1])
+            }
+        };
+        self.status.set_text(&text);
+        self.status.set_tooltip_text(Some(&text));
+        let icon = match state {
+            Status::Unsaved => Some("document-edit-symbolic"),
+            Status::Saved => Some("object-select-symbolic"),
+            _ => None,
+        };
+        self.status_spinner.set_visible(state == Status::Busy);
+        self.status_icon.set_visible(icon.is_some());
+        if let Some(i) = icon {
+            self.status_icon.set_icon_name(Some(i));
+        }
+        self.status_end.set_visible_child_name(match state {
+            Status::Busy => "busy",
+            Status::Unsaved => "unsaved",
+            _ => "none",
+        });
     }
 
     /// Runs requests in order on a worker; shows busy state and progress; `then` gets the results.
@@ -264,7 +362,8 @@ impl Ctl {
                 match msg {
                     JobMsg::Progress(p) => {
                         let text = p.message.clone().unwrap_or_else(|| label.clone());
-                        ctl.busy_label.set_text(&text);
+                        *ctl.busy_text.borrow_mut() = text;
+                        ctl.refresh_status();
                         match p.fraction() {
                             Some(f) => ctl.busy_bar.set_fraction(f),
                             None => ctl.busy_bar.pulse(),
@@ -547,13 +646,8 @@ impl Ctl {
         let key = *self.current.borrow();
         let pages = self.edit_pages.borrow();
         let cur_dirty = pages.iter().any(|p| p.key == key && p.dirty.get());
-        self.apply_bar.set_reveal_child(cur_dirty);
-        let new_profile = SECTIONS.iter().any(|s| s.key == key && s.per_profile) && !self.slot_valid();
-        self.unsaved.set_text(if new_profile {
-            "Unsaved changes. This profile has not been saved to the controller yet."
-        } else {
-            "Unsaved changes"
-        });
+        self.cur_dirty.set(cur_dirty);
+        self.refresh_status();
         for (k, dot) in self.dots.borrow().iter() {
             dot.set_visible(pages.iter().any(|p| p.key == *k && p.dirty.get()));
         }
@@ -664,13 +758,13 @@ impl Ctl {
                 .filter_map(|r| r.as_ref().ok())
                 .filter_map(|v| commands::parse_write_result(v).ok())
                 .any(|w| !w.verified);
-            ctl.toast(if unverified {
-                "Saved, but reading the controller back did not confirm every value."
-            } else {
-                "Saved to the controller."
-            });
             page.dirty.set(false);
             ctl.update_chrome();
+            if unverified {
+                ctl.toast("Saved, but reading the controller back did not confirm every value.");
+            } else {
+                ctl.show_saved();
+            }
             next(ctl);
         });
     }
@@ -840,38 +934,36 @@ impl DeviceView {
     pub fn new(window: &adw::ApplicationWindow, path: PathBuf, dev: &Device, multi: bool) -> DeviceView {
         let stack = gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).build();
         let banner = adw::Banner::builder().use_markup(true).build();
-        let busy_label =
-            gtk::Label::builder().xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build();
         let busy_bar = gtk::ProgressBar::builder().valign(gtk::Align::Center).width_request(160).build();
-        let spinner = gtk::Spinner::builder().spinning(true).build();
-        let busy_inner =
-            gtk::Box::builder().spacing(12).margin_top(8).margin_bottom(8).margin_start(12).margin_end(12).build();
-        busy_inner.append(&spinner);
-        busy_inner.append(&busy_label);
-        busy_inner.append(&busy_bar);
-        busy_inner.add_css_class("toolbar");
-        let busy_box =
-            gtk::Revealer::builder().child(&busy_inner).transition_type(gtk::RevealerTransitionType::SlideDown).build();
-        busy_box.update_property(&[gtk::accessible::Property::Label("Working")]);
-
+        let spinner = gtk::Spinner::builder().spinning(true).visible(false).build();
+        let status_icon = gtk::Image::builder().visible(false).build();
+        let status = gtk::Label::builder()
+            .xalign(0.0)
+            .hexpand(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .accessible_role(gtk::AccessibleRole::Status)
+            .build();
         let revert_btn = gtk::Button::with_label("Revert");
         let apply_btn = gtk::Button::builder().label("Apply").css_classes(["suggested-action"]).build();
-        let unsaved = gtk::Label::builder()
-            .label("Unsaved changes")
-            .hexpand(true)
-            .xalign(0.0)
-            .wrap(true)
-            .css_classes(["heading"])
+        let buttons = gtk::Box::builder().spacing(8).build();
+        buttons.append(&revert_btn);
+        buttons.append(&apply_btn);
+        // Homogeneous: the bar is as high as its tallest state (the buttons) in every state.
+        let status_end = gtk::Stack::builder()
+            .transition_type(gtk::StackTransitionType::Crossfade)
+            .hhomogeneous(false)
+            .vhomogeneous(true)
             .build();
-        let apply_inner =
+        status_end.add_named(&gtk::Box::new(gtk::Orientation::Horizontal, 0), Some("none"));
+        status_end.add_named(&busy_bar, Some("busy"));
+        status_end.add_named(&buttons, Some("unsaved"));
+        let status_inner =
             gtk::Box::builder().spacing(8).margin_top(8).margin_bottom(8).margin_start(12).margin_end(12).build();
-        apply_inner.append(&gtk::Image::from_icon_name("document-edit-symbolic"));
-        apply_inner.append(&unsaved);
-        apply_inner.append(&revert_btn);
-        apply_inner.append(&apply_btn);
-        apply_inner.add_css_class("toolbar");
-        let apply_bar =
-            gtk::Revealer::builder().child(&apply_inner).transition_type(gtk::RevealerTransitionType::SlideUp).build();
+        status_inner.append(&spinner);
+        status_inner.append(&status_icon);
+        status_inner.append(&status);
+        status_inner.append(&status_end);
+        status_inner.add_css_class("toolbar");
 
         let slot_model = gtk::StringList::new(&[]);
         let slot_drop = gtk::DropDown::builder()
@@ -908,11 +1000,10 @@ impl DeviceView {
         header.pack_end(&active_menu);
         let overlay_col = gtk::Box::new(gtk::Orientation::Vertical, 0);
         overlay_col.append(&banner);
-        overlay_col.append(&busy_box);
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&header);
         toolbar.add_top_bar(&overlay_col);
-        toolbar.add_bottom_bar(&apply_bar);
+        toolbar.add_bottom_bar(&status_inner);
         let toasts = adw::ToastOverlay::new();
         toolbar.set_content(Some(&content_area));
         toasts.set_child(Some(&toolbar));
@@ -938,17 +1029,22 @@ impl DeviceView {
             chrome_listeners: RefCell::new(Vec::new()),
             gone: Cell::new(false),
             busy: Cell::new(false),
-            unsaved: unsaved.clone(),
+            status,
+            status_icon,
+            status_spinner: spinner,
+            status_end,
+            busy_text: RefCell::new(String::new()),
+            device_info: RefCell::new((String::new(), String::new())),
+            cur_dirty: Cell::new(false),
+            recently_saved: Cell::new(false),
+            saved_gen: Cell::new(0),
             slot_chosen: Cell::new(false),
             syncing: Cell::new(false),
             current: RefCell::new("overview"),
             banner,
-            busy_box,
-            busy_label,
             busy_bar,
             content_area,
             stack: stack.clone(),
-            apply_bar,
             slot_drop: slot_drop.clone(),
             active_menu: active_menu.clone(),
             active_label,
@@ -1125,6 +1221,11 @@ impl DeviceView {
         *self.ctl.dev_id.borrow_mut() = d.id.clone();
         self.nav_page.set_title(&display_name(d));
         self.overview.update(d);
+        *self.ctl.device_info.borrow_mut() = (
+            connection_text(&d.connection).to_owned(),
+            d.battery_percent.map_or_else(String::new, |_| format!("Battery {}", Battery::text(d))),
+        );
+        self.ctl.refresh_status();
     }
 
     /// Selects a section of the sidebar by key.
@@ -1245,6 +1346,27 @@ mod tests {
         assert_eq!(lost_pages(&pages, Leave::Device), vec!["buttons", "lighting"]);
         assert!(lost_pages(&[("lighting", true)], Leave::Slot).is_empty(), "no dialog needed");
         assert!(lost_pages(&[("buttons", false)], Leave::Device).is_empty());
+    }
+
+    /// The bar shows one state at a time. A running write outranks everything (the page is locked),
+    /// unsaved edits outrank the "Saved" note (Apply must stay reachable), and the note only
+    /// replaces the idle line.
+    #[test]
+    fn status_bar_priority_is_busy_unsaved_saved_idle() {
+        assert_eq!(status_state(true, true, true), Status::Busy);
+        assert_eq!(status_state(false, true, true), Status::Unsaved);
+        assert_eq!(status_state(false, false, true), Status::Saved);
+        assert_eq!(status_state(false, false, false), Status::Idle);
+    }
+
+    /// An unknown battery or connection leaves no dangling separator in the idle line.
+    #[test]
+    fn idle_line_skips_unknown_parts() {
+        assert_eq!(
+            idle_line(&["Profile 1 active", "2.4 GHz dongle", "Battery 61 %"]),
+            "Profile 1 active \u{b7} 2.4 GHz dongle \u{b7} Battery 61 %"
+        );
+        assert_eq!(idle_line(&["", "USB cable", ""]), "USB cable");
     }
 
     /// After Apply on Buttons (its flag is cleared first) the reload must not overwrite the

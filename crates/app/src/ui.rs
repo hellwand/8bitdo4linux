@@ -42,6 +42,8 @@ struct Shot {
     apply: bool,
     /// Switch to the next profile after `dirty`, and render the discard dialog it opens.
     guard: bool,
+    /// Show the busy state of the status bar (no request is sent).
+    busy: bool,
     poke: bool,
     wizard: Option<String>,
     slot: Option<usize>,
@@ -60,6 +62,7 @@ fn parse_shot() -> Option<Shot> {
         dirty: get("dirty").is_some() || get("apply").is_some() || get("guard").is_some(),
         apply: get("apply").is_some(),
         guard: get("guard").is_some(),
+        busy: get("busy").is_some(),
         poke: get("poke").is_some(),
         wizard: get("wizard"),
         slot: get("slot").and_then(|s| s.parse().ok()),
@@ -332,6 +335,7 @@ impl Ui {
         let (page, view, select, dirty, apply) =
             (shot.page.clone(), shot.view.clone(), shot.select.clone(), shot.dirty, shot.apply);
         let (wizard, poke, slot, guard) = (shot.wizard.clone(), shot.poke, shot.slot, shot.guard);
+        let busy = shot.busy;
         let ui = self.clone();
         glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
             if let Some(p) = ui.page.borrow().as_ref() {
@@ -372,6 +376,9 @@ impl Ui {
             }
             if apply && let Some(p) = ui.page.borrow().as_ref() {
                 p.view.ctl.apply();
+            }
+            if busy && let Some(p) = ui.page.borrow().as_ref() {
+                p.view.ctl.set_busy(true, "Writing to the controller");
             }
             if guard && let Some(p) = ui.page.borrow().as_ref() {
                 let c = p.view.ctl.clone();

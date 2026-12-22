@@ -21,6 +21,12 @@ app) clears all profiles, ends with "No profile" and sets the lighting back to t
 
 ### Fixed
 
+- The page no longer jumps while the controller is written. The progress bar at the top and the
+  "Unsaved changes" bar at the bottom are replaced by one status bar of constant height at the bottom
+  of the device view: the idle line (active profile, connection, battery), "Unsaved changes on <page>"
+  with Revert and Apply, the progress of a running write, and "Saved to the controller." for a few
+  seconds after a successful write (instead of the toast; errors and warnings stay toasts). Screen
+  readers announce the changing text (#37).
 - Scrollbars in the app are always visible instead of overlay scrollbars that only appear while the
   pointer moves, so a page that continues below the window edge is recognisable (#15).
 - "Calibrate sticks and triggers" was offered twice (Overview and Sticks & Triggers). Calibration and
