@@ -12,11 +12,44 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Docs-only changes (Markdown, LICENSE, docs/, site/) skip the build: `ci` is then skipped, which
+  # counts as passed for the required check. No test reads these files. Pushes to main always build.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          code=true
+          # Anything unclear (not a pull request, a failed or empty diff) counts as code.
+          if [ "$EVENT" = pull_request ] && files=$(git diff --no-renames --name-only "$PR_BASE...$PR_HEAD") && [ -n "$files" ]; then
+            code=false
+            for f in $files; do
+              case $f in
+                *.md | LICENSE | docs/* | site/*) ;;
+                *) code=true ;;
+              esac
+            done
+            echo "changed files:"; echo "$files"
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
   # One job, named `ci`, so it can be the required check. It runs in an Arch Linux container:
   # the app crate needs a current GTK4/libadwaita, which the Ubuntu runners lag behind on, and
   # Arch is the target the code is written and released against (release.yml builds there too).
   ci:
     name: ci
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     container: archlinux:latest
     timeout-minutes: 30
