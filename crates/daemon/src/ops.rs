@@ -83,6 +83,8 @@ pub struct Outcome {
     pub config: Option<Config>,
     /// The active slot, when only that was read.
     pub active: Option<u16>,
+    /// The LED effect, when it was read or written.
+    pub led: Option<LedEffect>,
     /// The device content was changed.
     pub changed: bool,
 }
@@ -480,7 +482,7 @@ fn set_slot(
     if deactivate {
         config.cur_slot = 3;
     }
-    Ok(Outcome { result: w.result, config: Some(config), changed, active: w.active })
+    Ok(Outcome { result: w.result, config: Some(config), changed, active: w.active, led: None })
 }
 
 fn delete_slot(s: &mut Slot) {
@@ -503,9 +505,17 @@ pub fn run(op: &Op, t: &mut dyn Transport, sink: &mut Sink) -> Result<Outcome, O
             Ok(Outcome { result: list_json(&c), config: Some(c), ..Outcome::default() })
         }
         Op::ProfileActive => {
+            // The LED effect too: the controller's star button changes it, like its profile
+            // button changes the slot, and only a read shows either.
             let raw = read_active(t, sink)?;
+            let led = read_led(t, sink)?;
             let slot = (raw < SLOT_COUNT as u16).then_some(raw);
-            Ok(Outcome { result: json!({"slot": slot, "raw": raw}), active: Some(raw), ..Outcome::default() })
+            Ok(Outcome {
+                result: json!({"slot": slot, "raw": raw, "led": led}),
+                active: Some(raw),
+                led: Some(led),
+                ..Outcome::default()
+            })
         }
         Op::ProfileActivate { slot, persist } => activate(t, *slot, *persist, sink),
         Op::ProfileGet(which) => {
@@ -544,7 +554,7 @@ pub fn run(op: &Op, t: &mut dyn Transport, sink: &mut Sink) -> Result<Outcome, O
         }
         Op::LedGet => {
             let effect = read_led(t, sink)?;
-            Ok(Outcome { result: json!({"effect": effect}), ..Outcome::default() })
+            Ok(Outcome { result: json!({"effect": effect}), led: Some(effect), ..Outcome::default() })
         }
         Op::LedSet(e) => {
             execute(t, &[commands::led_effect_set(*e)], "write", sink)?;
@@ -552,6 +562,7 @@ pub fn run(op: &Op, t: &mut dyn Transport, sink: &mut Sink) -> Result<Outcome, O
             Ok(Outcome {
                 result: json!({"effect": effect, "verified": effect == *e}),
                 changed: true,
+                led: Some(effect),
                 ..Outcome::default()
             })
         }
@@ -649,6 +660,7 @@ fn reset(t: &mut dyn Transport, sink: &mut Sink) -> Result<Outcome, OpError> {
         config: Some(config),
         changed: true,
         active: w.active,
+        led: Some(effect),
     })
 }
 

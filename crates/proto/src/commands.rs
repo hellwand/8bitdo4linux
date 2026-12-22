@@ -330,9 +330,13 @@ pub fn led_effect_get() -> Request {
     simple(0x41, 0, 0, true)
 }
 
-/// Effect from a `41` reply (data byte 18). [V]
+/// Effect from a `41` reply (data byte 18). [V] `6` is "off" on colour variant 2: the vendor app
+/// writes it there instead of `5`, and the controller's star button sets it (seen on hardware).
 pub fn parse_led_effect(reply: &[u8]) -> Option<LedEffect> {
-    (reply.len() > 18 && is_reply(reply, 0x41, 0)).then(|| LedEffect::from_raw(reply[18]))
+    (reply.len() > 18 && is_reply(reply, 0x41, 0)).then(|| match reply[18] {
+        6 => LedEffect::Off,
+        n => LedEffect::from_raw(n),
+    })
 }
 
 // ---- device / connection queries -------------------------------------------------------

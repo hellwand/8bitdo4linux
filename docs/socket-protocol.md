@@ -118,14 +118,16 @@ Rules for every device command:
 - `charging`: `true`/`false` if known, else `null`.
 - `firmware`: controller firmware as `"major.minor"`, or `null`.
 - `profiles`: `null` until a profile command has read the controller's configuration, then
-  `{"active":0,"names":["GTA",null,null],"rev":2}`. `active` is 0..2 or `null`; `names` has one entry per
+  `{"active":0,"names":["GTA",null,null],"rev":2,"led":"Dynamic"}`. `active` is 0..2 or `null`; `led` is
+  the LED effect as last read or written (`null` before that); `names` has one entry per
   slot, `null` for a slot without a valid profile; `rev` increases after every write operation (also
   a failed one, which may have changed something), so a `state` event follows each change even when
   active slot and names stay the same. The daemon never reads the configuration on its own, with one
   exception: while at least one connection is subscribed with `watch` and `profiles` is not `null`, it
-  reads the active slot every 3 s (the `profile active` header read: `07 00`, one 20-byte read, `07 01`;
+  reads the active slot and the LED effect every 3 s (the `profile active` read: `07 00`, one 20-byte
+  read, `07 01`, then `41 00`;
   never during or within 3 s of another operation or during calibration; after a failed read it waits
-  60 s), so `active` follows a switch made with the controller's own profile button. Without watchers
+  60 s), so `active` and `led` follow the controller's own profile and star buttons. Without watchers
   nothing is polled.
 - `calibration`: `null`, or `{"target":"both","since":1766400000}` (`since` = unix seconds) while a
   calibration session is open for this controller.

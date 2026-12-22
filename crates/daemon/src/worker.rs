@@ -231,7 +231,8 @@ impl Dev {
         if let Some(c) = &out.config {
             let names = c.slots.iter().map(|s| s.marker.is_enabled().then(|| s.name.text()).flatten()).collect();
             let active = (c.cur_slot < 3).then_some(c.cur_slot as u8);
-            self.profiles = Some(ProfilesSummary { active, names, rev });
+            let led = self.profiles.as_ref().and_then(|p| p.led);
+            self.profiles = Some(ProfilesSummary { active, names, rev, led });
         } else if let Some(raw) = out.active
             && let Some(p) = self.profiles.as_mut()
         {
@@ -239,6 +240,11 @@ impl Dev {
             p.rev = rev;
         } else if let Some(p) = self.profiles.as_mut() {
             p.rev = rev;
+        }
+        if let Some(l) = out.led
+            && let Some(p) = self.profiles.as_mut()
+        {
+            p.led = Some(l);
         }
     }
 
@@ -711,6 +717,7 @@ fn update_uhid(d: &mut Dev, percent: u8) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eightbitdo_proto::profile::LedEffect;
 
     /// A drop right after our query must lengthen the wait, or the controller would be switched
     /// off again on every power-on (seen with a query 0.3 s after linking).
@@ -797,7 +804,7 @@ mod tests {
 
     fn dev_with_profiles(active: Option<u8>) -> Dev {
         let mut d = test_dev();
-        d.profiles = Some(ProfilesSummary { active, names: vec![Some("GTA".into()), None, None], rev: 4 });
+        d.profiles = Some(ProfilesSummary { active, names: vec![Some("GTA".into()), None, None], rev: 4, led: None });
         d.next_poll = Instant::now();
         d
     }
@@ -836,6 +843,10 @@ mod tests {
         d.polled(Ok(Outcome { active: Some(3), ..Outcome::default() }), now);
         assert!(publish(&d), "switched to no profile: event");
         assert_eq!(d.profiles.as_ref().unwrap().active, None);
+        d.polled(Ok(Outcome { active: Some(3), led: Some(LedEffect::Hotwheel), ..Outcome::default() }), now);
+        assert!(publish(&d), "star button on the controller: event");
+        d.polled(Ok(Outcome { active: Some(3), led: Some(LedEffect::Hotwheel), ..Outcome::default() }), now);
+        assert!(!publish(&d), "same effect: no event");
         d.polled(Err(OpError::device("no ack")), now);
         assert!(!publish(&d), "a failed read changes nothing");
         assert!(!d.poll_due(now + ACTIVE_POLL * 2, true) && d.poll_due(now + ACTIVE_POLL_BACKOFF, true));

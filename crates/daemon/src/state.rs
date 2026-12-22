@@ -1,5 +1,6 @@
 //! The state object of the socket protocol (docs/socket-protocol.md).
 
+use eightbitdo_proto::profile::LedEffect;
 use serde::Serialize;
 
 pub const PROTOCOL: u32 = 1;
@@ -48,6 +49,9 @@ pub struct ProfilesSummary {
     pub names: Vec<Option<String>>,
     /// Counts device changes so watchers see a state event after every write.
     pub rev: u32,
+    /// The LED effect as last read (the star button changes it on the controller); `null` before
+    /// the first read.
+    pub led: Option<LedEffect>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]

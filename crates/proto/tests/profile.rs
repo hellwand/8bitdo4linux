@@ -297,7 +297,11 @@ fn reply_parsers_decode_captured_replies() {
     let cv = commands::parse_colour_version(&reply_to(&[0x81, 5, 0, 0x21])).unwrap();
     assert_eq!(cv.firmware, 0x6A);
     assert_eq!(ultimate2::parse_status(&reply_to(&[0x81, 4, 0x21])).unwrap().firmware, 110);
-    assert_eq!(commands::parse_led_effect(&reply_to(&[0x81, 4, 0x41])), Some(LedEffect::Other(6)), "initial 6 = off");
+    assert_eq!(
+        commands::parse_led_effect(&reply_to(&[0x81, 4, 0x41])),
+        Some(LedEffect::Off),
+        "captured 6 = off (colour variant 2; the star button sets it too)"
+    );
     // `20 01` is only in the firmware captures: reply over the cable, controller not linked.
     let mut linked = [0u8; 64];
     linked[..10].copy_from_slice(&[2, 4, 4, 0, 0x20, 1, 1, 0, 0xFF, 0xFF]);

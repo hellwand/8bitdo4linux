@@ -71,6 +71,9 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
+- The Lighting page follows the controller's star button: the daemon reads the LED effect with the
+  active profile every few seconds while the app is open. The controller's "off" (6, its colour
+  variant's value) reads as Off instead of an unknown value.
 - Calibration needs the USB cable: over the 2.4 GHz dongle the controller's answer to "save" never
   arrives (seen on the hardware; over the cable the same calibration saved), so the wizard asks for
   the cable and names the controller's own button combination instead (#57). A failed save is shown

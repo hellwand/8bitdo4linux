@@ -159,7 +159,7 @@ raw_enum! {
         Hotwheel = 3,
         /// Per-LED colours (`single` record).
         Custom = 4,
-        /// Off. Colour variant 2 uses 6 for "off"; any value other than 2/3/4 reads as off.
+        /// Off. Colour variant 2 uses 6 for "off" (read back as `Off`); both turn the lights off.
         Off = 5,
     }
 }
