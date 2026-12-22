@@ -2,11 +2,11 @@
 pkgname=8bitdo4linux
 pkgver=0.1.0
 pkgrel=1
-pkgdesc='8BitDo controller daemon: battery in UPower, socket and CLI for tools'
+pkgdesc='Tools for 8BitDo controllers on Linux (daemon, CLI and GTK4 app)'
 arch=(x86_64)
 url='https://localhost/8bitdo4linux'
 license=(GPL-3.0-or-later)
-depends=(systemd-libs)
+depends=(systemd-libs gtk4 libadwaita)
 makedepends=(cargo)
 options=(!lto)
 
@@ -15,7 +15,7 @@ _root="$(realpath "$startdir/../..")"
 build() {
   cd "$_root"
   export CARGO_TARGET_DIR="$srcdir/target"
-  cargo build --release --locked -p eightbitdo4linux
+  cargo build --release --locked -p eightbitdo4linux -p eightbitdo4linux-app
 }
 
 check() {
@@ -27,6 +27,10 @@ check() {
 package() {
   cd "$_root"
   install -Dm755 "$srcdir/target/release/8bitdo4linux" "$pkgdir/usr/bin/8bitdo4linux"
+  install -Dm755 "$srcdir/target/release/8bitdo4linux-app" "$pkgdir/usr/bin/8bitdo4linux-app"
+  install -Dm644 packaging/desktop/io.github.hellwand.EightBitDo4Linux.desktop "$pkgdir/usr/share/applications/io.github.hellwand.EightBitDo4Linux.desktop"
+  install -Dm644 packaging/desktop/io.github.hellwand.EightBitDo4Linux.metainfo.xml "$pkgdir/usr/share/metainfo/io.github.hellwand.EightBitDo4Linux.metainfo.xml"
+  install -Dm644 packaging/desktop/io.github.hellwand.EightBitDo4Linux.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/io.github.hellwand.EightBitDo4Linux.svg"
   install -Dm644 packaging/systemd/8bitdo4linux.service "$pkgdir/usr/lib/systemd/system/8bitdo4linux.service"
   install -Dm644 packaging/udev/72-8bitdo4linux.rules "$pkgdir/usr/lib/udev/rules.d/72-8bitdo4linux.rules"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
