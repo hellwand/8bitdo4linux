@@ -49,7 +49,7 @@ fn caption(live: bool, active: Active, editing_active: bool, dirty: bool) -> Str
         (false, _) => return "No live input from the controller.".into(),
         (true, Active::Unknown) => "Live, as games see it with the active profile.".into(),
         (true, Active::None) => {
-            "Live, as games see it with no profile, the controller's factory settings, not the one you are editing."
+            "Live, as games see it with the factory default (no profile active), not the profile you are editing."
                 .into()
         }
         (true, Active::Slot(a)) if editing_active => format!("Live, as games see it with {a}, the active profile."),
@@ -487,9 +487,9 @@ mod tests {
 
     /// "No profile" cannot be edited: the dot then shows the factory settings, never the edited slot.
     #[test]
-    fn caption_for_no_profile_names_the_factory_settings() {
+    fn caption_for_no_profile_names_the_factory_default() {
         let t = caption(true, Active::None, false, false);
-        assert!(t.contains("factory settings") && t.contains("not the one you are editing"));
+        assert!(t.contains("factory default") && t.contains("not the profile you are editing"));
     }
 
     /// Unsaved slider values are not on the controller yet; the dot must not be read as showing them.

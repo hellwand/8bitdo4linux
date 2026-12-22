@@ -228,7 +228,7 @@ pub fn default_output(b: Button) -> Output {
 }
 
 /// What "no profile active" is called everywhere: the controller then runs its factory settings.
-pub const NO_PROFILE: &str = "No profile (factory settings)";
+pub const NO_PROFILE: &str = "Factory default";
 
 /// Name of a profile slot: "Profile 1: GTA", "Profile 3 (empty)" (not set up). One name for an
 /// empty slot, so the lists, dialogs and the status bar agree.
@@ -666,7 +666,7 @@ mod tests {
     fn an_empty_slot_and_no_profile_have_one_name_each() {
         // The lists, dialogs and the status bar must agree, or one thing reads as three.
         assert_eq!(slot_title(2, None, false), "Profile 3 (empty)");
-        assert_eq!(NO_PROFILE, "No profile (factory settings)");
+        assert_eq!(NO_PROFILE, "Factory default");
     }
 
     #[test]

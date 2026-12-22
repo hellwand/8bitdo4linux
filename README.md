@@ -76,7 +76,7 @@ Everyone else gets one `access_denied` error line.
 8bitdo4linux profile list|active  # slots, names, active slot
 8bitdo4linux profile activate 1|none [--persist]   # switch the active slot (until power-off; --persist saves it to flash)
 8bitdo4linux profile get 0 [--json]        # one slot (or `all`)
-8bitdo4linux profile set 0 '<Slot JSON>'   # write a slot; `profile delete 0` clears it (if it was the active one, the controller switches to "No profile")
+8bitdo4linux profile set 0 '<Slot JSON>'   # write a slot; `profile delete 0` clears it (if it was the active one, the controller switches to the factory default)
 8bitdo4linux settings set 0 '{"sticks":{"left_start":38}}'   # JSON merge patch on a slot
 8bitdo4linux settings led get|dynamic|hotwheel|custom|off
 8bitdo4linux macro upload 0 1 jump P1 jump.ini   # slot index name trigger file; `macro read 0 1`

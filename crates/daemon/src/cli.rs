@@ -329,7 +329,7 @@ fn render_list(v: &Value) {
 fn render_active(v: &Value) {
     match v["slot"].as_u64() {
         Some(n) => println!("active slot: {n}"),
-        None => println!("no profile slot active (controller reports {})", v["raw"]),
+        None => println!("factory default: no profile slot active (controller reports {})", v["raw"]),
     }
 }
 

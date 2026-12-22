@@ -703,8 +703,8 @@ impl Ctl {
         }
         let offer = activate_offer(&l, edited);
         col.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        // "No profile" cannot be edited, only used: a click activates it (the controller's
-        // factory settings), and it carries the "Active" mark when the controller runs it.
+        // The factory default (no profile active) cannot be edited, only used: a click activates
+        // it, and it carries the "Active" mark when the controller runs it.
         {
             let none_active = l.cur_slot >= 3;
             let row = gtk::Box::builder().spacing(8).build();
@@ -721,7 +721,7 @@ impl Ctl {
             let btn = gtk::Button::builder()
                 .child(&row)
                 .css_classes(["flat"])
-                .tooltip_text("Use the controller's factory settings (they cannot be edited)")
+                .tooltip_text("Use the controller's factory default, no profile (it cannot be edited)")
                 .build();
             let name =
                 if none_active { format!("{}, active", model::NO_PROFILE) } else { model::NO_PROFILE.to_owned() };
