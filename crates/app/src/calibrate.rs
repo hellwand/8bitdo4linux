@@ -89,6 +89,9 @@ impl Coverage {
             if !r.is_finite() {
                 continue;
             }
+            // Diagonals report nearly full travel on both axes (radius up to 1.41): the stick's
+            // range is the unit disc, anything beyond is the edge.
+            let r = r.min(1.0);
             self.stick_max[i] = self.stick_max[i].max(r);
             let k = ((p[1].atan2(p[0]) + std::f64::consts::PI) / std::f64::consts::TAU * SECTORS as f64) as usize;
             let k = k.min(SECTORS - 1);
@@ -201,6 +204,23 @@ fn row_box(children: &[&gtk::Widget]) -> gtk::Box {
 pub fn open(ctl: &Rc<Ctl>) {
     if ctl.any_dirty() {
         ctl.toast("Apply or revert your unsaved changes first.");
+        return;
+    }
+    // Over the 2.4 GHz dongle the controller's answer to "save" never arrives (#57; the cable
+    // gets it): do not start a session that cannot be confirmed.
+    if !ctl.cable.get() {
+        let d = adw::MessageDialog::new(
+            Some(&ctl.window),
+            Some("Connect the USB cable"),
+            Some(
+                "Calibration needs the controller connected with a USB cable; over the 2.4 GHz \
+                 dongle saving cannot be confirmed.\n\nWithout a computer: hold LB + RB + View + Menu \
+                 for more than 7 seconds, leave the sticks alone for a moment, rotate both sticks \
+                 along their edge and press both triggers fully, then press the four buttons again.",
+            ),
+        );
+        d.add_response("ok", "OK");
+        d.present();
         return;
     }
     open_at(ctl, None);
@@ -646,9 +666,11 @@ impl Wizard {
                         );
                     }
                     Err(e) => {
-                        // The session may still be open (for example a timeout of the reply): offer Save again.
+                        // Shown in the wizard, not as a toast behind it that outlives it. The
+                        // session may still be open (for example a timeout of the reply): Save
+                        // stays available.
                         w.refresh_progress();
-                        w.ctl.toast_error(&e);
+                        w.progress.set_text(&format!("Not saved: {}", e.message()));
                     }
                 }
             },
@@ -709,6 +731,16 @@ mod tests {
         InputSample { left, right, lt, rt }
     }
 
+    /// Seen on the hardware: in the diagonals both axes report nearly 1.0, a radius of 1.41,
+    /// and the drawn coverage spilled out of the stick's circle. The edge is the unit disc.
+    #[test]
+    fn coverage_stays_on_the_sticks_disc() {
+        let mut c = Coverage::default();
+        c.feed(&InputSample { left: [0.98, 0.98], right: [-1.0, -1.0], lt: 0.0, rt: 0.0 });
+        assert!(c.stick_max.iter().all(|m| *m <= 1.0), "{:?}", c.stick_max);
+        assert!(c.sectors.iter().flatten().all(|r| *r <= 1.0));
+    }
+
     /// Why: saving after no or little movement would store a calibration made from nothing.
     #[test]
     fn save_needs_both_sticks_and_both_triggers_at_the_edge() {
@@ -739,7 +771,7 @@ mod tests {
         let mut c = Coverage::default();
         c.feed(&sample([f64::NAN, 0.0], [5.0, 5.0], f64::NAN, 0.0));
         assert_eq!(c.stick_max[0], 0.0);
-        assert!(c.stick_max[1] > 1.0);
+        assert_eq!(c.stick_max[1], 1.0, "far out of range counts as the edge");
         assert_eq!(c.missing(CalTarget::Triggers), ["left trigger", "right trigger"]);
     }
 

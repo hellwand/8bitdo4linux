@@ -371,6 +371,9 @@ pub(crate) fn circle(cr: &cairo::Context, d: &Disc, rad: f64) {
 
 /// The position dot (`x`, `y` in -1..1 of the radius).
 pub(crate) fn stick_dot(cr: &cairo::Context, d: &Disc, [x, y]: [f64; 2]) {
+    // Diagonals report up to 1.41: keep the dot on the stick's disc.
+    let k = x.hypot(y).max(1.0);
+    let (x, y) = (x / k, y / k);
     cr.new_sub_path();
     cr.arc(d.cx + x * d.r, d.cy + y * d.r, 6.0, 0.0, std::f64::consts::TAU);
     rgba(cr, d.accent, 1.0);

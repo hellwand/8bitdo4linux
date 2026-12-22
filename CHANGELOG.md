@@ -63,6 +63,11 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
+- Calibration needs the USB cable: over the 2.4 GHz dongle the controller's answer to "save" never
+  arrives (seen on the hardware; over the cable the same calibration saved), so the wizard asks for
+  the cable and names the controller's own button combination instead (#57). A failed save is shown
+  in the wizard, not as a message left behind in the main window. The covered range and the live
+  dot stay on the stick's circle (diagonals report up to 1.41 and spilled out of it).
 - Switching the controller on while the app is open loads it instead of showing "The controller is
   busy". The daemon lets requests wait out the short quiet time after a controller links, and the
   idle auto-off no longer counts as a drop caused by a query (with the active-profile poll every
