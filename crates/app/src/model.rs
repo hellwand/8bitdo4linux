@@ -311,6 +311,17 @@ pub fn default_slot(index: usize) -> Slot {
     s
 }
 
+/// Whether a slider value (shown rounded) differs from the factory value: what the orange dot and
+/// the reset button of a setting row go by. The factory values are those of [`default_slot`].
+pub fn scale_differs(v: f64, factory: u8) -> bool {
+    v.round() as u8 != factory
+}
+
+/// The factory level of the vibration sliders (0..=5).
+pub fn factory_level(strength: f32) -> u8 {
+    eightbitdo_proto::profile::Rumble::value_to_level(strength)
+}
+
 /// RFC 7386 merge patch of JSON values (arrays and scalars replace).
 pub fn merge_patch(base: &mut Value, patch: &Value) {
     match patch {
@@ -685,6 +696,35 @@ mod tests {
         assert_eq!(slot_title(1, None, false), "Profile 2 (empty)");
         assert_eq!(slot_title(2, Some(""), true), "Profile 3");
         assert_eq!(slot_title(0, Some("Profile 1"), true), "Profile 1", "no \"Profile 1: Profile 1\"");
+    }
+
+    /// The dot says "this is not what the controller ships with": a slider one step off the factory
+    /// value is marked, one resting on it (even if the float is a hair off) is not, and putting the
+    /// factory value back clears the mark.
+    #[test]
+    fn slider_is_marked_only_when_it_differs_from_the_factory_value() {
+        let f = default_slot(0);
+        for v in [f.sticks.left_start, f.sticks.left_end, f.triggers.lt_end, f.motion.sensitivity, f.motion.dead_zone] {
+            assert!(!scale_differs(f64::from(v), v), "at factory");
+            assert!(!scale_differs(f64::from(v) + 0.3, v), "a hair off is still the factory value");
+            assert!(scale_differs(f64::from(v) - 1.0, v), "one step off");
+        }
+        assert!(scale_differs(f64::from(f.sticks.left_start) + 5.0, f.sticks.left_start));
+    }
+
+    /// Reset writes these values into the widgets, so every one must be reachable there: inside the
+    /// slider range and not rounded to something else.
+    #[test]
+    fn factory_values_fit_the_sliders_they_reset() {
+        let f = default_slot(0);
+        assert!((17..=128).contains(&f.sticks.left_start) && f.sticks.left_start < f.sticks.left_end);
+        assert_eq!((f.triggers.lt_start, f.triggers.lt_end), (0, 255));
+        assert_eq!(factory_level(f.rumble.left), 5, "full strength at the factory");
+        assert_eq!(factory_level(f.rumble.right), 5);
+        assert!((1..=10).contains(&f.motion.sensitivity) && f.motion.dead_zone <= 100);
+        assert!(!f.motion.marker.is_enabled(), "motion control is off at the factory");
+        assert!(METHOD_CHOICES.iter().any(|c| c.0 == f.motion.method), "the factory method is selectable");
+        assert_eq!(f.special.features, 0, "no inversion or swap at the factory");
     }
 
     #[test]

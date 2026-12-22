@@ -121,6 +121,7 @@ impl ScaleRow {
         min: f64,
         max: f64,
         show: fn(f64) -> String,
+        factory: u8,
     ) -> Rc<ScaleRow> {
         let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, min, max, 1.0);
         scale.set_digits(0);
@@ -133,11 +134,16 @@ impl ScaleRow {
         let row = plain_row(title, subtitle);
         row.add_suffix(&scale);
         row.add_suffix(&label);
+        let mark = FactoryMark::on(&row);
         let sr = Rc::new(ScaleRow { row, scale, label, show });
         sr.label.set_text(&show(sr.scale.value()));
+        mark.show(model::scale_differs(sr.scale.value(), factory));
+        let s = sr.scale.clone();
+        mark.reset.connect_clicked(move |_| s.set_value(f64::from(factory)));
         let (p, l) = (page.clone(), sr.label.clone());
         sr.scale.connect_value_changed(move |s| {
             l.set_text(&show(s.value()));
+            mark.show(model::scale_differs(s.value(), factory));
             p.mark();
         });
         sr
@@ -253,6 +259,59 @@ fn flat_button(icon: &str, tooltip: &str) -> gtk::Button {
         .build();
     b.update_property(&[gtk::accessible::Property::Label(tooltip)]);
     b
+}
+
+/// The orange dot and the reset button a setting row shows while its value differs from the
+/// factory setting (the same pair as on the Buttons page); both stay hidden otherwise.
+#[derive(Clone)]
+struct FactoryMark {
+    dot: gtk::Image,
+    reset: gtk::Button,
+}
+
+impl FactoryMark {
+    /// Adds the pair as the last suffixes of `row`.
+    fn on(row: &impl IsA<adw::ActionRow>) -> FactoryMark {
+        let dot = gtk::Image::builder()
+            .icon_name("media-record-symbolic")
+            .css_classes(["changed-dot"])
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .build();
+        dot.set_tooltip_text(Some("Differs from the factory setting"));
+        dot.update_property(&[gtk::accessible::Property::Label("Changed from the factory setting")]);
+        let reset = flat_button("edit-clear-symbolic", "Reset to factory setting");
+        reset.set_visible(false);
+        row.add_suffix(&dot);
+        row.add_suffix(&reset);
+        FactoryMark { dot, reset }
+    }
+    fn show(&self, differs: bool) {
+        self.dot.set_visible(differs);
+        self.reset.set_visible(differs);
+    }
+}
+
+/// Marks a switch row that is not at its factory state; reset flips it back.
+fn track_switch(row: &adw::SwitchRow, factory: bool) {
+    let mark = FactoryMark::on(row);
+    let r = row.clone();
+    mark.reset.connect_clicked(move |_| r.set_active(factory));
+    row.connect_active_notify(move |r| mark.show(r.is_active() != factory));
+}
+
+/// Marks a combo row that does not show its factory entry; reset selects it again.
+fn track_combo(row: &adw::ComboRow, factory: u32) {
+    let mark = FactoryMark::on(row);
+    let r = row.clone();
+    mark.reset.connect_clicked(move |_| r.set_selected(factory));
+    mark.show(row.selected() != factory);
+    row.connect_selected_notify(move |r| mark.show(r.selected() != factory));
+}
+
+fn rgb8(c: &gtk::gdk::RGBA) -> (u8, u8, u8) {
+    let to8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    (to8(c.red()), to8(c.green()), to8(c.blue()))
 }
 
 fn set_combo_by_value<T: PartialEq + Copy>(row: &adw::ComboRow, list: &[(T, &str)], v: T) {
@@ -371,21 +430,11 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
         for b in *members {
             let choice = ChoiceCombo::new(model::button_short(*b), &labels);
             choice.row.add_css_class("compact-row");
-            let dot = gtk::Image::builder()
-                .icon_name("media-record-symbolic")
-                .css_classes(["changed-dot"])
-                .visible(false)
-                .build();
-            dot.set_tooltip_text(Some("Differs from the factory setting"));
-            dot.update_property(&[gtk::accessible::Property::Label("Changed from the factory setting")]);
-            let reset = flat_button("edit-clear-symbolic", "Reset to factory setting");
-            reset.set_visible(false);
-            choice.row.add_suffix(&dot);
-            choice.row.add_suffix(&reset);
+            let mark = FactoryMark::on(&choice.row);
             g.add(&choice.row);
             choices_by_button[b.index()] = Some(choice);
-            resets_by_button[b.index()] = Some(reset);
-            dots_by_button[b.index()] = Some(dot);
+            resets_by_button[b.index()] = Some(mark.reset);
+            dots_by_button[b.index()] = Some(mark.dot);
         }
         groups.push(g);
     }
@@ -596,19 +645,23 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
 fn sticks(ctl: &Rc<Ctl>) -> gtk::Widget {
     let page = EditPage::new(ctl, "sticks");
 
-    let mk = |title: &str, max: f64, show: fn(f64) -> String| {
+    let factory = model::default_slot(0);
+    let (fs, ft) = (factory.sticks, factory.triggers);
+    let mk = |title: &str, max: f64, show: fn(f64) -> String, (start, end): (u8, u8)| {
         (
-            ScaleRow::new(&page, "Dead zone", "", 0.0, max, show),
-            ScaleRow::new(&page, "Outer limit", "", 0.0, max, show),
+            ScaleRow::new(&page, "Dead zone", "", 0.0, max, show, start),
+            ScaleRow::new(&page, "Outer limit", "", 0.0, max, show, end),
             title.to_owned(),
         )
     };
-    let (ls_s, ls_e, _) = mk("Left stick", 128.0, pct_stick);
-    let (rs_s, rs_e, _) = mk("Right stick", 128.0, pct_stick);
-    let (lt_s, lt_e, _) = mk("Left trigger", 255.0, pct_trigger);
-    let (rt_s, rt_e, _) = mk("Right trigger", 255.0, pct_trigger);
+    let (ls_s, ls_e, _) = mk("Left stick", 128.0, pct_stick, (fs.left_start, fs.left_end));
+    let (rs_s, rs_e, _) = mk("Right stick", 128.0, pct_stick, (fs.right_start, fs.right_end));
+    let (lt_s, lt_e, _) = mk("Left trigger", 255.0, pct_trigger, (ft.lt_start, ft.lt_end));
+    let (rt_s, rt_e, _) = mk("Right trigger", 255.0, pct_trigger, (ft.rt_start, ft.rt_end));
+    // Every switch here is a feature bit; none is set at the factory.
     let inv = |t: &str, s: &str| {
         let r = switch_row(t, s);
+        track_switch(&r, false);
         let p = page.clone();
         r.connect_active_notify(move |_| p.mark());
         r
@@ -620,7 +673,8 @@ fn sticks(ctl: &Rc<Ctl>) -> gtk::Widget {
 
     // Three columns fit beside each other only with narrower sliders.
     for r in [&ls_s, &ls_e, &rs_s, &rs_e, &lt_s, &lt_e, &rt_s, &rt_e] {
-        r.scale.set_width_request(100);
+        r.scale.set_width_request(70);
+        r.label.set_width_chars(4);
     }
     for (d, l) in [(&ls_s, &ls_e), (&rs_s, &rs_e), (&lt_s, &lt_e), (&rt_s, &rt_e)] {
         link_range(&d.scale, &l.scale);
@@ -781,8 +835,10 @@ fn sticks(ctl: &Rc<Ctl>) -> gtk::Widget {
 fn vibration(ctl: &Rc<Ctl>) -> gtk::Widget {
     let page = EditPage::new(ctl, "vibration");
     let g = group("Strength", "Per motor, from off to the strongest setting.");
-    let left = ScaleRow::new(&page, "Left motor", "The larger motor: deep rumble.", 0.0, 5.0, level);
-    let right = ScaleRow::new(&page, "Right motor", "The smaller motor: fine buzz.", 0.0, 5.0, level);
+    let factory = model::default_slot(0).rumble;
+    let (fl, fr) = (model::factory_level(factory.left), model::factory_level(factory.right));
+    let left = ScaleRow::new(&page, "Left motor", "The larger motor: deep rumble.", 0.0, 5.0, level, fl);
+    let right = ScaleRow::new(&page, "Right motor", "The smaller motor: fine buzz.", 0.0, 5.0, level, fr);
     for s in [&left, &right] {
         s.scale.set_round_digits(0);
         for i in 0..=5 {
@@ -853,6 +909,17 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     let colour_row = plain_row("Color", "Used by the Custom effect on every light.");
     colour_row.add_suffix(&colour_btn);
     colour_row.set_activatable_widget(Some(&colour_btn));
+    // The lighting effect has no known factory value in the model, so only the colour is marked.
+    {
+        let mark = FactoryMark::on(&colour_row);
+        let (r, g, b) = model::default_slot(0).single.colours[0].rgb();
+        let factory = gtk::gdk::RGBA::new(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, 1.0);
+        let differs = move |c: &gtk::ColorDialogButton| rgb8(&c.rgba()) != (r, g, b);
+        let btn = colour_btn.clone();
+        mark.reset.connect_clicked(move |_| btn.set_rgba(&factory));
+        mark.show(differs(&colour_btn));
+        colour_btn.connect_rgba_notify(move |c| mark.show(differs(c)));
+    }
     g.add(&effect);
     g.add(&colour_row);
 
@@ -899,9 +966,7 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
             let eff = model::LED_CHOICES.get(e2.selected() as usize).map_or(LedEffect::Off, |(e, _, _)| *e);
             let mut cmds: Vec<Args> = Vec::new();
             if eff == LedEffect::Custom {
-                let c = c2.rgba();
-                let to8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-                let rgb = (to8(c.red()), to8(c.green()), to8(c.blue()));
+                let rgb = rgb8(&c2.rgba());
                 cmds.push(commands::settings_set(GLOBAL_SLOT, &model::custom_colour_patch(rgb)));
             }
             cmds.push(commands::led_set(eff));
@@ -945,8 +1010,15 @@ fn motion(ctl: &Rc<Ctl>) -> gtk::Widget {
     );
     let trig_labels = model::output_labels(model::TRIGGER_CHOICES);
     let button = combo_row("Activation button", "", &trig_labels.iter().map(String::as_str).collect::<Vec<_>>());
-    let sens = ScaleRow::new(&page, "Sensitivity", "From 1 (least) to 10 (most).", 1.0, 10.0, plain_num);
-    let dead = ScaleRow::new(&page, "Dead zone", "Ignores small tilts. 0 to 100.", 0.0, 100.0, plain_num);
+    let factory = model::default_slot(0).motion;
+    let sens =
+        ScaleRow::new(&page, "Sensitivity", "From 1 (least) to 10 (most).", 1.0, 10.0, plain_num, factory.sensitivity);
+    let dead =
+        ScaleRow::new(&page, "Dead zone", "Ignores small tilts. 0 to 100.", 0.0, 100.0, plain_num, factory.dead_zone);
+    // "Steers" is covered by the switch (its factory value, Off, is only offered while the switch
+    // is off) and the activation button's factory value (none) is not in its list: both stay unmarked.
+    track_switch(&on, factory.enabled());
+    track_combo(&method, model::METHOD_CHOICES.iter().position(|c| c.0 == factory.method).unwrap_or(0) as u32);
     g.add(&on);
     for r in [target.upcast_ref::<adw::ActionRow>(), method.upcast_ref(), button.upcast_ref(), &sens.row, &dead.row] {
         g.add(r);
