@@ -9,6 +9,14 @@ All notable changes to this project are documented in this file. The format foll
 Now also tested on a real Ultimate 2 Wireless through its 2.4 GHz dongle: `reset` (from the desktop
 app) clears all profiles, ends with "No profile" and sets the lighting back to the factory effect.
 
+### Added
+
+- Live stick view on the Sticks & Triggers page: a circle per stick with the current position as a
+  dot and the page's dead zone and outer limit as rings, and both triggers as bars with their start
+  and end marks. The positions are what games see with the active profile (the controller applies
+  dead zone and outer limit itself); the view names that profile and says so when another one is
+  being edited. New daemon request `input watch` (CLI `8bitdo4linux input`) streams them (#17).
+
 ### Fixed
 
 - Scrollbars in the app are always visible instead of overlay scrollbars that only appear while the

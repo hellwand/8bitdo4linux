@@ -319,8 +319,8 @@ pub struct Art {
     st: Rc<RefCell<ArtState>>,
 }
 
-const ACCENT_LIGHT: (f64, f64, f64) = (0.21, 0.52, 0.89);
-const ACCENT_DARK: (f64, f64, f64) = (0.38, 0.63, 0.92);
+pub(crate) const ACCENT_LIGHT: (f64, f64, f64) = (0.21, 0.52, 0.89);
+pub(crate) const ACCENT_DARK: (f64, f64, f64) = (0.38, 0.63, 0.92);
 
 impl Art {
     pub fn new(model: &str, interactive: bool) -> Art {

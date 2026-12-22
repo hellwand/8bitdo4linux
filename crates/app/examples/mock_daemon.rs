@@ -8,6 +8,8 @@
 //! from the proto test fixtures. Arguments are validated like the contract says (`bad_args`).
 //! The dongle's battery drains; a second device (cable, battery unknown) comes and goes; commands
 //! addressed to it answer `no_device`.
+//! `input watch` streams a synthetic left stick circling slowly, a right stick drifting around
+//! its centre and a left trigger pulsing, at 30 Hz.
 //! Environment: MOCK_NO_DEVICES=1 empty state, MOCK_DENY=1 access_denied for every client,
 //! MOCK_FRESH=1 starts like a factory-fresh controller (all three slots empty, no active slot),
 //! MOCK_FAIL_WRITES=1 every write fails with `device_error`, MOCK_NO_PROFILES=1 answers the profile
@@ -539,6 +541,30 @@ fn state(sh: &Shared) -> Value {
     json!({"protocol": 1, "devices": devices})
 }
 
+/// The synthetic `input` event at `t` seconds.
+pub fn input_event(t: f64) -> Value {
+    let r3 = |v: f64| (v * 1000.0).round() / 1000.0;
+    json!({"event": "input", "device": DEVICE_ID, "connected": true,
+        "left": [r3(0.55 * (t * 0.7).cos()), r3(0.55 * (t * 0.7).sin())],
+        "right": [r3(0.05 + 0.02 * (t * 0.31).sin()), r3(-0.04 + 0.015 * (t * 0.23).cos())],
+        "lt": r3(0.35 + 0.3 * (t * 0.5).sin()), "rt": 0.0})
+}
+
+/// Streams [`input_event`] to `out` until `stop` is set or the client is gone.
+fn spawn_input(mut out: UnixStream) -> Arc<std::sync::atomic::AtomicBool> {
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = stop.clone();
+    std::thread::spawn(move || {
+        let t0 = Instant::now();
+        while !flag.load(std::sync::atomic::Ordering::Relaxed)
+            && send(&mut out, &input_event(t0.elapsed().as_secs_f64() + 2.0))
+        {
+            std::thread::sleep(Duration::from_millis(33));
+        }
+    });
+    stop
+}
+
 fn send(s: &mut UnixStream, v: &Value) -> bool {
     writeln!(s, "{v}").is_ok()
 }
@@ -555,6 +581,7 @@ fn serve(stream: UnixStream, shared: Arc<Mutex<Shared>>) {
         send(&mut out, &json!({"ok": false, "error": "access denied (mock)", "code": "access_denied"}));
         return;
     }
+    let mut input: Option<Arc<std::sync::atomic::AtomicBool>> = None;
     for line in BufReader::new(stream).lines().map_while(Result::ok) {
         let Ok(req) = serde_json::from_str::<Req>(&line) else {
             send(&mut out, &json!({"ok": false, "error": "bad request", "code": "bad_request"}));
@@ -577,6 +604,26 @@ fn serve(stream: UnixStream, shared: Arc<Mutex<Shared>>) {
                     sh.watchers.push(out.try_clone().expect("clone"));
                 }
             }
+            Some("input") => {
+                if let Some(stop) = input.take() {
+                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                let a: Vec<&str> = req.args.iter().map(String::as_str).collect();
+                let start = matches!(a.as_slice(), ["input", "watch"] | ["input", "watch", "--device", DEVICE_ID]);
+                let reply = match a.as_slice() {
+                    _ if start => {
+                        json!({"id": id, "ok": true, "result": {"subscribed": true, "device": DEVICE_ID}})
+                    }
+                    ["input", "watch", "--device", other] => {
+                        json!({"id": id, "ok": false, "error": format!("no controller {other}"), "code": "no_device"})
+                    }
+                    ["input", "unwatch"] => json!({"id": id, "ok": true, "result": {"unsubscribed": true}}),
+                    _ => json!({"id": id, "ok": false, "error": "usage: input watch|unwatch", "code": "bad_args"}),
+                };
+                if send(&mut out, &reply) && start {
+                    input = Some(spawn_input(out.try_clone().expect("clone")));
+                }
+            }
             _ => {
                 let mut o2 = out.try_clone().expect("clone");
                 let res = sh.mock.handle(&req.args, &mut |mut p| {
@@ -590,6 +637,9 @@ fn serve(stream: UnixStream, shared: Arc<Mutex<Shared>>) {
                 };
             }
         }
+    }
+    if let Some(stop) = input {
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
 

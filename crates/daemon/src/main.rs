@@ -4,6 +4,7 @@ mod client;
 mod evdev;
 mod hidraw;
 mod hub;
+mod input;
 mod model;
 mod ops;
 mod server;
@@ -53,6 +54,12 @@ enum Cmd {
     },
     /// Print state changes as JSON lines
     Watch,
+    /// Print live stick (-1..1) and trigger (0..1) positions as JSON lines
+    Input {
+        /// Controller id (only needed with several controllers)
+        #[arg(long)]
+        device: Option<String>,
+    },
     /// Sample the battery of all controllers now
     Refresh,
     /// Profile slots on the controller (via the daemon)
@@ -81,7 +88,11 @@ fn main() -> ExitCode {
         Cmd::Status { json, direct: true } => direct(json),
         Cmd::Status { json, direct: false } => call(&cli.socket, &["status"]).map(|v| print_state(&v, json)),
         Cmd::Refresh => call(&cli.socket, &["refresh"]).map(|v| print_state(&v, false)),
-        Cmd::Watch => watch(&cli.socket),
+        Cmd::Watch => watch(&cli.socket, &["watch"]),
+        Cmd::Input { device } => match device {
+            Some(d) => watch(&cli.socket, &["input", "watch", "--device", &d]),
+            None => watch(&cli.socket, &["input", "watch"]),
+        },
         Cmd::Profile(c) => cli::profile(&cli.socket, c),
         Cmd::Settings(c) => cli::settings(&cli.socket, c),
         Cmd::Macro(c) => cli::macros(&cli.socket, c),
@@ -110,9 +121,9 @@ fn call(socket: &std::path::Path, args: &[&str]) -> Result<Value, String> {
     client::Client::connect(socket).and_then(|mut c| c.call(args)).map_err(|e| e.to_string())?
 }
 
-fn watch(socket: &std::path::Path) -> Result<(), String> {
+fn watch(socket: &std::path::Path, args: &[&str]) -> Result<(), String> {
     let mut c = client::Client::connect(socket).map_err(|e| e.to_string())?;
-    c.call(&["watch"]).map_err(|e| e.to_string())??;
+    c.call(args).map_err(|e| e.to_string())??;
     while let Some(v) = c.read_line().map_err(|e| e.to_string())? {
         println!("{v}");
     }

@@ -35,6 +35,7 @@ Error codes: `access_denied`, `bad_request` (unparseable line or missing id/args
 | `["status"]` | the state object (below) |
 | `["refresh"]` | triggers an immediate battery sample for all devices, then returns the new state |
 | `["watch"]` | `{"subscribed":true}`, then the connection also receives events (below) until closed. The current state is sent immediately as the first event. |
+| `["input","watch"]`, optional trailing `--device <id>` | `{"subscribed":true,"device":"A1B2C3D4E5"}`, then `input` events (below) for that controller until the connection closes or `["input","unwatch"]` (`{"unsubscribed":true}`). A second `input watch` on the same connection replaces the first. `no_device` for an unknown id or no controller, `bad_args` with several controllers and no `--device` |
 
 Device commands (details, JSON shapes and the protocol behind them: [profile-protocol.md](profile-protocol.md)).
 Slots are 0-based. Complex values travel as one JSON string argument. A trailing
@@ -129,6 +130,21 @@ Rules for every device command:
 value, profile summary or other field changes). Events have no `id` (except `progress`, see
 above, which also reaches connections that sent the request only; clients match it by `id` and
 must not take it for the response).
+
+## Input events (after `input watch`)
+
+`{"event":"input","device":"A1B2C3D4E5","connected":true,"left":[0.012,-0.004],"right":[0.0,0.0],"lt":0.0,"rt":0.35}`
+
+- Sticks `[x, y]` in -1..1 per axis (y positive = down, as evdev reports it), triggers 0..1, rounded
+  to 0.001; normalised from the gamepad evdev node's absinfo (axes taken from its capabilities:
+  ABS_X/Y/RX/RY, triggers ABS_Z/RZ or ABS_BRAKE/GAS).
+- These are the values games see: the controller applies the **active** profile's dead zone and
+  outer limit in firmware; no raw sensor values are available.
+- The current position is sent at once, then only changes, at most every 33 ms (~30 per second).
+- `{"event":"input","device":"…","connected":false}` once when the gamepad node disappears
+  (unplugged); samples resume by themselves when it comes back.
+- The daemon reads the node with its own file descriptor only while someone subscribes; it never
+  grabs the device, games keep getting every event.
 
 ## Access
 

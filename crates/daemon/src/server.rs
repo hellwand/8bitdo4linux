@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use crate::access::Access;
 use crate::hub::Hub;
+use crate::input;
 use crate::ops;
 use crate::state::PROTOCOL;
 use crate::worker::{Handle, Job, OpJob};
@@ -85,6 +86,8 @@ fn connection(stream: UnixStream, ctx: &Arc<Ctx>) -> io::Result<()> {
     let writer = Arc::new(Writer(Mutex::new(stream.try_clone()?)));
     let closed = Arc::new(AtomicBool::new(false));
     let mut watching = false;
+    // Stop flag of this connection's `input watch`, if one runs.
+    let mut input: Option<Arc<AtomicBool>> = None;
     let mut reader = BufReader::new(stream);
     loop {
         let mut line = String::new();
@@ -95,6 +98,7 @@ fn connection(stream: UnixStream, ctx: &Arc<Ctx>) -> io::Result<()> {
         if line.trim().is_empty() {
             continue;
         }
+        let mut start_input = None;
         let reply = match serde_json::from_str::<Request>(&line) {
             Err(e) => json!({"ok": false, "error": format!("bad request: {e}"), "code": "bad_request"}),
             Ok(req) => {
@@ -104,6 +108,20 @@ fn connection(stream: UnixStream, ctx: &Arc<Ctx>) -> io::Result<()> {
                         spawn_watcher(ctx.clone(), writer.clone(), closed.clone());
                     }
                     Ok(json!({"subscribed": true}))
+                } else if req.args.first().map(String::as_str) == Some("input") {
+                    input_target(&req.args, &ctx.hub).map(|target| {
+                        if let Some(old) = input.take() {
+                            old.store(true, Ordering::Relaxed);
+                        }
+                        match target {
+                            Some(id) => {
+                                let v = json!({"subscribed": true, "device": id});
+                                start_input = Some(id);
+                                v
+                            }
+                            None => json!({"unsubscribed": true}),
+                        }
+                    })
                 } else {
                     let w = writer.clone();
                     let id = req.id;
@@ -125,8 +143,14 @@ fn connection(stream: UnixStream, ctx: &Arc<Ctx>) -> io::Result<()> {
             }
         };
         writer.line(&reply)?;
+        if let Some(id) = start_input {
+            input = Some(spawn_input(ctx.clone(), writer.clone(), id));
+        }
     }
     closed.store(true, Ordering::Relaxed);
+    if let Some(stop) = input {
+        stop.store(true, Ordering::Relaxed);
+    }
     ctx.hub.poke();
     Ok(())
 }
@@ -148,7 +172,34 @@ fn spawn_watcher(ctx: Arc<Ctx>, w: Arc<Writer>, closed: Arc<AtomicBool>) {
     });
 }
 
+/// Streams live positions of controller `id` until the returned flag is set.
+fn spawn_input(ctx: Arc<Ctx>, w: Arc<Writer>, id: String) -> Arc<AtomicBool> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = stop.clone();
+    std::thread::spawn(move || input::watch(&ctx.hub, &id, &flag, &mut |v| w.line(v).is_ok()));
+    stop
+}
+
 type Failure = (&'static str, String);
+
+/// `input watch [--device <id>]`: the controller to stream (`Some`), `input unwatch`: `None`.
+fn input_target(args: &[String], hub: &Hub) -> Result<Option<String>, Failure> {
+    let (args, device) = split_device(args);
+    match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["input", "watch"] => {
+            let devices = hub.get().1.devices;
+            match (device, devices.len()) {
+                (Some(id), _) if devices.iter().any(|d| d.id == id) => Ok(Some(id)),
+                (Some(id), _) => Err(("no_device", format!("no controller {id}"))),
+                (None, 1) => Ok(Some(devices[0].id.clone())),
+                (None, 0) => Err(("no_device", "no controller connected".into())),
+                (None, _) => Err(("bad_args", "several controllers connected; add --device <id>".into())),
+            }
+        }
+        ["input", "unwatch"] => Ok(None),
+        _ => Err(("bad_args", "usage: input watch [--device <id>] | input unwatch".into())),
+    }
+}
 
 /// Splits a trailing `--device <id>` pair off the arguments.
 fn split_device(args: &[String]) -> (&[String], Option<String>) {
@@ -215,5 +266,44 @@ mod tests {
         assert_eq!((rest.len(), dev.as_deref()), (3, Some("ABC")));
         let (rest, dev) = split_device(&a[..3]);
         assert_eq!((rest.len(), dev), (3, None));
+    }
+
+    fn hub_with(ids: &[&str]) -> Hub {
+        use crate::state::{Connection, DeviceState, PROTOCOL, State};
+        let devices = ids
+            .iter()
+            .map(|id| DeviceState {
+                id: id.to_string(),
+                model: "ultimate2",
+                name: "8BitDo Ultimate 2 Wireless",
+                connection: Connection::Dongle,
+                battery_percent: None,
+                charging: None,
+                firmware: None,
+                colour: None,
+                hidraw: "/dev/hidraw13".into(),
+                profiles: None,
+                calibration: None,
+            })
+            .collect();
+        let hub = Hub::new();
+        hub.set(State { protocol: PROTOCOL, devices });
+        hub
+    }
+
+    /// The stream is per controller: with one it is implied, with several the client must say
+    /// which, and an unknown id is refused instead of waiting for a device that never comes.
+    #[test]
+    fn input_watch_selects_one_controller() {
+        let a = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let one = hub_with(&["A"]);
+        assert_eq!(input_target(&a(&["input", "watch"]), &one), Ok(Some("A".into())));
+        assert_eq!(input_target(&a(&["input", "unwatch"]), &one), Ok(None));
+        assert_eq!(input_target(&a(&["input", "watch", "--device", "B"]), &one).unwrap_err().0, "no_device");
+        let two = hub_with(&["A", "B"]);
+        assert_eq!(input_target(&a(&["input", "watch"]), &two).unwrap_err().0, "bad_args");
+        assert_eq!(input_target(&a(&["input", "watch", "--device", "B"]), &two), Ok(Some("B".into())));
+        assert_eq!(input_target(&a(&["input", "watch"]), &hub_with(&[])).unwrap_err().0, "no_device");
+        assert_eq!(input_target(&a(&["input", "start"]), &one).unwrap_err().0, "bad_args");
     }
 }

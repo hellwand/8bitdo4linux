@@ -92,6 +92,8 @@ pub enum Frame {
     State(State),
     /// `{"event":"progress","id":N,...}` of a long-running command.
     Progress(Progress),
+    /// `{"event":"input",...}` after `input watch`; `None` while the controller is not connected.
+    Input(Option<InputSample>),
     /// An event this client does not know; ignored.
     OtherEvent(String),
 }
@@ -118,6 +120,16 @@ impl Progress {
     }
 }
 
+/// Live positions as games see them (`input watch`): sticks -1..1 per axis (y positive = down),
+/// triggers 0..1.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+pub struct InputSample {
+    pub left: [f64; 2],
+    pub right: [f64; 2],
+    pub lt: f64,
+    pub rt: f64,
+}
+
 pub fn parse_line(line: &str) -> Result<Frame, String> {
     let v: Value = serde_json::from_str(line.trim()).map_err(|e| format!("invalid JSON: {e}"))?;
     let obj = v.as_object().ok_or("not a JSON object")?;
@@ -135,6 +147,12 @@ pub fn parse_line(line: &str) -> Result<Frame, String> {
                 done: obj.get("done").and_then(Value::as_u64),
                 total: obj.get("total").and_then(Value::as_u64),
             }));
+        }
+        if ev == "input" {
+            if obj.get("connected").and_then(Value::as_bool) == Some(false) {
+                return Ok(Frame::Input(None));
+            }
+            return InputSample::deserialize(&v).map(|s| Frame::Input(Some(s))).map_err(|e| format!("bad input: {e}"));
         }
         return Ok(Frame::OtherEvent(ev.to_owned()));
     }
@@ -270,7 +288,7 @@ fn session(stream: UnixStream, emit: &mut dyn FnMut(ClientEvent) -> bool) -> End
                 return Ended::Problem(Problem::AccessDenied);
             }
             Frame::Response { outcome: Err(e), .. } => return Ended::Problem(Problem::Other(e.message)),
-            Frame::Response { .. } | Frame::Progress(_) | Frame::OtherEvent(_) => continue,
+            Frame::Response { .. } | Frame::Progress(_) | Frame::Input(_) | Frame::OtherEvent(_) => continue,
         };
         if !emit(ev) {
             return Ended::ReceiverGone;
@@ -335,6 +353,46 @@ pub fn request(
         }
     }
     Err(RpcError::Transport("connection closed before the reply".into()))
+}
+
+/// A running `input watch` on its own connection. Dropping it closes the connection, which ends
+/// the subscription in the daemon.
+pub struct InputWatch(UnixStream);
+
+impl Drop for InputWatch {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+/// Subscribes to the live positions of a controller (`device` with several). The receiver gets
+/// every sample (`None` = controller not connected) and closes when the stream ends.
+pub fn watch_input(
+    path: &std::path::Path,
+    device: Option<&str>,
+) -> std::io::Result<(InputWatch, async_channel::Receiver<Option<InputSample>>)> {
+    let stream = UnixStream::connect(path)?;
+    let mut args = vec!["input", "watch"];
+    if let Some(d) = device {
+        args.extend(["--device", d]);
+    }
+    writeln!(&stream, "{}", json!({"id": WATCH_ID, "args": args}))?;
+    let reader = stream.try_clone()?;
+    let (tx, rx) = async_channel::unbounded();
+    std::thread::Builder::new().name("daemon-input".into()).spawn(move || {
+        for line in BufReader::new(reader).lines() {
+            match line.as_deref().map(parse_line) {
+                Ok(Ok(Frame::Input(s))) => {
+                    if tx.send_blocking(s).is_err() {
+                        return;
+                    }
+                }
+                Ok(Ok(Frame::Response { outcome: Err(_), .. })) | Err(_) => return,
+                _ => {}
+            }
+        }
+    })?;
+    Ok((InputWatch(stream), rx))
 }
 
 /// Messages of a background job.
@@ -450,6 +508,18 @@ mod tests {
     fn stage_progress_is_parsed() {
         let f = parse_line(r#"{"event":"progress","id":9,"stage":"centering"}"#).unwrap();
         assert_eq!(f, Frame::Progress(Progress { id: Some(9), stage: Some("centering".into()), ..Default::default() }));
+    }
+
+    /// The live view draws from these fields; a lost controller must read as "no position", not
+    /// as a stick resting in the centre.
+    #[test]
+    fn input_events_parse_and_disconnected_is_none() {
+        let f = parse_line(
+            r#"{"event":"input","device":"A","connected":true,"left":[0.5,-1.0],"right":[0.0,0.012],"lt":0.2,"rt":1.0}"#,
+        );
+        let want = InputSample { left: [0.5, -1.0], right: [0.0, 0.012], lt: 0.2, rt: 1.0 };
+        assert_eq!(f.unwrap(), Frame::Input(Some(want)));
+        assert_eq!(parse_line(r#"{"event":"input","device":"A","connected":false}"#).unwrap(), Frame::Input(None));
     }
 
     #[test]

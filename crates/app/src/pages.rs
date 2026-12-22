@@ -541,13 +541,16 @@ fn sticks(ctl: &Rc<Ctl>) -> gtk::Widget {
     let swap_sticks = inv("Swap left and right stick", "Each stick does the other one's job.");
     let swap_trig = inv("Swap left and right trigger", "LT and RT trade places.");
 
+    let live = crate::live::Live::new(ctl);
     let gl = group("Left stick", "");
+    gl.add(&live.stick(&ls_s.scale, &ls_e.scale, false));
     for r in [&ls_s.row, &ls_e.row] {
         gl.add(r);
     }
     gl.add(&lx);
     gl.add(&ly);
     let gr = group("Right stick", "");
+    gr.add(&live.stick(&rs_s.scale, &rs_e.scale, true));
     for r in [&rs_s.row, &rs_e.row] {
         gr.add(r);
     }
@@ -564,6 +567,7 @@ fn sticks(ctl: &Rc<Ctl>) -> gtk::Widget {
     ] {
         r.set_title(title);
     }
+    gt.add(&live.triggers([&lt_s.scale, &lt_e.scale, &rt_s.scale, &rt_e.scale]));
     for r in [&lt_s.row, &lt_e.row, &rt_s.row, &rt_e.row] {
         gt.add(r);
     }

@@ -44,6 +44,8 @@ controller --2.4G--> dongle --hidraw (vendor config interface)--> daemon (root, 
   HID Game Pad (never pressed or moved) plus Battery Strength, so UPower lists it as `gaming-input`.
   Games must not see this fake pad: `packaging/udev/72-8bitdo4linux.rules` makes its nodes root-only,
   removes the `uaccess` tag and sets `LIBINPUT_IGNORE_DEVICE=1`.
+- `input watch` (the app's live stick view) opens its own reader of the gamepad evdev node only
+  while a client subscribes and streams the positions games see, normalised and rate-limited.
 - One worker thread owns all device I/O; profile, settings, macro and rumble commands run through
   it and pause battery polling. Every write is read back and compared (`verified` in the result);
   a missing acknowledgement stops the operation, nothing is retried.
@@ -67,6 +69,7 @@ Everyone else gets one `access_denied` error line.
 8bitdo4linux status [--json]      # via the daemon
 8bitdo4linux status --direct      # one raw read of the hidraw, no daemon (root: it must hold the input nodes open)
 8bitdo4linux watch                # state events as JSON lines
+8bitdo4linux input [--device ID]  # live stick (-1..1) and trigger (0..1) positions as JSON lines, max 30/s
 8bitdo4linux refresh              # sample now
 8bitdo4linux profile list|active  # slots, names, active slot
 8bitdo4linux profile activate 1|none [--persist]   # switch the active slot (until power-off; --persist saves it to flash)

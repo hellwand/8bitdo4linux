@@ -280,3 +280,32 @@ fn activate_switches_the_active_profile_and_refuses_an_empty_slot() {
     assert!(r["active"].is_null());
     assert_eq!(c::parse_profile_list(&s.ok(c::profile_list())).unwrap().cur_slot, 3);
 }
+
+/// The live stick view gets samples on the scale the daemon promises while it is subscribed;
+/// dropping the watch closes its connection, which is how the app unsubscribes (the stream and
+/// its receiver end). An unknown controller ends the stream without a sample.
+#[test]
+fn input_watch_streams_samples_until_dropped() {
+    let s = Server::start();
+    let (w, rx) = client::watch_input(&s.path, None).unwrap();
+    let a = rx.recv_blocking().unwrap().expect("connected");
+    assert!(a.left.iter().chain(&a.right).all(|v| (-1.0..=1.0).contains(v)));
+    assert!((0.0..=1.0).contains(&a.lt) && (0.0..=1.0).contains(&a.rt));
+    let b = rx.recv_blocking().unwrap().expect("connected");
+    assert_ne!(a, b, "the synthetic stick moves");
+    drop(w);
+    let closed = |rx: &async_channel::Receiver<_>| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            match rx.try_recv() {
+                Err(async_channel::TryRecvError::Closed) => return true,
+                _ if std::time::Instant::now() > deadline => return false,
+                Ok(_) => {}
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            }
+        }
+    };
+    assert!(closed(&rx), "the stream ends with the dropped watch");
+    let (_w, rx) = client::watch_input(&s.path, Some("NOPE")).unwrap();
+    assert!(closed(&rx), "no_device ends the stream");
+}
