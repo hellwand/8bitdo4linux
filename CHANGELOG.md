@@ -18,8 +18,15 @@ All notable changes to this project are documented in this file. The format foll
   and reported as verified.
 - Protocol layer for Ultimate 2 profiles, settings and macros (all three slots), tested byte for byte
   against captures of the vendor's Windows software.
-- Desktop app `8bitdo4linux-app` (GTK4/libadwaita) listing connected controllers with connection,
-  battery and firmware.
+- Command line and socket: `profile activate <0|1|2|none> [--persist]` switches the active profile
+  (or none) from the PC, `calibrate start|save|abort|run` calibrates sticks and triggers, and `reset`
+  returns profiles, macros, motion and lighting to the state of a new controller without the
+  firmware's factory commands.
+- Desktop app `8bitdo4linux-app` (GTK4/libadwaita): connected controllers with connection, battery and
+  firmware; pages for profiles, button mapping on a controller illustration (front, back and top
+  views, the active profile's LED lit), sticks and triggers, vibration with a test, lighting, motion
+  control and macros (import of the vendor app's `.ini` files); never-written profiles are edited
+  from the factory defaults; Apply/Revert editing; guided calibration; reset to defaults.
 - CI (format, lint, tests) and a release workflow building a tarball, `.deb`, `.rpm` and an Arch package
   for x86_64 and aarch64.
 
