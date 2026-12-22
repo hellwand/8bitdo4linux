@@ -52,7 +52,9 @@ All notable changes to this project are documented in this file. The format foll
   check mark and the profile the controller uses with "Active", and offers "Activate Profile N" for
   a saved profile that is not active ("Active: No profile (factory settings)" when none is). Switching
   still asks first when it would drop unsaved edits. The menu shows on the pages that edit one
-  profile; Profiles activates any profile from every row (#28).
+  profile; Profiles activates any profile from every row (#28). When you edit a profile that is not
+  the running one, the button says so ("Profile 1 (not active)"); when you edit the running one and
+  switch profiles on the controller with nothing unsaved, editing moves to the new profile.
 
 ### Fixed
 

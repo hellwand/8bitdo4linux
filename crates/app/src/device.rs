@@ -129,6 +129,14 @@ fn none_active_note(l: &ProfileList) -> Option<&'static str> {
     (l.cur_slot >= 3).then_some("Active: No profile (factory settings)")
 }
 
+/// The slot to edit after the controller switched from `before` to `after`: editing follows when
+/// it was on the running profile (or none was running) and nothing is unsaved. A profile picked on
+/// purpose while another runs stays.
+fn edit_follows(edited: usize, before: Option<usize>, after: Option<usize>, any_dirty: bool) -> Option<usize> {
+    let was_running = before.is_none_or(|b| b == edited);
+    after.filter(|a| *a != edited && was_running && !any_dirty)
+}
+
 /// Below the list: "Activate Profile N" for the edited profile, if it is saved and not active
 /// (an empty slot would only apply defaults, so the daemon refuses it).
 fn activate_offer(l: &ProfileList, edited: usize) -> Option<String> {
@@ -553,8 +561,11 @@ impl Ctl {
     /// The controller reports another active profile (switched with its own button, or by another
     /// client): header, status bar, live caption, pictures and the Profiles page follow at once,
     /// also while pages hold unsaved edits (those are kept).
+    ///
+    /// When the edited profile was the active one and nothing is unsaved, editing moves along to
+    /// the new active profile, so the header names the profile that is running.
     pub fn follow_active(self: &Rc<Self>, active: Option<usize>) {
-        {
+        let before = {
             let mut list = self.list.borrow_mut();
             let Some(l) = list.as_mut() else { return };
             let now = (l.cur_slot < 3).then_some(usize::from(l.cur_slot));
@@ -562,9 +573,15 @@ impl Ctl {
                 return;
             }
             l.cur_slot = active.map_or(3, |s| s as u16);
-        }
+            now
+        };
         for a in self.arts.borrow().iter() {
             a.set_active_profile(active);
+        }
+        let valid = |s: usize| self.list.borrow().as_ref().and_then(|l| l.slots.get(s)).is_some_and(|i| i.valid);
+        // The caller reads the controller again right after (nothing unsaved), with this slot.
+        if let Some(n) = edit_follows(self.slot.get(), before, active, self.any_dirty()).filter(|n| valid(*n)) {
+            self.slot.set(n);
         }
         self.notify_listeners();
         self.rebuild_profile_menu();
@@ -637,7 +654,8 @@ impl Ctl {
         let edited = self.slot.get();
         let rows = profile_rows(&l);
         let Some((title, edited_active)) = rows.get(edited).cloned() else { return };
-        self.profile_label.set_text(&title);
+        // Without this the button reads like the running profile (seen with Profile 2 active).
+        self.profile_label.set_text(&if edited_active { title.clone() } else { format!("{title} (not active)") });
         let tip =
             if edited_active { format!("Editing {title}, the active profile") } else { format!("Editing {title}") };
         self.profile_menu.set_tooltip_text(Some(&tip));
@@ -1065,7 +1083,7 @@ impl DeviceView {
         let profile_label = gtk::Label::builder()
             .label("\u{2026}")
             .ellipsize(gtk::pango::EllipsizeMode::End)
-            .max_width_chars(20)
+            .max_width_chars(34)
             .build();
         let profile_box = gtk::Box::builder().spacing(6).build();
         profile_box.append(&profile_label);
@@ -1434,6 +1452,17 @@ mod tests {
         let none = list(3, [(true, Some("GTA")), (true, Some("Racing")), (false, None)]);
         assert!(profile_rows(&none).iter().all(|r| !r.1));
         assert_eq!(none_active_note(&none), Some("Active: No profile (factory settings)"));
+    }
+
+    /// A profile switch on the controller takes the editor along only when the user was editing
+    /// the running profile and has nothing unsaved; a deliberate choice or unsaved edits stay.
+    #[test]
+    fn editing_follows_the_running_profile_only() {
+        assert_eq!(edit_follows(0, Some(0), Some(1), false), Some(1), "was on the running one");
+        assert_eq!(edit_follows(0, None, Some(1), false), Some(1), "nothing was running");
+        assert_eq!(edit_follows(0, Some(1), Some(2), false), None, "picked on purpose");
+        assert_eq!(edit_follows(0, Some(0), Some(1), true), None, "unsaved edits stay");
+        assert_eq!(edit_follows(0, Some(0), None, false), None, "no profile: nothing to edit");
     }
 
     /// "Activate" in the menu is for the edited profile only when that changes something and the
