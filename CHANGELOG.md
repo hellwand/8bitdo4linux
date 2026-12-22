@@ -9,9 +9,9 @@ All notable changes to this project are documented in this file. The format foll
 ## [0.1.0] - 2026-12-22
 
 First release, early. Tested on a real Ultimate 2 Wireless through its 2.4 GHz dongle: battery in
-UPower, reading and writing profiles, switching the active profile (also persistently), lighting and
-the vibration test. Not yet tried on the hardware: calibration, reset, macro upload and the USB cable
-connection; Bluetooth is not managed by the daemon.
+UPower, reading and writing profiles, button mapping from the desktop app, switching the active
+profile (also persistently), lighting and the vibration test. Not yet tried on the hardware:
+calibration, reset, macro upload and the USB cable connection; Bluetooth is not managed by the daemon.
 
 ### Added
 
