@@ -272,6 +272,7 @@ impl Ctl {
             w.set_sensitive(!on);
         }
         self.refresh_status();
+        self.chrome_listeners.borrow().iter().for_each(|l| l());
     }
 
     /// Shows "Saved to the controller." in the status bar for a few seconds.
@@ -626,6 +627,9 @@ impl Ctl {
             let row = gtk::Box::builder().spacing(8).build();
             let check = gtk::Image::from_icon_name("object-select-symbolic");
             check.set_opacity(if slot == active { 1.0 } else { 0.0 });
+            // Opacity hides it only visually: a screen reader still finds it.
+            check.update_state(&[gtk::accessible::State::Hidden(slot != active)]);
+            check.update_property(&[gtk::accessible::Property::Label("Active on the controller")]);
             row.append(&check);
             row.append(&gtk::Label::builder().label(text).xalign(0.0).hexpand(true).build());
             let btn = gtk::Button::builder().child(&row).css_classes(["flat"]).build();
@@ -725,6 +729,21 @@ impl Ctl {
         self.editing.set_visible(s.per_profile);
         self.split.set_show_content(true);
         self.update_chrome();
+    }
+
+    /// Drops the visible page's edits (the Revert button).
+    pub fn revert(self: &Rc<Self>) {
+        let key = *self.current.borrow();
+        let pages: Vec<_> = self.edit_pages.borrow().iter().filter(|p| p.key == key).cloned().collect();
+        for p in pages {
+            p.reload(self);
+        }
+        self.update_chrome();
+    }
+
+    /// Whether Apply and Revert (buttons, Ctrl+S, Ctrl+Z) can act now.
+    pub fn can_edit_action(&self) -> bool {
+        crate::menu::edit_actions_enabled(self.cur_dirty.get(), self.busy.get())
     }
 
     /// Writes the visible page's edits (the Apply button).
@@ -1093,12 +1112,7 @@ impl DeviceView {
             let c = Rc::downgrade(&ctl);
             revert_btn.connect_clicked(move |_| {
                 if let Some(c) = c.upgrade() {
-                    let key = *c.current.borrow();
-                    let pages: Vec<_> = c.edit_pages.borrow().iter().filter(|p| p.key == key).cloned().collect();
-                    for p in pages {
-                        p.reload(&c);
-                    }
-                    c.update_chrome();
+                    c.revert();
                 }
             });
             let c = Rc::downgrade(&ctl);
@@ -1149,6 +1163,7 @@ impl DeviceView {
                 .visible(false)
                 .tooltip_text("Unsaved changes")
                 .build();
+            dot.update_property(&[gtk::accessible::Property::Label("Unsaved changes")]);
             line.append(&dot);
             let row = gtk::ListBoxRow::builder().child(&line).build();
             row.set_widget_name(s.key);
@@ -1179,6 +1194,7 @@ impl DeviceView {
         let back = gtk::Button::builder().icon_name("go-previous-symbolic").tooltip_text("Controllers").build();
         back.update_property(&[gtk::accessible::Property::Label("Back")]);
         side_header.pack_start(&back);
+        side_header.pack_end(&crate::menu::button());
         let side_title = adw::WindowTitle::new("", "");
         side_header.set_title_widget(Some(&side_title));
         let side_tb = adw::ToolbarView::new();

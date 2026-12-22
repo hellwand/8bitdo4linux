@@ -3,8 +3,9 @@
 use crate::art::Art;
 use crate::client::{self, ClientEvent, Device, Problem, State};
 use crate::device::{Battery, DeviceView, Leave, connection_text, display_name};
+use crate::menu;
 use adw::prelude::*;
-use gtk::glib;
+use gtk::{gio, glib};
 use serde_json::Value;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -21,7 +22,9 @@ struct Ui {
     state: RefCell<Option<State>>,
     shot: Option<Shot>,
     shot_scheduled: std::cell::Cell<bool>,
-    shot_target: RefCell<Option<gtk::Window>>,
+    shot_target: RefCell<Option<gtk::Widget>>,
+    apply_action: gio::SimpleAction,
+    revert_action: gio::SimpleAction,
     /// Controllers in the last state (0 without a daemon connection).
     last_count: std::cell::Cell<usize>,
     /// Cleared once the user goes back to the list themselves; then the list stays.
@@ -49,6 +52,8 @@ struct Shot {
     /// Show the busy state of the status bar (no request is sent).
     busy: bool,
     poke: bool,
+    /// "menu", "about", "shortcuts", or the app action "quit", "apply", "revert": open/run that before the shot.
+    open: Option<String>,
     wizard: Option<String>,
     slot: Option<usize>,
     size: Option<(i32, i32)>,
@@ -68,6 +73,7 @@ fn parse_shot() -> Option<Shot> {
         guard: get("guard").is_some(),
         busy: get("busy").is_some(),
         poke: get("poke").is_some(),
+        open: get("open"),
         wizard: get("wizard"),
         slot: get("slot").and_then(|s| s.parse().ok()),
         size: get("size").and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))),
@@ -93,6 +99,7 @@ pub fn activate(app: &adw::Application) {
         settings.set_gtk_overlay_scrolling(false);
     }
     let ui = Rc::new(build(app));
+    install_actions(app, &ui);
     let weak = Rc::downgrade(&ui);
     ui.window.connect_close_request(move |w| {
         let ctl = weak.upgrade().and_then(|ui| ui.page.borrow().as_ref().map(|p| p.view.ctl.clone()));
@@ -112,6 +119,59 @@ pub fn activate(app: &adw::Application) {
             ui.handle(ev);
         }
     });
+}
+
+/// The menu entries and shortcuts. Apply and Revert call what the buttons call, only while that
+/// page has unsaved edits and no write runs; Quit closes the window, so the close guard still asks.
+/// None of them act while a dialog or the About window has the focus.
+fn main(ui: &Rc<Ui>) -> bool {
+    ui.window.is_active() || ui.shot.is_some()
+}
+
+fn install_actions(app: &adw::Application, ui: &Rc<Ui>) {
+    let weak = Rc::downgrade(ui);
+    let on = |name: &str, f: fn(&Rc<Ui>)| {
+        let a = gio::SimpleAction::new(name, None);
+        let weak = weak.clone();
+        a.connect_activate(move |_, _| {
+            if let Some(ui) = weak.upgrade() {
+                f(&ui);
+            }
+        });
+        app.add_action(&a);
+    };
+    on("about", |ui| {
+        menu::about(ui.window.upcast_ref());
+    });
+    on("shortcuts", |ui| {
+        menu::shortcuts(ui.window.upcast_ref());
+    });
+    on("quit", |ui| {
+        if main(ui) {
+            ui.window.close();
+        }
+    });
+    for (a, f) in [
+        (&ui.apply_action, (|c: &Rc<crate::device::Ctl>| c.apply()) as fn(&Rc<crate::device::Ctl>)),
+        (&ui.revert_action, |c| c.revert()),
+    ] {
+        a.set_enabled(false);
+        let weak = Rc::downgrade(ui);
+        a.connect_activate(move |_, _| {
+            let Some(ui) = weak.upgrade() else { return };
+            let ctl = ui.page.borrow().as_ref().map(|p| p.view.ctl.clone());
+            if let Some(c) = ctl
+                && main(&ui)
+                && c.can_edit_action()
+            {
+                f(&c);
+            }
+        });
+        app.add_action(a);
+    }
+    for (action, accels) in menu::ACCELS {
+        app.set_accels_for_action(action, accels);
+    }
 }
 
 fn build(app: &adw::Application) -> Ui {
@@ -135,6 +195,7 @@ fn build(app: &adw::Application) -> Ui {
     stack.add_named(&scroll, Some("devices"));
 
     let header = adw::HeaderBar::new();
+    header.pack_end(&menu::button());
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
     toolbar.set_content(Some(&stack));
@@ -169,6 +230,8 @@ fn build(app: &adw::Application) -> Ui {
         shot: parse_shot(),
         shot_scheduled: Default::default(),
         shot_target: RefCell::new(None),
+        apply_action: gio::SimpleAction::new("apply", None),
+        revert_action: gio::SimpleAction::new("revert", None),
         last_count: Default::default(),
         auto_open: std::cell::Cell::new(true),
     };
@@ -252,6 +315,8 @@ impl Ui {
                 None => {
                     if let Some(p) = self.page.borrow_mut().take() {
                         p.view.ctl.gone.set(true);
+                        self.apply_action.set_enabled(false);
+                        self.revert_action.set_enabled(false);
                         if p.view.has_unsaved() {
                             // Nothing can be written any more; at least say so.
                             self.toasts.add_toast(
@@ -329,6 +394,15 @@ impl Ui {
             None => return,
         };
         let view = DeviceView::new(&self.window, client::socket_path(), &dev, multi);
+        {
+            // Ctrl+S / Ctrl+Z follow this page's unsaved state and the busy lock.
+            let (c, a, r) = (Rc::downgrade(&view.ctl), self.apply_action.clone(), self.revert_action.clone());
+            view.ctl.chrome_listeners.borrow_mut().push(Box::new(move || {
+                let on = c.upgrade().is_some_and(|c| c.can_edit_action());
+                a.set_enabled(on);
+                r.set_enabled(on);
+            }));
+        }
         let nav_page = view.nav_page.clone();
         self.nav.push(&nav_page);
         let weak = Rc::downgrade(self);
@@ -339,6 +413,8 @@ impl Ui {
                 let mut cur = ui.page.borrow_mut();
                 if cur.as_ref().is_some_and(|c| &c.view.nav_page == p) {
                     *cur = None;
+                    ui.apply_action.set_enabled(false);
+                    ui.revert_action.set_enabled(false);
                     ui.auto_open.set(false);
                 }
             }
@@ -351,7 +427,7 @@ impl Ui {
         let (page, view, select, dirty, apply) =
             (shot.page.clone(), shot.view.clone(), shot.select.clone(), shot.dirty, shot.apply);
         let (wizard, poke, slot, guard) = (shot.wizard.clone(), shot.poke, shot.slot, shot.guard);
-        let busy = shot.busy;
+        let (busy, open) = (shot.busy, shot.open.clone());
         let ui = self.clone();
         glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
             if let Some(p) = ui.page.borrow().as_ref() {
@@ -388,7 +464,8 @@ impl Ui {
             if let Some(step) = wizard.as_deref()
                 && let Some(p) = ui.page.borrow().as_ref()
             {
-                *ui.shot_target.borrow_mut() = Some(crate::calibrate::open_at(&p.view.ctl, Some(step)).upcast());
+                *ui.shot_target.borrow_mut() =
+                    Some(crate::calibrate::open_at(&p.view.ctl, Some(step)).upcast::<gtk::Widget>());
             }
             if apply && let Some(p) = ui.page.borrow().as_ref() {
                 p.view.ctl.apply();
@@ -402,7 +479,31 @@ impl Ui {
                 *ui.shot_target.borrow_mut() = gtk::Window::list_toplevels()
                     .into_iter()
                     .find_map(|w| w.downcast::<adw::MessageDialog>().ok())
-                    .map(|d| d.upcast());
+                    .map(|d| d.upcast::<gtk::Widget>());
+            }
+            match open.as_deref() {
+                Some("about") => *ui.shot_target.borrow_mut() = Some(menu::about(ui.window.upcast_ref()).upcast()),
+                Some("shortcuts") => {
+                    *ui.shot_target.borrow_mut() = Some(menu::shortcuts(ui.window.upcast_ref()).upcast());
+                }
+                Some(act @ ("quit" | "apply" | "revert")) => {
+                    // What the shortcut does: through the app action, with its guards.
+                    if let Some(app) = ui.window.application() {
+                        app.activate_action(act, None);
+                    }
+                    *ui.shot_target.borrow_mut() = gtk::Window::list_toplevels()
+                        .into_iter()
+                        .find_map(|w| w.downcast::<adw::MessageDialog>().ok())
+                        .map(|d| d.upcast::<gtk::Widget>());
+                }
+                Some("menu") => {
+                    let btn = find_menu_button(ui.window.upcast_ref());
+                    if let Some(b) = btn {
+                        b.popup();
+                        *ui.shot_target.borrow_mut() = b.popover().map(|p| p.upcast());
+                    }
+                }
+                _ => {}
             }
             let ui2 = ui.clone();
             glib::timeout_add_local_once(
@@ -414,7 +515,7 @@ impl Ui {
 
     fn take_shot(&self) {
         let Some(shot) = self.shot.as_ref() else { return };
-        let target: gtk::Window = self.shot_target.borrow().clone().unwrap_or_else(|| self.window.clone().upcast());
+        let target: gtk::Widget = self.shot_target.borrow().clone().unwrap_or_else(|| self.window.clone().upcast());
         let (w, h) = (target.width(), target.height());
         let paintable = gtk::WidgetPaintable::new(Some(&target));
         let snapshot = gtk::Snapshot::new();
@@ -434,6 +535,24 @@ impl Ui {
             app.quit();
         }
     }
+}
+
+/// The first visible "Main menu" button (debug shots only).
+fn find_menu_button(w: &gtk::Widget) -> Option<gtk::MenuButton> {
+    if let Some(b) = w.downcast_ref::<gtk::MenuButton>()
+        && b.icon_name().as_deref() == Some("open-menu-symbolic")
+        && b.is_mapped()
+    {
+        return Some(b.clone());
+    }
+    let mut c = w.first_child();
+    while let Some(ch) = c {
+        if let Some(b) = find_menu_button(&ch) {
+            return Some(b);
+        }
+        c = ch.next_sibling();
+    }
+    None
 }
 
 /// Opens the controller page directly when exactly one controller appears (at startup or after the

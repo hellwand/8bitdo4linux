@@ -16,6 +16,16 @@ switch, window close), the status bar, one-click Back, and `reset` (clears all p
 
 ### Added
 
+- Main menu (the "hamburger" button at the end of the controller list's header and of the device
+  sidebar's header) with Keyboard Shortcuts and About 8BitDo4Linux (version, developer, website,
+  issue tracker, license, and the note that the app is unofficial). Shortcuts: Ctrl+S Apply and
+  Ctrl+Z Revert on the visible page (only while it has unsaved changes and no write is running),
+  Ctrl+Q Quit (still asks before dropping unsaved changes), Ctrl+? or Ctrl+/ for the shortcuts
+  window (#34).
+- Screen readers: the "active" check on the Profiles page and in the Active menu is hidden from
+  assistive technology on inactive rows (it was only transparent and still announced "Active on the
+  controller"); the orange "differs from the factory setting" dots and the sidebar's unsaved dots
+  have an accessible name instead of only a tooltip (#34).
 - Live stick view on the Sticks & Triggers page: a circle per stick with the current position as a
   dot and the page's dead zone and outer limit as rings, and both triggers as bars with their start
   and end marks. The positions are what games see with the active profile (the controller applies

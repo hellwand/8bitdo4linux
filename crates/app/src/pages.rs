@@ -310,6 +310,7 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
                 .visible(false)
                 .build();
             dot.set_tooltip_text(Some("Differs from the factory setting"));
+            dot.update_property(&[gtk::accessible::Property::Label("Changed from the factory setting")]);
             let reset = flat_button("edit-undo-symbolic", "Back to the factory setting");
             reset.set_visible(false);
             choice.row.add_suffix(&dot);
@@ -1093,6 +1094,7 @@ fn profiles(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
         plain_row("No profile (default)", "The controller's default mapping; none of your profiles is used.");
     let none_check = gtk::Image::from_icon_name("object-select-symbolic");
     none_check.set_tooltip_text(Some("Active on the controller"));
+    none_check.update_property(&[gtk::accessible::Property::Label("Active on the controller")]);
     none_row.add_prefix(&none_check);
     let none_btn = gtk::Button::builder().label("Activate").valign(gtk::Align::Center).build();
     none_row.add_suffix(&none_btn);
@@ -1192,6 +1194,8 @@ fn profiles(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
         let Some(l) = list.as_ref() else { return };
         let none_active = l.cur_slot >= 3;
         none_check.set_opacity(if none_active { 1.0 } else { 0.0 });
+        // Opacity hides the check only visually; a screen reader must not announce it on inactive rows.
+        none_check.update_state(&[gtk::accessible::State::Hidden(!none_active)]);
         none_btn.set_visible(!none_active);
         for (i, r) in rows2.iter().enumerate() {
             let s = l.slots.get(i);
@@ -1219,6 +1223,7 @@ fn profiles(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
             }
             r.row.set_subtitle(&parts.join(" \u{b7} "));
             r.check.set_opacity(if active { 1.0 } else { 0.0 });
+            r.check.update_state(&[gtk::accessible::State::Hidden(!active)]);
             r.selected.set_visible(ctl.slot.get() == i);
             r.rename.set_sensitive(valid);
             r.copy.set_sensitive(valid);
