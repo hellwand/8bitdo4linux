@@ -34,6 +34,14 @@ const REPLY_TIMEOUT: Duration = Duration::from_millis(1000);
 const RESCAN_DELAY: Duration = Duration::from_millis(300);
 /// Safety net in case a uevent was missed.
 const FULL_RESCAN: Duration = Duration::from_secs(30);
+/// Quiet time after a controller links before the first query. Measured on the Ultimate 2
+/// (dongle V1.06, controller V1.10): a query within the first seconds after power-on makes the
+/// controller switch itself off, one 30 s later is answered normally.
+const SETTLE: Duration = Duration::from_secs(60);
+/// If the link drops this soon after a query, the query is assumed to have caused it and the
+/// settle time for that device is doubled (up to SETTLE_MAX), so a power-on/off loop cannot form.
+const BLAME_WINDOW: Duration = Duration::from_secs(10);
+const SETTLE_MAX: Duration = Duration::from_secs(300);
 
 pub enum Job {
     /// Sample all devices now; the sender is signalled when every sample finished.
@@ -69,6 +77,12 @@ struct Dev {
     attempts: usize,
     sampling: bool,
     next: Instant,
+    /// No query before this instant (see SETTLE).
+    ready_at: Instant,
+    /// When the last query was sent, to blame a link drop on it.
+    last_query: Option<Instant>,
+    /// Completed samples on this link; a second one proves the settle time was enough.
+    samples: u32,
     battery: Option<u8>,
     last: Option<Reading>,
     uhid: Option<UhidBattery>,
@@ -76,7 +90,8 @@ struct Dev {
 }
 
 impl Dev {
-    fn new(id: String, model: &'static dyn Model, info: &HidrawInfo) -> Self {
+    fn new(id: String, model: &'static dyn Model, info: &HidrawInfo, settle: Duration) -> Self {
+        let ready_at = Instant::now() + settle;
         Self {
             id,
             model,
@@ -87,7 +102,10 @@ impl Dev {
             reads: Vec::new(),
             attempts: 0,
             sampling: true,
-            next: Instant::now(),
+            next: ready_at,
+            ready_at,
+            last_query: None,
+            samples: 0,
             battery: None,
             last: None,
             uhid: None,
@@ -99,7 +117,7 @@ impl Dev {
         self.reads.clear();
         self.attempts = 0;
         self.sampling = true;
-        self.next = Instant::now();
+        self.next = Instant::now().max(self.ready_at);
     }
 
     fn state(&self) -> DeviceState {
@@ -127,6 +145,8 @@ pub struct Worker {
     wake: UnixStream,
     netlink: Option<OwnedFd>,
     devs: BTreeMap<String, Dev>,
+    /// Per device id: settle time for its next link (grows when a query seems to drop the link).
+    settle: BTreeMap<String, Duration>,
     opts: Options,
     rescan_at: Option<Instant>,
     next_full_rescan: Instant,
@@ -146,6 +166,7 @@ pub fn spawn(hub: Arc<Hub>, opts: Options) -> std::io::Result<Handle> {
         wake: wake_r,
         netlink,
         devs: BTreeMap::new(),
+        settle: BTreeMap::new(),
         opts,
         rescan_at: Some(Instant::now()),
         next_full_rescan: Instant::now() + FULL_RESCAN,
@@ -267,10 +288,18 @@ impl Worker {
             }
         }
         // Gone: dropping the Dev closes its uhid fd, which destroys the virtual device.
-        self.devs.retain(|id, _| {
+        let settle = &mut self.settle;
+        self.devs.retain(|id, d| {
             let keep = found.contains_key(id);
             if !keep {
                 eprintln!("8bitdo4linux: {id} disappeared");
+                if let Some(next) = blamed_settle(d.last_query, now, settle_for(settle, id)) {
+                    eprintln!(
+                        "8bitdo4linux: {id} dropped right after a query; waiting {}s after the next link",
+                        next.as_secs()
+                    );
+                    settle.insert(id.clone(), next);
+                }
             }
             keep
         });
@@ -279,7 +308,8 @@ impl Worker {
                 Some(d) => d.node = info.node, // the node changes when the device hot-switches
                 None => {
                     eprintln!("8bitdo4linux: {} {id} at {}", m.name(), info.node.display());
-                    self.devs.insert(id.clone(), Dev::new(id, m, &info));
+                    let settle = settle_for(&self.settle, &id);
+                    self.devs.insert(id.clone(), Dev::new(id, m, &info, settle));
                 }
             }
         }
@@ -289,10 +319,14 @@ impl Worker {
         let now = Instant::now();
         let uhid_enabled = self.opts.uhid;
         for d in self.devs.values_mut() {
-            if d.next > now {
+            if d.next > now || d.ready_at > now {
                 continue;
             }
             sample_step(d, uhid_enabled);
+            // Two samples on one link: the settle time worked, forget any backoff.
+            if d.samples >= 2 {
+                self.settle.remove(&d.id);
+            }
         }
     }
 
@@ -335,11 +369,23 @@ fn sample_step(d: &mut Dev, uhid_enabled: bool) {
     }
     d.reads.clear();
     d.attempts = 0;
+    d.samples += 1;
     d.sampling = false;
     d.next = Instant::now() + SAMPLE_INTERVAL;
 }
 
-fn read_battery(d: &Dev) -> Option<Reading> {
+fn settle_for(settle: &BTreeMap<String, Duration>, id: &str) -> Duration {
+    settle.get(id).copied().unwrap_or(SETTLE)
+}
+
+/// The settle time to use after a link drop, if the drop came within BLAME_WINDOW of a query.
+fn blamed_settle(last_query: Option<Instant>, dropped: Instant, current: Duration) -> Option<Duration> {
+    let q = last_query?;
+    (dropped.saturating_duration_since(q) <= BLAME_WINDOW).then(|| (current * 2).min(SETTLE_MAX))
+}
+
+fn read_battery(d: &mut Dev) -> Option<Reading> {
+    d.last_query = Some(Instant::now());
     let mut f = hidraw::open(&d.node).map_err(|e| eprintln!("8bitdo4linux: open {}: {e}", d.node.display())).ok()?;
     hidraw::query(&mut f, &d.model.battery_request(), REPLY_TIMEOUT, |r| d.model.parse_battery(r))
         .map_err(|e| eprintln!("8bitdo4linux: read {}: {e}", d.node.display()))
@@ -350,7 +396,9 @@ fn read_battery(d: &Dev) -> Option<Reading> {
 fn update_uhid(d: &mut Dev, percent: u8) {
     let charging = d.connection == Connection::Cable;
     if d.uhid.is_none() && !d.uhid_failed {
-        let name = format!("{} (battery)", d.model.name());
+        // Same name as the controller has over Bluetooth, so desktop battery lists treat both
+        // connections as one entry.
+        let name = d.model.name().to_string();
         match UhidBattery::create(&name, &d.id, d.model.virtual_product_id()) {
             Ok(u) => d.uhid = Some(u),
             Err(e) => {
@@ -370,6 +418,23 @@ fn update_uhid(d: &mut Dev, percent: u8) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A drop right after our query must lengthen the wait, or the controller would be switched
+    /// off again on every power-on (seen with a query 0.3 s after linking).
+    #[test]
+    fn drop_after_query_doubles_settle_up_to_max() {
+        let q = Instant::now();
+        assert_eq!(blamed_settle(Some(q), q + Duration::from_secs(3), SETTLE), Some(SETTLE * 2));
+        assert_eq!(blamed_settle(Some(q), q + Duration::from_secs(3), SETTLE_MAX), Some(SETTLE_MAX));
+    }
+
+    /// Ordinary power-offs (auto-off after idle, user) are not our fault: no backoff.
+    #[test]
+    fn drop_long_after_query_is_not_blamed() {
+        let q = Instant::now();
+        assert_eq!(blamed_settle(Some(q), q + Duration::from_secs(45), SETTLE), None);
+        assert_eq!(blamed_settle(None, q, SETTLE), None);
+    }
 
     #[test]
     fn recognises_hidraw_uevents_only() {
