@@ -1,8 +1,8 @@
 //! Labels, value conversions and settings patches of the editing pages. GTK-free.
 
 use eightbitdo_proto::profile::{
-    BUTTON_COUNT, Name, Button, ENABLE_FLAG, GamepadMode, LedEffect, MotionMethod, MotionTarget, NOT_ENABLE_FLAG, Output,
-    Slot, feature,
+    BUTTON_COUNT, Button, ENABLE_FLAG, GamepadMode, LedEffect, MotionMethod, MotionTarget, NOT_ENABLE_FLAG, Name,
+    Output, Slot, feature,
 };
 use serde_json::{Value, json};
 
@@ -231,7 +231,9 @@ pub fn mode_label(m: GamepadMode) -> &'static str {
 /// Entry of the profile switcher: "Profile 1: GTA", "Profile 3 \u{2014} default" (not set up).
 pub fn slot_title(index: usize, name: Option<&str>, valid: bool) -> String {
     match (valid, name) {
-        (true, Some(n)) if !n.is_empty() && *n != format!("Profile {}", index + 1) => format!("Profile {}: {n}", index + 1),
+        (true, Some(n)) if !n.is_empty() && *n != format!("Profile {}", index + 1) => {
+            format!("Profile {}: {n}", index + 1)
+        }
         (true, _) => format!("Profile {}", index + 1),
         (false, _) => format!("Profile {} \u{2014} default", index + 1),
     }
@@ -245,10 +247,25 @@ pub fn default_slot(index: usize) -> Slot {
     s.marker = Marker::ENABLED;
     s.name = Name::new(&format!("Profile {}", index + 1)).expect("short");
     s.rumble = eightbitdo_proto::profile::Rumble { marker: Marker::ENABLED, left: 1.0, right: 1.0 };
-    s.sticks = eightbitdo_proto::profile::Sticks { marker: Marker::ENABLED, left_start: 17, left_end: 128, right_start: 17, right_end: 128 };
-    s.triggers = eightbitdo_proto::profile::Triggers { marker: Marker::ENABLED, lt_start: 0, lt_end: 255, rt_start: 0, rt_end: 255 };
+    s.sticks = eightbitdo_proto::profile::Sticks {
+        marker: Marker::ENABLED,
+        left_start: 17,
+        left_end: 128,
+        right_start: 17,
+        right_end: 128,
+    };
+    s.triggers = eightbitdo_proto::profile::Triggers {
+        marker: Marker::ENABLED,
+        lt_start: 0,
+        lt_end: 255,
+        rt_start: 0,
+        rt_end: 255,
+    };
     s.special = eightbitdo_proto::profile::Special { marker: Marker::ENABLED, features: 0 };
-    s.map = eightbitdo_proto::profile::ButtonMap { marker: Marker::ENABLED, outputs: std::array::from_fn(|i| default_output(Button::ALL[i])) };
+    s.map = eightbitdo_proto::profile::ButtonMap {
+        marker: Marker::ENABLED,
+        outputs: std::array::from_fn(|i| default_output(Button::ALL[i])),
+    };
     s.macros.marker = Marker::ENABLED;
     s.macros.total_cnt = 0;
     s.macros.records.fill(MacroRecord {
@@ -261,7 +278,13 @@ pub fn default_slot(index: usize) -> Slot {
         cycles_num: 0,
         interval_ms: 0,
     });
-    s.x_rumble = eightbitdo_proto::profile::XRumble { marker: Marker::ENABLED, left_start: 1, left_end: 100, right_start: 1, right_end: 100 };
+    s.x_rumble = eightbitdo_proto::profile::XRumble {
+        marker: Marker::ENABLED,
+        left_start: 1,
+        left_end: 100,
+        right_start: 1,
+        right_end: 100,
+    };
     s.motion = eightbitdo_proto::profile::Motion {
         marker: Marker::NOT_ENABLED,
         button: Output::Disabled,
@@ -270,8 +293,17 @@ pub fn default_slot(index: usize) -> Slot {
         dead_zone: 40,
         target: MotionTarget::Off,
     };
-    s.dynamic = eightbitdo_proto::profile::Dynamic { marker: Marker::ENABLED, colour: Colour(0x260032), background: Colour(0x084E50) };
-    s.hotwheel = eightbitdo_proto::profile::Hotwheel { marker: Marker::ENABLED, colour: Colour(0xCC6200), background: Colour(0xCC0000), speed: 7 };
+    s.dynamic = eightbitdo_proto::profile::Dynamic {
+        marker: Marker::ENABLED,
+        colour: Colour(0x260032),
+        background: Colour(0x084E50),
+    };
+    s.hotwheel = eightbitdo_proto::profile::Hotwheel {
+        marker: Marker::ENABLED,
+        colour: Colour(0xCC6200),
+        background: Colour(0xCC0000),
+        speed: 7,
+    };
     s.single = eightbitdo_proto::profile::Single { marker: Marker::ENABLED, colours: [Colour(0x7E3200); LED_COUNT] };
     s
 }
@@ -316,8 +348,11 @@ pub const LED_CHOICES: &[(LedEffect, &str, &str)] = &[
 pub const TARGET_CHOICES: &[(MotionTarget, &str)] =
     &[(MotionTarget::Off, "Off"), (MotionTarget::RightStick, "Right stick"), (MotionTarget::LeftStick, "Left stick")];
 
-pub const METHOD_CHOICES: &[(MotionMethod, &str)] =
-    &[(MotionMethod::None, "Not set"), (MotionMethod::Hold, "Hold the button"), (MotionMethod::Toggle, "Press to toggle")];
+pub const METHOD_CHOICES: &[(MotionMethod, &str)] = &[
+    (MotionMethod::None, "Not set"),
+    (MotionMethod::Hold, "Hold the button"),
+    (MotionMethod::Toggle, "Press to toggle"),
+];
 
 fn enabled() -> u32 {
     ENABLE_FLAG
@@ -337,11 +372,7 @@ pub struct StickRanges {
 
 /// Dead zone must not exceed the outer limit.
 pub fn check_ranges(what: &str, start: u8, end: u8) -> Result<(), String> {
-    if start > end {
-        Err(format!("{what}: the dead zone cannot be larger than the outer limit."))
-    } else {
-        Ok(())
-    }
+    if start > end { Err(format!("{what}: the dead zone cannot be larger than the outer limit.")) } else { Ok(()) }
 }
 
 pub fn sticks_patch(r: StickRanges) -> Value {
@@ -471,7 +502,11 @@ mod tests {
 
     #[test]
     fn default_table_maps_the_inputs_one_to_one_and_leaves_extra_buttons_unassigned() {
-        let mut seen: Vec<_> = Button::ALL.iter().filter(|b| !matches!(b, Button::P1 | Button::P2 | Button::P3 | Button::P4)).map(|b| default_output(*b)).collect();
+        let mut seen: Vec<_> = Button::ALL
+            .iter()
+            .filter(|b| !matches!(b, Button::P1 | Button::P2 | Button::P3 | Button::P4))
+            .map(|b| default_output(*b))
+            .collect();
         seen.sort_by_key(|o| o.raw());
         seen.dedup();
         assert_eq!(seen.len(), BUTTON_COUNT - 4);

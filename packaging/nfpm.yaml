@@ -4,7 +4,7 @@ name: 8bitdo4linux
 arch: ${NFPM_ARCH}
 version: ${VERSION}
 section: utils
-maintainer: Thomas Kroll <t.kroll@outlook.com>
+maintainer: hellwand <hellwand@users.noreply.github.com>
 description: Tools for 8BitDo controllers on Linux (daemon, CLI and GTK4 app)
 homepage: https://github.com/hellwand/8bitdo4linux
 license: GPL-3.0-or-later

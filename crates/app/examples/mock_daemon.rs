@@ -41,8 +41,8 @@ pub struct Mock {
     pub calibration: Option<(String, u64)>,
 }
 
-const DEVICE_ID: &str = "410F57A651";
-const SECOND_ID: &str = "8103CACEF3";
+const DEVICE_ID: &str = "A1B2C3D4E5";
+const SECOND_ID: &str = "F6E5D4C3B2";
 
 fn fixture() -> Config {
     let mut cfg = Config::from_slice(include_bytes!("../../proto/tests/fixtures/img_17_R_972.bin")).expect("fixture");
@@ -159,7 +159,9 @@ impl Mock {
         };
         let pause: u64 = std::env::var("MOCK_SLOW_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
         for i in 0..steps {
-            progress(json!({"message": if kind == "full" { "Writing the whole profile" } else { "Writing the changed records" }, "done": i, "total": steps}));
+            progress(
+                json!({"message": if kind == "full" { "Writing the whole profile" } else { "Writing the changed records" }, "done": i, "total": steps}),
+            );
             std::thread::sleep(Duration::from_millis(pause));
         }
         self.config = new;
@@ -181,9 +183,14 @@ impl Mock {
         let a: Vec<&str> = args.iter().map(String::as_str).collect();
         self.tick();
         if self.calibration.is_some() && a.first() != Some(&"calibrate") {
-            return Err(("device_busy", "the controller is being calibrated; save or cancel the calibration first".into()));
+            return Err((
+                "device_busy",
+                "the controller is being calibrated; save or cancel the calibration first".into(),
+            ));
         }
-        if std::env::var_os("MOCK_NO_PROFILES").is_some() && matches!(a.first(), Some(&("profile" | "settings" | "macro" | "rumble"))) {
+        if std::env::var_os("MOCK_NO_PROFILES").is_some()
+            && matches!(a.first(), Some(&("profile" | "settings" | "macro" | "rumble")))
+        {
             return Err(("unknown_command", format!("unknown command {:?}", a[0])));
         }
         match a.as_slice() {
@@ -255,7 +262,8 @@ impl Mock {
                 }
                 let mut v = serde_json::to_value(&self.config.slots[i]).expect("slot");
                 merge(&mut v, &patch, "")?;
-                let slot: Slot = serde_json::from_value(v).map_err(|e| bad(format!("patch does not fit the profile: {e}")))?;
+                let slot: Slot =
+                    serde_json::from_value(v).map_err(|e| bad(format!("patch does not fit the profile: {e}")))?;
                 validate(&slot)?;
                 let mut new = self.config.clone();
                 new.slots[i] = slot;
@@ -268,7 +276,9 @@ impl Mock {
                     "hotwheel" => LedEffect::Hotwheel,
                     "custom" => LedEffect::Custom,
                     "off" => LedEffect::Off,
-                    other => return Err(bad(format!("unknown LED effect {other:?}; use dynamic, hotwheel, custom or off"))),
+                    other => {
+                        return Err(bad(format!("unknown LED effect {other:?}; use dynamic, hotwheel, custom or off")));
+                    }
                 };
                 if std::env::var_os("MOCK_FAIL_WRITES").is_some() {
                     return Err(("device_error", "the controller did not acknowledge the write (mock)".into()));
@@ -293,9 +303,26 @@ impl Mock {
                     return Err(bad("macro name longer than 16 characters"));
                 }
                 let allowed = [
-                    Output::A, Output::B, Output::X, Output::Y, Output::Up, Output::Down, Output::Left, Output::Right,
-                    Output::P1, Output::P2, Output::P3, Output::P4, Output::Lb, Output::Lt, Output::L3, Output::Rb,
-                    Output::Rt, Output::R3, Output::Select, Output::Start,
+                    Output::A,
+                    Output::B,
+                    Output::X,
+                    Output::Y,
+                    Output::Up,
+                    Output::Down,
+                    Output::Left,
+                    Output::Right,
+                    Output::P1,
+                    Output::P2,
+                    Output::P3,
+                    Output::P4,
+                    Output::Lb,
+                    Output::Lt,
+                    Output::L3,
+                    Output::Rb,
+                    Output::Rt,
+                    Output::R3,
+                    Output::Select,
+                    Output::Start,
                 ];
                 if !allowed.contains(&up.trigger) {
                     return Err(bad(format!("{:?} cannot start a macro", up.trigger)));
@@ -304,7 +331,9 @@ impl Mock {
                     return Err(("device_error", "the controller did not acknowledge the write (mock)".into()));
                 }
                 let pause: u64 = std::env::var("MOCK_SLOW_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
-                for (i, what) in ["Writing the profile", "Erasing the macro block", "Writing steps", "Committing"].iter().enumerate() {
+                for (i, what) in
+                    ["Writing the profile", "Erasing the macro block", "Writing steps", "Committing"].iter().enumerate()
+                {
                     progress(json!({"message": what, "done": i, "total": 4}));
                     std::thread::sleep(Duration::from_millis(pause));
                 }
@@ -325,7 +354,8 @@ impl Mock {
             }
             ["macro", "read", s, idx] => {
                 let i = Self::slot_index(s)?;
-                let j: usize = idx.parse().ok().filter(|j| *j < MACROS_PER_SLOT).ok_or_else(|| bad("macro index must be 0..4"))?;
+                let j: usize =
+                    idx.parse().ok().filter(|j| *j < MACROS_PER_SLOT).ok_or_else(|| bad("macro index must be 0..4"))?;
                 match self.macro_steps.get(&(i, j)) {
                     Some(steps) => Ok(json!({"steps": steps})),
                     None => Err(bad(format!("no macro {j} in slot {i}"))),
@@ -337,7 +367,13 @@ impl Mock {
                 }
                 let erased = self.macro_steps.len() as u32;
                 let pause: u64 = std::env::var("MOCK_SLOW_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
-                let steps = ["Clearing profile 1", "Clearing profile 2", "Clearing profile 3", "Erasing macros", "Resetting lighting and motion"];
+                let steps = [
+                    "Clearing profile 1",
+                    "Clearing profile 2",
+                    "Clearing profile 3",
+                    "Erasing macros",
+                    "Resetting lighting and motion",
+                ];
                 for (i, what) in steps.iter().enumerate() {
                     progress(json!({"message": what, "done": i, "total": steps.len()}));
                     std::thread::sleep(Duration::from_millis(pause));
@@ -363,7 +399,9 @@ impl Mock {
                 self.config = new.rebased_on(&self.config);
                 self.macro_steps.clear();
                 self.led = LedEffect::Dynamic;
-                Ok(json!({"slots_cleared": SLOT_COUNT, "led": "Dynamic", "macros_erased": erased, "motion": "off", "verified": true}))
+                Ok(
+                    json!({"slots_cleared": SLOT_COUNT, "led": "Dynamic", "macros_erased": erased, "motion": "off", "verified": true}),
+                )
             }
             ["calibrate", "start", t] => {
                 if !["both", "sticks", "triggers"].contains(t) {
@@ -373,7 +411,10 @@ impl Mock {
                     return Err(("device_busy", "a calibration is already running".into()));
                 }
                 if std::env::var_os("MOCK_FAIL_WRITES").is_some() {
-                    return Err(("device_error", "the controller did not answer the calibration request (mock)".into()));
+                    return Err((
+                        "device_error",
+                        "the controller did not answer the calibration request (mock)".into(),
+                    ));
                 }
                 progress(json!({"stage": "centering"}));
                 let ms: u64 = std::env::var("MOCK_CAL_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(1500);
@@ -392,11 +433,17 @@ impl Mock {
             ["rumble", "test", l, r, ms] => {
                 let l: u8 = l.parse().map_err(|_| bad("left strength must be 0..255"))?;
                 let r: u8 = r.parse().map_err(|_| bad("right strength must be 0..255"))?;
-                let ms: u32 = ms.parse().ok().filter(|m| (1..=5000).contains(m)).ok_or_else(|| bad("duration must be 1..5000 ms"))?;
+                let ms: u32 = ms
+                    .parse()
+                    .ok()
+                    .filter(|m| (1..=5000).contains(m))
+                    .ok_or_else(|| bad("duration must be 1..5000 ms"))?;
                 std::thread::sleep(Duration::from_millis(u64::from(ms.min(600))));
                 Ok(json!({"left": l, "right": r, "ms": ms}))
             }
-            ["profile" | "settings" | "macro" | "rumble" | "calibrate" | "reset", ..] => Err(bad(format!("bad arguments for {:?}", a))),
+            ["profile" | "settings" | "macro" | "rumble" | "calibrate" | "reset", ..] => {
+                Err(bad(format!("bad arguments for {:?}", a)))
+            }
             _ => Err(("unknown_command", format!("unknown command {:?}", a.first().copied().unwrap_or("")))),
         }
     }
@@ -474,7 +521,9 @@ fn state(sh: &Shared) -> Value {
         "profiles": sh.mock.profiles_summary(),
         "calibration": sh.mock.calibration_json()
     })];
-    if std::env::var_os("MOCK_SECOND_DEVICE").is_some() || (t / 15) % 2 == 1 && std::env::var_os("MOCK_STABLE").is_none() {
+    if std::env::var_os("MOCK_SECOND_DEVICE").is_some()
+        || (t / 15) % 2 == 1 && std::env::var_os("MOCK_STABLE").is_none()
+    {
         devices.push(json!({
             "id": SECOND_ID, "model": "ultimate2", "name": "8BitDo Ultimate 2 Wireless",
             "connection": "cable", "battery_percent": null, "charging": null, "firmware": "1.08"

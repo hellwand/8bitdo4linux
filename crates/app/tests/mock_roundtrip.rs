@@ -5,11 +5,11 @@
 #[allow(dead_code)]
 mod mock;
 
+use eightbitdo_proto::macros::MacroFile;
+use eightbitdo_proto::profile::{GamepadMode, LedEffect, MotionTarget, Output, Slot};
 use eightbitdo4linux_app::client::{self, JobMsg, Progress, RpcError};
 use eightbitdo4linux_app::commands as c;
 use eightbitdo4linux_app::model;
-use eightbitdo_proto::macros::MacroFile;
-use eightbitdo_proto::profile::{GamepadMode, LedEffect, MotionTarget, Output, Slot};
 use serde_json::{Value, json};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
@@ -23,7 +23,11 @@ struct Server {
 
 impl Server {
     fn start() -> Server {
-        let dir = std::env::temp_dir().join(format!("8bd-mock-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let dir = std::env::temp_dir().join(format!(
+            "8bd-mock-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("m.sock");
         let l = UnixListener::bind(&path).unwrap();
@@ -78,7 +82,8 @@ fn settings_patches_of_every_page_apply_and_read_back() {
     assert_eq!(w.plan, "partial");
     assert!(w.verified);
     assert!(!w.writes.is_empty());
-    let mut patch = model::sticks_patch(model::StickRanges { left_start: 30, left_end: 120, right_start: 5, right_end: 128 });
+    let mut patch =
+        model::sticks_patch(model::StickRanges { left_start: 30, left_end: 120, right_start: 5, right_end: 128 });
     patch.as_object_mut().unwrap().extend(model::special_patch(0x81).as_object().unwrap().clone());
     s.ok(c::settings_set(0, &patch));
     s.ok(c::settings_set(0, &model::rumble_patch(3, 5)));
@@ -124,7 +129,7 @@ fn bad_arguments_are_refused_like_the_contract_says() {
     assert_eq!(s.code(vec!["rumble".into(), "test".into(), "300".into(), "1".into(), "10".into()]), "bad_args");
     assert_eq!(s.code(vec!["nothing".into()]), "unknown_command");
     assert_eq!(s.code(c::with_device(c::profile_list(), Some("NOPE"))), "no_device");
-    assert!(s.call(c::with_device(c::profile_list(), Some("410F57A651"))).is_ok());
+    assert!(s.call(c::with_device(c::profile_list(), Some("A1B2C3D4E5"))).is_ok());
 }
 
 #[test]
@@ -207,7 +212,8 @@ fn state_event_carries_the_profile_summary() {
 fn calibration_session_blocks_other_commands_and_ends_on_save_or_abort() {
     let s = Server::start();
     let mut stages = Vec::new();
-    let v = client::request(&s.path, 5, &c::calibrate_start(c::CalTarget::Both), &mut |p| stages.push(p.stage)).unwrap();
+    let v =
+        client::request(&s.path, 5, &c::calibrate_start(c::CalTarget::Both), &mut |p| stages.push(p.stage)).unwrap();
     assert!(c::parse_calibrate_started(&v).is_ok());
     assert_eq!(stages, [Some("centering".to_string())]);
     let st = s.ok(vec!["status".into()]);

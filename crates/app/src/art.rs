@@ -245,7 +245,12 @@ fn parse(json: &str) -> ControllerArt {
             let Some(button) = button_for_id(&s.id) else { continue };
             let shape = match s.shape.as_str() {
                 "circle" => Shape::Circle { cx: s.cx.unwrap_or(0.0), cy: s.cy.unwrap_or(0.0), r: s.r.unwrap_or(0.0) },
-                "rect" => Shape::Rect { x: s.x.unwrap_or(0.0), y: s.y.unwrap_or(0.0), w: s.w.unwrap_or(0.0), h: s.h.unwrap_or(0.0) },
+                "rect" => Shape::Rect {
+                    x: s.x.unwrap_or(0.0),
+                    y: s.y.unwrap_or(0.0),
+                    w: s.w.unwrap_or(0.0),
+                    h: s.h.unwrap_or(0.0),
+                },
                 _ => Shape::Polygon(s.points.iter().flatten().map(|p| (p[0], p[1])).collect()),
             };
             // The key itself ("btn-*") is what the ring follows; a surrounding "stick-*" or
@@ -614,7 +619,12 @@ mod tests {
             assert!(!va.hotspots.is_empty());
             for h in &va.hotspots {
                 let (x, y, w, hh) = h.shape.bbox();
-                assert!(x >= 0.0 && y >= 0.0 && x + w <= va.size.0 && y + hh <= va.size.1, "{:?} outside {}", h.button, v.name());
+                assert!(
+                    x >= 0.0 && y >= 0.0 && x + w <= va.size.0 && y + hh <= va.size.1,
+                    "{:?} outside {}",
+                    h.button,
+                    v.name()
+                );
             }
         }
     }
@@ -685,7 +695,8 @@ mod tests {
                     }
                 }
             }
-            let missing: Vec<_> = v.hotspots.iter().filter(|h| h.visual && !seen.contains(&h.button)).map(|h| h.button).collect();
+            let missing: Vec<_> =
+                v.hotspots.iter().filter(|h| h.visual && !seen.contains(&h.button)).map(|h| h.button).collect();
             assert!(missing.is_empty(), "unreachable by arrows: {missing:?}");
         }
     }

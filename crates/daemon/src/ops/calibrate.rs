@@ -1,4 +1,4 @@
-//! Stick and trigger calibration on the controller's second chip (findings.md 7.3).
+//! Stick and trigger calibration on the controller's second chip (firmware analysis).
 //!
 //! `start` sends `60`; the chip then holds the sticks neutral and samples 32 rest positions, and
 //! only after that does the ack come (seconds). `save` sends `61`. Which session is open is the

@@ -66,8 +66,11 @@ pub fn activate(app: &adw::Application) {
         return;
     }
     if let Some(s) = parse_shot() {
-        adw::StyleManager::default()
-            .set_color_scheme(if s.dark { adw::ColorScheme::ForceDark } else { adw::ColorScheme::ForceLight });
+        adw::StyleManager::default().set_color_scheme(if s.dark {
+            adw::ColorScheme::ForceDark
+        } else {
+            adw::ColorScheme::ForceLight
+        });
     }
     let ui = Rc::new(build(app));
     if let Some((w, h)) = ui.shot.as_ref().and_then(|s| s.size) {
@@ -83,7 +86,11 @@ pub fn activate(app: &adw::Application) {
 
 fn build(app: &adw::Application) -> Ui {
     let status = adw::StatusPage::new();
-    let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).valign(gtk::Align::Start).build();
+    let list = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .valign(gtk::Align::Start)
+        .build();
     let clamp = adw::Clamp::builder()
         .maximum_size(640)
         .margin_top(24)
@@ -116,7 +123,18 @@ fn build(app: &adw::Application) -> Ui {
         .build();
     window.present();
 
-    let ui = Ui { window, nav, stack, status, list, page: RefCell::new(None), state: RefCell::new(None), shot: parse_shot(), shot_scheduled: Default::default(), shot_target: RefCell::new(None) };
+    let ui = Ui {
+        window,
+        nav,
+        stack,
+        status,
+        list,
+        page: RefCell::new(None),
+        state: RefCell::new(None),
+        shot: parse_shot(),
+        shot_scheduled: Default::default(),
+        shot_target: RefCell::new(None),
+    };
     ui.show_problem_text("Connecting", "Waiting for the 8bitdo4linux daemon.", true);
     ui
 }
@@ -211,12 +229,18 @@ impl Ui {
         for d in devices {
             let row = adw::ActionRow::builder()
                 .title(display_name(d))
-                .subtitle(format!("{} \u{b7} {}", connection_text(&d.connection), d.firmware.as_deref().map(|f| format!("Firmware {f}")).unwrap_or_else(|| "Firmware unknown".into())))
+                .subtitle(format!(
+                    "{} \u{b7} {}",
+                    connection_text(&d.connection),
+                    d.firmware.as_deref().map(|f| format!("Firmware {f}")).unwrap_or_else(|| "Firmware unknown".into())
+                ))
                 .use_markup(false)
                 .activatable(true)
                 .build();
             let thumb = Art::new(&d.model, false);
-            thumb.set_active_profile(d.profiles.as_ref().and_then(|p| p.get("active")).and_then(Value::as_u64).map(|n| n as usize));
+            thumb.set_active_profile(
+                d.profiles.as_ref().and_then(|p| p.get("active")).and_then(Value::as_u64).map(|n| n as usize),
+            );
             thumb.area.set_content_width(104);
             thumb.area.set_content_height(68);
             thumb.area.set_hexpand(false);
@@ -268,7 +292,8 @@ impl Ui {
 
     fn schedule_shot(self: &Rc<Self>) {
         let Some(shot) = self.shot.as_ref() else { return };
-        let (page, view, select, dirty, apply) = (shot.page.clone(), shot.view.clone(), shot.select.clone(), shot.dirty, shot.apply);
+        let (page, view, select, dirty, apply) =
+            (shot.page.clone(), shot.view.clone(), shot.select.clone(), shot.dirty, shot.apply);
         let (wizard, poke) = (shot.wizard.clone(), shot.poke);
         let ui = self.clone();
         glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
@@ -309,7 +334,10 @@ impl Ui {
                 p.view.ctl.apply();
             }
             let ui2 = ui.clone();
-            glib::timeout_add_local_once(std::time::Duration::from_millis(if wizard.is_some() { 2600 } else { 900 }), move || ui2.take_shot());
+            glib::timeout_add_local_once(
+                std::time::Duration::from_millis(if wizard.is_some() { 2600 } else { 900 }),
+                move || ui2.take_shot(),
+            );
         });
     }
 
@@ -319,7 +347,12 @@ impl Ui {
         let (w, h) = (target.width(), target.height());
         let paintable = gtk::WidgetPaintable::new(Some(&target));
         let snapshot = gtk::Snapshot::new();
-        gtk::gdk::Paintable::snapshot(paintable.upcast_ref::<gtk::gdk::Paintable>(), &snapshot, f64::from(w), f64::from(h));
+        gtk::gdk::Paintable::snapshot(
+            paintable.upcast_ref::<gtk::gdk::Paintable>(),
+            &snapshot,
+            f64::from(w),
+            f64::from(h),
+        );
         let ok = snapshot
             .to_node()
             .zip(target.native().and_then(|n| n.renderer()))

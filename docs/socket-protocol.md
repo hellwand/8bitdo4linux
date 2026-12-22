@@ -92,7 +92,7 @@ Rules for every device command:
   "protocol": 1,
   "devices": [
     {
-      "id": "410F57A651",
+      "id": "A1B2C3D4E5",
       "model": "ultimate2",
       "name": "8BitDo Ultimate 2 Wireless",
       "connection": "dongle",

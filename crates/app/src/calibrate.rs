@@ -54,9 +54,13 @@ pub fn highlight(t: CalTarget) -> &'static [Button] {
 
 pub fn movement_text(t: CalTarget) -> &'static str {
     match t {
-        CalTarget::Both => "Rotate both sticks fully along their edge several times and press both triggers all the way down. Then choose Save.",
+        CalTarget::Both => {
+            "Rotate both sticks fully along their edge several times and press both triggers all the way down. Then choose Save."
+        }
         CalTarget::Sticks => "Rotate both sticks fully along their edge several times. Then choose Save.",
-        CalTarget::Triggers => "Press both triggers all the way down and release them, several times. Then choose Save.",
+        CalTarget::Triggers => {
+            "Press both triggers all the way down and release them, several times. Then choose Save."
+        }
     }
 }
 
@@ -119,7 +123,11 @@ pub fn open_at(ctl: &Rc<Ctl>, step: Option<&str>) -> adw::Window {
         target: Cell::new(CalTarget::Both),
         session: Cell::new(false),
         deadline: Cell::new(None),
-        countdown: gtk::Label::builder().css_classes(["dim-label"]).wrap(true).justify(gtk::Justification::Center).build(),
+        countdown: gtk::Label::builder()
+            .css_classes(["dim-label"])
+            .wrap(true)
+            .justify(gtk::Justification::Center)
+            .build(),
         centering: adw::StatusPage::new(),
         moving: adw::StatusPage::new(),
         moving_art,
@@ -132,19 +140,21 @@ pub fn open_at(ctl: &Rc<Ctl>, step: Option<&str>) -> adw::Window {
     let intro = adw::StatusPage::builder()
         .icon_name("dialog-warning-symbolic")
         .title("Calibrate sticks and triggers")
-        .description(esc(
-            "Calibration replaces the factory calibration stored in the controller. \
+        .description(esc("Calibration replaces the factory calibration stored in the controller. \
              If the result is worse, calibrate again: it can always be redone. \
              Only continue if a stick drifts or a trigger does not reach 100 %.\n\n\
-             You can also calibrate on the controller itself: hold LB + RB + View + Menu for more than 7 seconds.",
-        ))
+             You can also calibrate on the controller itself: hold LB + RB + View + Menu for more than 7 seconds."))
         .build();
     let choose = adw::ComboRow::builder()
         .title("What to calibrate")
         .use_markup(false)
         .model(&gtk::StringList::new(&["Sticks and triggers", "Sticks only", "Triggers only"]))
         .build();
-    let list = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).width_request(320).build();
+    let list = gtk::ListBox::builder()
+        .css_classes(["boxed-list"])
+        .selection_mode(gtk::SelectionMode::None)
+        .width_request(320)
+        .build();
     list.append(&choose);
     let go = button("Continue", true);
     let cancel = button("Cancel", false);
@@ -250,7 +260,8 @@ impl Wizard {
                     JobMsg::Progress(p) => progress(&p),
                     JobMsg::Done(mut r) => {
                         if let Some(t) = then.take() {
-                            let first = if r.is_empty() { Err(RpcError::Transport("no reply".into())) } else { r.remove(0) };
+                            let first =
+                                if r.is_empty() { Err(RpcError::Transport("no reply".into())) } else { r.remove(0) };
                             t(&w, first);
                         }
                         return;
@@ -332,32 +343,51 @@ impl Wizard {
 
     fn save(self: &Rc<Self>) {
         self.save_btn.set_sensitive(false);
-        self.job(vec![commands::calibrate_save()], |_| {}, |w, res| {
-            w.stop_timer();
-            match res {
-                Ok(v) if commands::parse_calibrate_saved(&v) => {
-                    w.session.set(false);
-                    let what = target_name(w.target.get());
-                    w.show_message("object-select-symbolic", "Calibration saved", &format!("The {what} use the new calibration."), false);
-                    w.ctl.toast("Calibration saved.");
+        self.job(
+            vec![commands::calibrate_save()],
+            |_| {},
+            |w, res| {
+                w.stop_timer();
+                match res {
+                    Ok(v) if commands::parse_calibrate_saved(&v) => {
+                        w.session.set(false);
+                        let what = target_name(w.target.get());
+                        w.show_message(
+                            "object-select-symbolic",
+                            "Calibration saved",
+                            &format!("The {what} use the new calibration."),
+                            false,
+                        );
+                        w.ctl.toast("Calibration saved.");
+                    }
+                    Ok(_) => {
+                        w.session.set(false);
+                        w.show_message(
+                            "dialog-error-symbolic",
+                            "Calibration not saved",
+                            "The controller did not confirm saving. Try again.",
+                            true,
+                        );
+                    }
+                    Err(e) => {
+                        // The session may still be open (for example a timeout of the reply): offer Save again.
+                        w.save_btn.set_sensitive(true);
+                        w.ctl.toast_error(&e);
+                    }
                 }
-                Ok(_) => {
-                    w.session.set(false);
-                    w.show_message("dialog-error-symbolic", "Calibration not saved", "The controller did not confirm saving. Try again.", true);
-                }
-                Err(e) => {
-                    // The session may still be open (for example a timeout of the reply): offer Save again.
-                    w.save_btn.set_sensitive(true);
-                    w.ctl.toast_error(&e);
-                }
-            }
-        });
+            },
+        );
     }
 
     fn show_error(self: &Rc<Self>, e: &RpcError) {
         let text = match e.code() {
-            Some("device_busy") => "The controller is busy, or another program is calibrating it. Close the other program and try again.".to_owned(),
-            Some("no_device") => "The controller is not reachable. Wake it up or reconnect it, then try again.".to_owned(),
+            Some("device_busy") => {
+                "The controller is busy, or another program is calibrating it. Close the other program and try again."
+                    .to_owned()
+            }
+            Some("no_device") => {
+                "The controller is not reachable. Wake it up or reconnect it, then try again.".to_owned()
+            }
             _ => e.message(),
         };
         self.show_message("dialog-error-symbolic", "Calibration did not start", &text, true);

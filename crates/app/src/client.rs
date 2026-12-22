@@ -375,7 +375,7 @@ pub fn spawn_job(path: PathBuf, cmds: Vec<Vec<String>>, stop_on_error: bool) -> 
 mod tests {
     use super::*;
 
-    const STATE: &str = r#"{"protocol":1,"devices":[{"id":"410F57A651","model":"ultimate2","name":"8BitDo Ultimate 2 Wireless","connection":"dongle","battery_percent":62,"charging":null,"firmware":"1.10","colour":1,"hidraw":"/dev/hidraw13","future":{"x":1}}],"extra":true}"#;
+    const STATE: &str = r#"{"protocol":1,"devices":[{"id":"A1B2C3D4E5","model":"ultimate2","name":"8BitDo Ultimate 2 Wireless","connection":"dongle","battery_percent":62,"charging":null,"firmware":"1.10","colour":1,"hidraw":"/dev/hidraw13","future":{"x":1}}],"extra":true}"#;
 
     #[test]
     fn state_object_with_unknown_fields_parses() {
@@ -383,7 +383,7 @@ mod tests {
         let Frame::State(st) = parse_line(&line).unwrap() else { panic!("not a state") };
         assert_eq!(st.protocol, 1);
         let d = &st.devices[0];
-        assert_eq!(d.id, "410F57A651");
+        assert_eq!(d.id, "A1B2C3D4E5");
         assert_eq!(d.connection, Connection::Dongle);
         assert_eq!(d.battery_percent, Some(62));
         assert_eq!(d.charging, None);
@@ -432,9 +432,18 @@ mod tests {
         assert_eq!(parse_line(r#"{"event":"future","id":3}"#).unwrap(), Frame::OtherEvent("future".into()));
         assert_eq!(
             parse_line(r#"{"event":"progress","id":3,"message":"Writing","done":2,"total":8}"#).unwrap(),
-            Frame::Progress(Progress { id: Some(3), message: Some("Writing".into()), done: Some(2), total: Some(8), ..Default::default() })
+            Frame::Progress(Progress {
+                id: Some(3),
+                message: Some("Writing".into()),
+                done: Some(2),
+                total: Some(8),
+                ..Default::default()
+            })
         );
-        assert_eq!(parse_line(r#"{"event":"progress","id":3}"#).unwrap(), Frame::Progress(Progress { id: Some(3), ..Default::default() }));
+        assert_eq!(
+            parse_line(r#"{"event":"progress","id":3}"#).unwrap(),
+            Frame::Progress(Progress { id: Some(3), ..Default::default() })
+        );
     }
 
     #[test]

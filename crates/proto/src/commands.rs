@@ -32,7 +32,7 @@ pub enum Ack {
     /// Channel-4 reply `02 04 04 00 <cmd> <sub>` (also for reads and writes).
     Controller { cmd: u8, sub: u8 },
     /// Channel-4 reply to the calibration commands: like `Controller`, but the length byte [2] is
-    /// 04 or 05, because the dongle's ack carries the co-processor's status there (findings.md 7.3).
+    /// 04 or 05, because the dongle's ack carries the co-processor's status there (firmware analysis).
     ControllerStatus { cmd: u8, sub: u8 },
     /// Channel-5 reply `02 05 .. .. <cmd>` (dongle-local).
     Dongle { cmd: u8 },
@@ -142,7 +142,7 @@ const ACTIVE_OFFSET: u32 = 0x12;
 /// once (the firmware re-applies the mapping after every `01`). `Some(0..=2)` selects a slot,
 /// `None` writes 3 ("none"). The firmware does not bounds-check offset or length, so this is the
 /// one write builder that takes no offset or data from the caller. Not persistent without
-/// [`commit`] (preceded by [`select_platform_bank`]). [V code, findings.md 8; never sent to a device]
+/// [`commit`] (preceded by [`select_platform_bank`]). [V code, firmware analysis; never sent to a device]
 pub fn set_active_slot(slot: Option<u8>) -> Request {
     let value: u16 = match slot {
         Some(n) => {
@@ -165,7 +165,7 @@ pub fn set_active_slot(slot: Option<u8>) -> Request {
     Request::new(r, Ack::Controller { cmd: 0x01, sub: 0 })
 }
 
-/// `0D`: the effective active slot (read-only, ignores its argument). [V code, findings.md 8]
+/// `0D`: the effective active slot (read-only, ignores its argument). [V code, firmware analysis]
 pub fn active_slot_get() -> Request {
     simple(0x0D, 0, 0, false)
 }
@@ -268,7 +268,7 @@ pub fn rumble_report(left: u8, right: u8) -> [u8; REPORT_LEN] {
 
 // ---- calibration -------------------------------------------------------------------------
 
-/// What a calibration covers (the argument byte of `60`/`61`). [V code, findings.md 7.3]
+/// What a calibration covers (the argument byte of `60`/`61`). [V code, firmware analysis]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CalTarget {
     Both,
@@ -302,7 +302,7 @@ pub const CAL_START_TIMEOUT_MS: u32 = 15_000;
 /// `60 00 <arg> 00 00 00 FF FF`: start calibration. The ack comes only after the co-processor
 /// answered, i.e. after the rest-position sampling (seconds). From here until `61` the chip
 /// holds the sticks neutral. These two builders are the only calibration frames the daemon can
-/// produce; the factory/bootloader commands of findings.md 7.3 have no builder. [V code]
+/// produce; the factory/bootloader commands found in the firmware have no builder. [V code]
 pub fn calibrate_start(target: CalTarget) -> Request {
     let mut r = simple(0x60, 0, u16::from(target.arg()), true);
     r.ack = Ack::ControllerStatus { cmd: 0x60, sub: 0 };
@@ -559,7 +559,7 @@ mod active_slot_tests {
     use super::*;
 
     /// The firmware does not bounds-check `01`: a wrong offset or length corrupts RAM. Whatever
-    /// the input, the frame is a write of exactly two bytes at 0x12, with the CRCs of findings 8.
+    /// the input, the frame is a write of exactly two bytes at 0x12, with the CRCs from the firmware analysis.
     #[test]
     fn only_offset_0x12_len_2_with_the_documented_crc() {
         let cases = [

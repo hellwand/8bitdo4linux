@@ -68,7 +68,11 @@ impl EditPage {
 
     /// `reload` fills the widgets from `ctl.profile` / `ctl.led`; `commands` turns the widgets into
     /// the requests of an Apply.
-    pub fn set_hooks(&self, reload: impl Fn(&Rc<Ctl>) + 'static, commands: impl Fn(&Rc<Ctl>) -> Result<Vec<Args>, String> + 'static) {
+    pub fn set_hooks(
+        &self,
+        reload: impl Fn(&Rc<Ctl>) + 'static,
+        commands: impl Fn(&Rc<Ctl>) -> Result<Vec<Args>, String> + 'static,
+    ) {
         *self.reload.borrow_mut() = Some(Box::new(reload));
         *self.commands.borrow_mut() = Some(Box::new(commands));
     }
@@ -237,29 +241,39 @@ impl Ctl {
 
     /// (Re)loads the profile list, the selected slot and the LED effect.
     pub fn load(self: &Rc<Self>, pick_slot: bool) {
-        self.run("Reading the controller", vec![commands::profile_list(), commands::profile_active()], false, move |ctl, res| {
-            let mut it = res.into_iter();
-            let list = match it.next() {
-                Some(Ok(v)) => match commands::parse_profile_list(&v) {
-                    Ok(l) => l,
-                    Err(m) => return ctl.show_load_error(&m),
-                },
-                Some(Err(e)) => return ctl.show_load_error(&load_error_text(&e)),
-                None => return,
-            };
-            let active = it.next().and_then(Result::ok).as_ref().and_then(commands::parse_active).unwrap_or(list.cur_slot);
-            let mut list = list;
-            list.cur_slot = active;
-            if pick_slot || !ctl.slot_chosen.get() {
-                let valid = |i: usize| list.slots.get(i).is_some_and(|s| s.valid);
-                let pick = if valid(usize::from(active)) { usize::from(active) } else { (0..3).find(|i| valid(*i)).unwrap_or(0) };
-                ctl.slot.set(pick);
-                ctl.slot_chosen.set(true);
-            }
-            *ctl.list.borrow_mut() = Some(list);
-            ctl.sync_slot_dropdown();
-            ctl.load_slot();
-        });
+        self.run(
+            "Reading the controller",
+            vec![commands::profile_list(), commands::profile_active()],
+            false,
+            move |ctl, res| {
+                let mut it = res.into_iter();
+                let list = match it.next() {
+                    Some(Ok(v)) => match commands::parse_profile_list(&v) {
+                        Ok(l) => l,
+                        Err(m) => return ctl.show_load_error(&m),
+                    },
+                    Some(Err(e)) => return ctl.show_load_error(&load_error_text(&e)),
+                    None => return,
+                };
+                let active =
+                    it.next().and_then(Result::ok).as_ref().and_then(commands::parse_active).unwrap_or(list.cur_slot);
+                let mut list = list;
+                list.cur_slot = active;
+                if pick_slot || !ctl.slot_chosen.get() {
+                    let valid = |i: usize| list.slots.get(i).is_some_and(|s| s.valid);
+                    let pick = if valid(usize::from(active)) {
+                        usize::from(active)
+                    } else {
+                        (0..3).find(|i| valid(*i)).unwrap_or(0)
+                    };
+                    ctl.slot.set(pick);
+                    ctl.slot_chosen.set(true);
+                }
+                *ctl.list.borrow_mut() = Some(list);
+                ctl.sync_slot_dropdown();
+                ctl.load_slot();
+            },
+        );
     }
 
     fn load_slot(self: &Rc<Self>) {
@@ -351,7 +365,11 @@ impl Ctl {
         if let Some(l) = self.list.borrow().as_ref() {
             for i in 0..3 {
                 let s = l.slots.get(i);
-                self.slot_model.append(&crate::model::slot_title(i, s.and_then(|s| s.name.as_deref()), s.is_some_and(|s| s.valid)));
+                self.slot_model.append(&crate::model::slot_title(
+                    i,
+                    s.and_then(|s| s.name.as_deref()),
+                    s.is_some_and(|s| s.valid),
+                ));
             }
         }
         self.slot_drop.set_selected(self.slot.get() as u32);
@@ -373,7 +391,14 @@ impl Ctl {
             None => "Active: No profile".to_owned(),
         });
         let pop = gtk::Popover::new();
-        let col = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).margin_top(4).margin_bottom(4).margin_start(4).margin_end(4).build();
+        let col = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .margin_top(4)
+            .margin_bottom(4)
+            .margin_start(4)
+            .margin_end(4)
+            .build();
         let mut entries: Vec<(Option<usize>, String)> = vec![(None, "No profile (default)".to_owned())];
         entries.extend((0..3).filter(|s| l.slots.get(*s).is_some_and(|i| i.valid)).map(|s| (Some(s), title_of(s))));
         for (slot, text) in entries {
@@ -422,8 +447,14 @@ impl Ctl {
             if let Some(e) = res.iter().find_map(|r| r.as_ref().err()) {
                 return ctl.toast_error(e);
             }
-            let unverified = res.first().and_then(|r| r.as_ref().ok()).and_then(|v| v.get("verified")).and_then(Value::as_bool) == Some(false);
-            ctl.toast(&if unverified { format!("{what} activated, but the controller did not confirm it.") } else { format!("{what} is active.") });
+            let unverified =
+                res.first().and_then(|r| r.as_ref().ok()).and_then(|v| v.get("verified")).and_then(Value::as_bool)
+                    == Some(false);
+            ctl.toast(&if unverified {
+                format!("{what} activated, but the controller did not confirm it.")
+            } else {
+                format!("{what} is active.")
+            });
             ctl.load(false);
         });
     }
@@ -443,7 +474,11 @@ impl Ctl {
                 *n += 1;
             } else if let Some(s) = w.downcast_ref::<gtk::Scale>() {
                 let a = s.adjustment();
-                s.set_value(if s.value() + a.step_increment() <= a.upper() { s.value() + a.step_increment() } else { a.lower() });
+                s.set_value(if s.value() + a.step_increment() <= a.upper() {
+                    s.value() + a.step_increment()
+                } else {
+                    a.lower()
+                });
                 *n += 1;
             }
             let mut ch = w.first_child();
@@ -519,7 +554,8 @@ impl Ctl {
     /// sent (the daemon refuses it), so it becomes a `profile set` of the factory default with the
     /// patch merged in: the first Apply on an empty slot creates the profile.
     fn fill_slot(&self, mut c: Args) -> Args {
-        let slot = if c.get(2).is_some_and(|a| *a == GLOBAL_SLOT.to_string()) { self.global_slot() } else { self.slot.get() };
+        let slot =
+            if c.get(2).is_some_and(|a| *a == GLOBAL_SLOT.to_string()) { self.global_slot() } else { self.slot.get() };
         for a in c.iter_mut() {
             if *a == CURRENT_SLOT.to_string() || *a == GLOBAL_SLOT.to_string() {
                 *a = slot.to_string();
@@ -541,8 +577,12 @@ impl Ctl {
 
 fn load_error_text(e: &RpcError) -> String {
     match e.code() {
-        Some("unknown_command") => "This version of the daemon cannot read or edit profiles yet. Update the daemon.".into(),
-        Some("no_device") => "The controller is not reachable right now. Wake it up or reconnect it, then retry.".into(),
+        Some("unknown_command") => {
+            "This version of the daemon cannot read or edit profiles yet. Update the daemon.".into()
+        }
+        Some("no_device") => {
+            "The controller is not reachable right now. Wake it up or reconnect it, then retry.".into()
+        }
         Some("device_busy") => "The controller is busy. Try again in a moment.".into(),
         _ => e.message(),
     }
@@ -644,27 +684,38 @@ impl DeviceView {
     pub fn new(window: &adw::ApplicationWindow, path: PathBuf, dev: &Device, multi: bool) -> DeviceView {
         let stack = gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).build();
         let banner = adw::Banner::builder().use_markup(true).build();
-        let busy_label = gtk::Label::builder().xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build();
+        let busy_label =
+            gtk::Label::builder().xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build();
         let busy_bar = gtk::ProgressBar::builder().valign(gtk::Align::Center).width_request(160).build();
         let spinner = gtk::Spinner::builder().spinning(true).build();
-        let busy_inner = gtk::Box::builder().spacing(12).margin_top(8).margin_bottom(8).margin_start(12).margin_end(12).build();
+        let busy_inner =
+            gtk::Box::builder().spacing(12).margin_top(8).margin_bottom(8).margin_start(12).margin_end(12).build();
         busy_inner.append(&spinner);
         busy_inner.append(&busy_label);
         busy_inner.append(&busy_bar);
         busy_inner.add_css_class("toolbar");
-        let busy_box = gtk::Revealer::builder().child(&busy_inner).transition_type(gtk::RevealerTransitionType::SlideDown).build();
+        let busy_box =
+            gtk::Revealer::builder().child(&busy_inner).transition_type(gtk::RevealerTransitionType::SlideDown).build();
         busy_box.update_property(&[gtk::accessible::Property::Label("Working")]);
 
         let revert_btn = gtk::Button::with_label("Revert");
         let apply_btn = gtk::Button::builder().label("Apply").css_classes(["suggested-action"]).build();
-        let unsaved = gtk::Label::builder().label("Unsaved changes").hexpand(true).xalign(0.0).wrap(true).css_classes(["heading"]).build();
-        let apply_inner = gtk::Box::builder().spacing(8).margin_top(8).margin_bottom(8).margin_start(12).margin_end(12).build();
+        let unsaved = gtk::Label::builder()
+            .label("Unsaved changes")
+            .hexpand(true)
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["heading"])
+            .build();
+        let apply_inner =
+            gtk::Box::builder().spacing(8).margin_top(8).margin_bottom(8).margin_start(12).margin_end(12).build();
         apply_inner.append(&gtk::Image::from_icon_name("document-edit-symbolic"));
         apply_inner.append(&unsaved);
         apply_inner.append(&revert_btn);
         apply_inner.append(&apply_btn);
         apply_inner.add_css_class("toolbar");
-        let apply_bar = gtk::Revealer::builder().child(&apply_inner).transition_type(gtk::RevealerTransitionType::SlideUp).build();
+        let apply_bar =
+            gtk::Revealer::builder().child(&apply_inner).transition_type(gtk::RevealerTransitionType::SlideUp).build();
 
         let slot_model = gtk::StringList::new(&[]);
         let slot_drop = gtk::DropDown::builder().model(&slot_model).tooltip_text("Profile you are editing").build();
@@ -824,7 +875,9 @@ impl DeviceView {
         let side_header = adw::HeaderBar::new();
         let side_tb = adw::ToolbarView::new();
         side_tb.add_top_bar(&side_header);
-        side_tb.set_content(Some(&gtk::ScrolledWindow::builder().child(&side_list).hscrollbar_policy(gtk::PolicyType::Never).build()));
+        side_tb.set_content(Some(
+            &gtk::ScrolledWindow::builder().child(&side_list).hscrollbar_policy(gtk::PolicyType::Never).build(),
+        ));
         let side_page = adw::NavigationPage::builder().title(display_name(dev)).tag("sidebar").child(&side_tb).build();
         split.set_sidebar(Some(&side_page));
         split.set_content(Some(&content_page));
@@ -938,7 +991,15 @@ fn build_overview(dev: &Device) -> Overview {
     g0.add(&hero);
     page.add(&g0);
     let g = adw::PreferencesGroup::new();
-    let info = Overview { name, connection, firmware: info_row("Firmware"), id: info_row("Serial number"), battery, page: page.clone(), art: art.clone() };
+    let info = Overview {
+        name,
+        connection,
+        firmware: info_row("Firmware"),
+        id: info_row("Serial number"),
+        battery,
+        page: page.clone(),
+        art: art.clone(),
+    };
     g.add(&info.firmware);
     g.add(&info.id);
     page.add(&g);

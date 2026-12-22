@@ -1,39 +1,49 @@
 # 8bitdo4linux
 
-Linux daemon, socket and CLI for 8BitDo controllers (first model: **Ultimate 2 Wireless**).
+Configure 8BitDo controllers on Linux, without the vendor's Windows software. First model:
+**Ultimate 2 Wireless** (2.4 GHz dongle or USB cable).
 
-Step 1 (this version): the controller's battery, connected through its **2.4 GHz dongle**, shows up
-in UPower, and therefore in desktop battery widgets, as a gaming-input device. Bluetooth already
-works through bluez and is ignored. Later steps build on the same daemon and socket: profiles and
-settings, firmware update, a GTK4/libadwaita desktop app.
+- **Battery in your desktop:** the controller's battery shows up in UPower, and so in desktop battery
+  widgets, as a gaming-input device.
+- **Profiles:** edit all three profile slots (button mapping incl. the back paddles and L4/R4, sticks and
+  triggers, vibration, macros) and switch the active profile, or no profile, from the PC.
+- **Controller settings:** lighting, motion control, a vibration test, guided stick and trigger
+  calibration and a reset to defaults.
+- **Desktop app** (GTK4/libadwaita), a **command line** and a documented **socket** for your own tools.
+
+Unofficial: 8BitDo is a trademark of its owner; this project is not affiliated with it. The protocol
+comes from our own reverse engineering; writes are read back and verified, and the firmware's factory
+and bootloader commands are never sent.
+
+![Buttons page](docs/screenshots/buttons.png)
 
 ## How it works
 
 ```
-controller --2.4G--> dongle (2dc8:310b) --hidraw (vendor config interface)--> daemon (root)
-                                                                                |-- uhid: virtual Game Pad + Battery Strength
-                                                                                |       -> kernel power_supply -> UPower "gaming-input"
-                                                                                '-- /run/8bitdo4linux/8bitdo4linux.sock (JSON lines)
-                                                                                        -> CLI, later the desktop app
+controller --2.4G--> dongle --hidraw (vendor config interface)--> daemon (root, system service)
+                                                                    |-- uhid: virtual Game Pad + Battery Strength
+                                                                    |       -> kernel power_supply -> UPower "gaming-input"
+                                                                    '-- /run/8bitdo4linux/8bitdo4linux.sock (JSON lines)
+                                                                            -> CLI, desktop app, your tools
 ```
 
 - The dongle is `2dc8:6013` while no controller is linked and `2dc8:310b` while linked (the hidraw
-  node changes at every switch). The daemon watches kernel uevents and rescans sysfs; it finds the
-  config channel by its report descriptor (usage page 0xFF7A).
-- The battery comes from the vendor command `21 01` (the only thing step 1 ever sends to the
-  controller). The reading jumps by +-4 between reads, so a sample is the median of three reads two
-  seconds apart; one sample per 60 s and one right when the controller appears.
+  node changes at every switch). The daemon watches kernel uevents and finds the config channel by
+  its report descriptor (usage page 0xFF7A). Dongle and cable are told apart by the vendor command
+  `05 08`.
+- The dongle answers a vendor command only after the controller's input reports have been read; if
+  no program reads them, it stalls and the controller drops the link and powers off. The daemon
+  therefore keeps the controller's input devices open and drains them; games still get every event.
+- The battery comes from the vendor command `21 01`. The firmware smooths the value itself; the
+  daemon takes the median of three reads, once per minute and right when the controller appears.
 - UPower types a battery by the udev properties of the sibling input device. The virtual device is a
-  HID Game Pad (2 buttons, 2 axes, never pressed or moved) plus Battery Strength, so udev sets
-  `ID_INPUT_JOYSTICK` and UPower lists it as `gaming-input`.
-- Games must not see this fake pad: `packaging/udev/72-8bitdo4linux.rules` makes its nodes root-only,
+  HID Game Pad (never pressed or moved) plus Battery Strength, so UPower lists it as `gaming-input`.
+  Games must not see this fake pad: `packaging/udev/72-8bitdo4linux.rules` makes its nodes root-only,
   removes the `uaccess` tag and sets `LIBINPUT_IGNORE_DEVICE=1`.
 - One worker thread owns all device I/O; profile, settings, macro and rumble commands run through
   it and pause battery polling. Every write is read back and compared (`verified` in the result);
   a missing acknowledgement stops the operation, nothing is retried.
-- Over the USB cable the status reply is untested: without a reply the device is listed without a
-  percentage and no virtual battery is created. Dongle vs cable cannot be told apart by the
-  read-only query, so `connection` is `unknown` in this version.
+- Over Bluetooth the controller works through bluez as usual; the daemon does not manage it.
 
 ## Socket and access
 
@@ -103,8 +113,6 @@ EIGHTBITDO4LINUX_SOCKET=/tmp/mock.sock cargo run -p eightbitdo4linux-app --examp
 EIGHTBITDO4LINUX_SOCKET=/tmp/mock.sock cargo run -p eightbitdo4linux-app --bin 8bitdo4linux-app
 ```
 
-![Buttons page](docs/screenshots/buttons.png)
-
 ## Install (Arch)
 
 ```
@@ -119,7 +127,7 @@ upower -e | grep -i hid; upower -i <that path>
 - `crates/proto`: pure protocol (framing, CRC-16/MODBUS, command builders, reply parsers), no I/O
 - `crates/daemon`: the `8bitdo4linux` binary (daemon, socket, CLI, uhid, hidraw, logind)
 - `crates/app`: the `8bitdo4linux-app` desktop app and a mock daemon (`examples/mock_daemon.rs`)
-- `packaging/`: systemd unit, udev rule, PKGBUILD
+- `packaging/`: systemd unit, udev rule, desktop files, PKGBUILDs, nfpm (deb/rpm)
 
 ## Attribution
 

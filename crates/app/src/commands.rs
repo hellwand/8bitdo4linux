@@ -231,7 +231,13 @@ pub fn parse_macro_steps(v: &Value) -> Result<usize, String> {
 }
 
 /// Builds the upload request from a parsed file.
-pub fn upload_request(slot: u8, index: u8, name: &str, trigger: eightbitdo_proto::profile::Output, file: MacroFile) -> MacroUpload {
+pub fn upload_request(
+    slot: u8,
+    index: u8,
+    name: &str,
+    trigger: eightbitdo_proto::profile::Output,
+    file: MacroFile,
+) -> MacroUpload {
     MacroUpload { slot, index, name: name.to_owned(), trigger, file }
 }
 
@@ -264,7 +270,9 @@ mod tests {
     #[test]
     fn reset_request_and_reply() {
         assert_eq!(reset(), ["reset", "--confirm"]);
-        let r = parse_reset(&json!({"slots_cleared":3,"led":"Dynamic","macros_erased":2,"motion":"off","verified":true})).unwrap();
+        let r =
+            parse_reset(&json!({"slots_cleared":3,"led":"Dynamic","macros_erased":2,"motion":"off","verified":true}))
+                .unwrap();
         assert_eq!((r.slots_cleared, r.macros_erased, r.verified), (3, 2, true));
         assert_eq!(r.led.as_deref(), Some("Dynamic"));
         assert!(parse_reset(&json!({})).is_err());
@@ -322,7 +330,11 @@ mod tests {
 
     #[test]
     fn macro_upload_matches_the_contract_example() {
-        let file = MacroFile { cycles: 1, interval_ms: 0, steps: MacroFile::parse_ini(include_bytes!("../../proto/tests/fixtures/jump.ini")).unwrap().steps };
+        let file = MacroFile {
+            cycles: 1,
+            interval_ms: 0,
+            steps: MacroFile::parse_ini(include_bytes!("../../proto/tests/fixtures/jump.ini")).unwrap().steps,
+        };
         let up = upload_request(0, 1, "jump", Output::P1, file);
         let a = macro_upload(&up);
         assert_eq!(a[..2], ["macro", "upload"]);
@@ -364,7 +376,8 @@ mod tests {
 
     #[test]
     fn write_and_macro_replies_parse() {
-        let w = parse_write_result(&json!({"plan":"partial","writes":[{"offset":228,"len":4}],"verified":true})).unwrap();
+        let w =
+            parse_write_result(&json!({"plan":"partial","writes":[{"offset":228,"len":4}],"verified":true})).unwrap();
         assert_eq!(w.plan, "partial");
         assert_eq!(w.writes, [WriteRange { offset: 228, len: 4 }]);
         assert!(w.verified);

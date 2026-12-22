@@ -101,8 +101,8 @@ mod tests {
     /// Verbatim from the real dongle: the same vendor/product as the cable, bus USB.
     #[test]
     fn parses_real_uevent() {
-        let u = "DRIVER=hid-generic\nHID_ID=0003:00002DC8:0000310B\nHID_NAME=8BitDo 8BitDo Ultimate 2 Wireless Controller for PC\nHID_PHYS=usb-0000:76:00.0-2.4.3/input2\nHID_UNIQ=410F57A651\n";
-        assert_eq!(parse_uevent(u), Some((3, 0x2dc8, 0x310b, "410F57A651".into())));
+        let u = "DRIVER=hid-generic\nHID_ID=0003:00002DC8:0000310B\nHID_NAME=8BitDo 8BitDo Ultimate 2 Wireless Controller for PC\nHID_PHYS=usb-0000:76:00.0-2.4.3/input2\nHID_UNIQ=A1B2C3D4E5\n";
+        assert_eq!(parse_uevent(u), Some((3, 0x2dc8, 0x310b, "A1B2C3D4E5".into())));
     }
 
     #[test]
