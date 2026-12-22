@@ -6,6 +6,9 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+Now also tested on a real Ultimate 2 Wireless through its 2.4 GHz dongle: `reset` (from the desktop
+app) clears all profiles, ends with "No profile" and sets the lighting back to the factory effect.
+
 ## [0.1.1] - 2026-12-22
 
 Bugfix release. The fix for #3 was checked on the real controller; #4 and #5 were checked in the
