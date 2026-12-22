@@ -338,6 +338,8 @@ struct ArtState {
     changed: HashSet<Button>,
     highlight: Vec<Button>,
     on_select: Option<OnSelect>,
+    /// Called when the pointer moves onto another button of the picture (`None`: none).
+    on_hover: Option<Rc<dyn Fn(Option<Button>)>>,
     /// Rasterised art: (view, dark, pixel width, pixel height) and the picture.
     /// Active profile 0..2: LEDs 1 to N are lit in the front view; `None` lights none.
     active_profile: Option<usize>,
@@ -374,6 +376,7 @@ impl Art {
             changed: HashSet::new(),
             highlight: Vec::new(),
             on_select: None,
+            on_hover: None,
             active_profile: None,
             cache: None,
         }));
@@ -396,6 +399,10 @@ impl Art {
                         art.st.borrow_mut().hover = hit;
                         art.area.set_cursor_from_name(hit.map(|_| "pointer"));
                         art.area.queue_draw();
+                        let f = art.st.borrow().on_hover.clone();
+                        if let Some(f) = f {
+                            f(hit);
+                        }
                     }
                 });
             }
@@ -404,6 +411,10 @@ impl Art {
                 motion.connect_leave(move |_| {
                     art.st.borrow_mut().hover = None;
                     art.area.queue_draw();
+                    let f = art.st.borrow().on_hover.clone();
+                    if let Some(f) = f {
+                        f(None);
+                    }
                 });
             }
             art.area.add_controller(motion);
@@ -525,6 +536,12 @@ impl Art {
 
     pub fn connect_selected(&self, f: impl Fn(Option<Button>, Pick) + 'static) {
         self.st.borrow_mut().on_select = Some(Rc::new(f));
+    }
+
+    /// `f` gets the button under the pointer in the picture whenever that changes (only from the
+    /// picture's own pointer, not from [`Art::set_hover`]).
+    pub fn connect_hovered(&self, f: impl Fn(Option<Button>) + 'static) {
+        self.st.borrow_mut().on_hover = Some(Rc::new(f));
     }
 
     pub fn view(&self) -> View {

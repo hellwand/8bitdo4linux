@@ -26,6 +26,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Changed
 
+- Buttons: pointing at a button in the picture lights its row, as pointing at a row already lit the
+  button in the picture.
 - Sticks & Triggers, Vibration, Lighting and Motion mark every setting that differs from the
   factory setting with the same orange dot as the Buttons page; the dot is a button that resets the
   row to the factory setting (dead zones, limits, inversions and swaps, motor strength, the custom color, motion

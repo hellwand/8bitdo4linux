@@ -575,6 +575,21 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
             motion.connect_leave(move |_| a.set_hover(None));
             c.row.add_controller(motion);
         }
+        // And the other way round: a button under the pointer in the picture lights its row, with
+        // the same look as hovering the row itself.
+        let rows: Vec<adw::ComboRow> = choices.iter().map(|c| c.row.clone()).collect();
+        let lit: Rc<Cell<Option<usize>>> = Rc::default();
+        art.connect_hovered(move |b| {
+            if let Some(r) = lit.take().and_then(|i| rows.get(i)) {
+                r.unset_state_flags(gtk::StateFlags::PRELIGHT);
+            }
+            if let Some(i) = b.map(|b| b.index())
+                && let Some(r) = rows.get(i)
+            {
+                r.set_state_flags(gtk::StateFlags::PRELIGHT, false);
+                lit.set(Some(i));
+            }
+        });
         // A click on a row selects it, a click anywhere else but the picture clears the selection
         // (the picture handles its own clicks). The gesture only watches: the click goes on.
         let click = gtk::GestureClick::new();
