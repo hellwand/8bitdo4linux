@@ -17,7 +17,7 @@ struct Fake {
     obj: [u8; OBJECT_LEN],
     macros: BTreeMap<(u8, u8), Vec<u8>>,
     led: u8,
-    /// Answer of `05 01` (byte 18): 1 = Windows bank.
+    /// Answer of `05 01` (byte 18): 1 = 2.4 GHz/USB position (bank 3).
     input_mode: u8,
     queue: VecDeque<Vec<u8>>,
     sent: Vec<[u8; 64]>,

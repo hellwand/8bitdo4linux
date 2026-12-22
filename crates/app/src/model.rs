@@ -1,8 +1,8 @@
 //! Labels, value conversions and settings patches of the editing pages. GTK-free.
 
 use eightbitdo_proto::profile::{
-    BUTTON_COUNT, Button, ENABLE_FLAG, GamepadMode, LedEffect, MotionMethod, MotionTarget, NOT_ENABLE_FLAG, Name,
-    Output, Slot, feature,
+    BUTTON_COUNT, Button, ENABLE_FLAG, LedEffect, MotionMethod, MotionTarget, NOT_ENABLE_FLAG, Name, Output, Slot,
+    feature,
 };
 use serde_json::{Value, json};
 
@@ -216,15 +216,6 @@ pub fn default_output(b: Button) -> Output {
         Button::P2 => Output::Disabled,
         Button::P3 => Output::Disabled,
         Button::P4 => Output::Disabled,
-    }
-}
-
-pub fn mode_label(m: GamepadMode) -> &'static str {
-    match m {
-        GamepadMode::Switch => "Nintendo Switch",
-        GamepadMode::Android => "Android (D-input)",
-        GamepadMode::Windows => "Windows (X-input)",
-        GamepadMode::Other(_) => "Unknown mode",
     }
 }
 

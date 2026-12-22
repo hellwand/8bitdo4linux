@@ -122,6 +122,18 @@ sudo systemctl enable --now 8bitdo4linux.service
 upower -e | grep -i hid; upower -i <that path>
 ```
 
+## Known limitations
+
+- The output mode (X-input, D-input or Switch) is chosen on the controller by a button held at
+  power-on in 2.4 GHz mode; no command reads or changes it, and the app does not show it. The vendor
+  command `05 01` is the position of the transport switch (2.4 GHz/USB or Bluetooth); the daemon uses
+  it only to pick the profile bank.
+- X-input (dongle `2dc8:310b`) is the supported and tested mode. In D-input mode the dongle is
+  `2dc8:6012`; the daemon accepts it if it has the vendor config interface (usage page 0xFF7A), but
+  that is untested on hardware.
+- Switch mode (dongle shows up as `057e:2009`, a Switch Pro Controller) is not supported: the
+  daemon does not see the controller then, so no battery and no configuration.
+
 ## Layout
 
 - `crates/proto`: pure protocol (framing, CRC-16/MODBUS, command builders, reply parsers), no I/O

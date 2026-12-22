@@ -360,12 +360,14 @@ pub fn parse_device_info(reply: &[u8]) -> Option<DeviceInfo> {
     })
 }
 
-/// `05 01`: the controller's input mode; the app maps it to a platform bank. [V read, H meaning]
+/// `05 01`: position of the controller's transport switch (1 = 2.4 GHz/USB, 0 = Bluetooth), not
+/// the output mode (X-input/D-input/Switch, picked by a button held at power-on). It selects the
+/// profile bank. [V read, V firmware analysis]
 pub fn input_mode() -> Request {
     simple(0x05, 0x01, 0, false)
 }
 
-/// Bank from a `05 01` reply: byte 18 = 1 -> Windows (3), 0 -> Android (1). [V code]
+/// Bank from a `05 01` reply: byte 18 = 1 (2.4 GHz/USB) -> bank 3, 0 (Bluetooth) -> bank 1. [V code]
 pub fn parse_input_mode(reply: &[u8]) -> Option<GamepadMode> {
     (reply.len() > 18 && is_reply(reply, 0x05, 0x01))
         .then(|| if reply[18] == 1 { GamepadMode::Windows } else { GamepadMode::Android })

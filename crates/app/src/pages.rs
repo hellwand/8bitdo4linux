@@ -657,7 +657,7 @@ fn vibration(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
             .as_ref()
             .is_some_and(|l| l.gamepad_mode == eightbitdo_proto::profile::GamepadMode::Android);
         note.set_description(Some(if android {
-            "In Android mode the controller does not vibrate; these values apply when you switch back."
+            "With the controller's switch on Bluetooth it does not vibrate; these values apply when you switch back."
         } else {
             "Per motor, from off to the strongest setting."
         }));
@@ -987,7 +987,6 @@ fn profiles(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
         "Profiles",
         "The controller stores three profiles. Activate one here or with the button on the controller.",
     );
-    let mode = plain_row("Controller mode", "");
     // "No profile": the controller's own default mapping (no slot active).
     let none_row =
         plain_row("No profile (default)", "The controller's default mapping; none of your profiles is used.");
@@ -1046,9 +1045,6 @@ fn profiles(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
         })
         .collect();
     pp.add(&g);
-    let g2 = group("Controller", "");
-    g2.add(&mode);
-    pp.add(&g2);
 
     for (i, r) in rows.iter().enumerate() {
         let c = Rc::downgrade(ctl);
@@ -1093,7 +1089,6 @@ fn profiles(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
     ctl.listeners.borrow_mut().push(Box::new(move |ctl| {
         let list = ctl.list.borrow();
         let Some(l) = list.as_ref() else { return };
-        mode.set_subtitle(model::mode_label(l.gamepad_mode));
         let none_active = l.cur_slot >= 3;
         none_check.set_opacity(if none_active { 1.0 } else { 0.0 });
         none_btn.set_visible(!none_active);

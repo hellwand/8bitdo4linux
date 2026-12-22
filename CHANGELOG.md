@@ -11,6 +11,11 @@ All notable changes to this project are documented in this file. The format foll
 - Deleting the active profile now switches the controller to "No profile" in the same flash commit,
   so a profile created later in that slot does not silently become active; `reset` ends with
   "No profile" too. The app shows it right after the delete (#3).
+- Removed the "Controller mode" row from the Profiles page: vendor command `05 01` reports the
+  transport switch (2.4 GHz/USB or Bluetooth), not the output mode (X-input/D-input/Switch). It still
+  selects the profile bank. The daemon also finds a controller whose dongle is `2dc8:6012` (D-input) by
+  the vendor interface's report descriptor (untested on hardware); Switch mode is documented as
+  unsupported (#5).
 
 ## [0.1.0] - 2026-12-22
 

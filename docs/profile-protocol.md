@@ -18,7 +18,7 @@ all five captured device images.
 |---|---|---|---|
 | 0 + 4s | 4 | slot marker `flag[s]` | `0x20200911` valid, `0` deleted, `0xFFFFFFFF` never written |
 | 12 | 4 | `crc_value` | app-side CRC, **not checked by the firmware** [H strong]; ignored by plans |
-| 16 | 2 | `gamepad_mode` | 0 Switch, 1 Android/D-input, 3 Windows/X-input |
+| 16 | 2 | `gamepad_mode` | profile bank: 0 Switch, 1 Bluetooth position, 3 2.4 GHz/USB position (see `input_mode`) |
 | 18 | 2 | `cur_slot` | firmware-owned (3 = none [H]); ignored by plans |
 | 20 + 32s | 32 | name | UTF-16BE, max 16 chars, zero padded (0xFF = blank) |
 | 116 + 12s | 12 | rumble | marker, float L, float R = UI level / 5 |
@@ -52,7 +52,7 @@ Swap 0x8000000 are known values, firmware behaviour [?]). Unknown masks and bits
 | `commit` | `06 00 23 01` | ack `06`; slow (flash), 4 s timeout [H] |
 | `led_effect_set` / `led_effect_get` | `40 00 <n>` / `41 00` | effect in data byte 18: 2 dynamic, 3 hotwheel, 4 custom, 5 off [V code] |
 | `device_info` | `00 01` | firmware, beta, PID (0x6012 cable, 0x6013 dongle) [V] |
-| `input_mode` | `05 01` | byte 18: 1 Windows, 0 Android [V read, H meaning] |
+| `input_mode` | `05 01` | byte 18 = transport switch position: 1 = 2.4 GHz/USB, 0 = Bluetooth. Not the output mode (X-input/D-input/Switch), which is picked by a button held at power-on and cannot be read or set by a command; it shows as the dongle's USB id (310b X-input, 6012 D-input, 057e:2009 Switch). Selects the profile bank. [V read, V meaning] |
 | `attached_pid` | ch5 `08` | PID in `[18..19]` [V] |
 | `colour_version` | ch5 `00 21 01` | `02 22 <fw> .. <colour at [6]>` [V] |
 | `linked` | `20 01` | byte 18 == 1 linked [V code]; the one captured reply (cable) has byte 18 = 0 |

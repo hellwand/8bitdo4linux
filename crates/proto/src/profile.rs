@@ -68,9 +68,9 @@ raw_enum! {
     /// Platform bank (`gamepad_mode`, header offset 16; selected with command `14`). [V]
     GamepadMode: u16 {
         Switch = 0,
-        /// Android / D-input. The Vibration tab is hidden in this bank.
+        /// Bank 1: transport switch on Bluetooth. The Vibration tab is hidden in this bank.
         Android = 1,
-        /// Windows / X-input.
+        /// Bank 3: transport switch on 2.4 GHz/USB.
         Windows = 3,
     }
 }

@@ -48,8 +48,13 @@ impl Model for Ultimate2 {
         "8BitDo Ultimate 2 Wireless"
     }
     fn matches(&self, i: &HidrawInfo) -> bool {
-        // Interface 2 of 2dc8:310b: report descriptor starts 06 7a ff (usage page 0xFF7A).
-        i.bus == 3 && i.vid == ultimate2::VID && i.pid == ultimate2::PID_CONFIG && i.rdesc_head == [0x06, 0x7a, 0xff]
+        // The vendor config interface (2 of 2dc8:310b, X-input): its report descriptor starts
+        // 06 7a ff (usage page 0xFF7A). The descriptor decides; the PID only limits it to the
+        // known 2DC8 product ids, so a D-input dongle (6012) is found if it has that interface.
+        i.bus == 3
+            && i.vid == ultimate2::VID
+            && matches!(i.pid, ultimate2::PID_CONFIG | ultimate2::PID_DINPUT)
+            && i.rdesc_head == [0x06, 0x7a, 0xff]
     }
     fn battery_request(&self) -> Vec<u8> {
         ultimate2::status_request().to_vec()
@@ -103,6 +108,26 @@ mod tests {
         assert!(Ultimate2.matches(&info(0x310b, [0x06, 0x7a, 0xff])));
         assert!(!Ultimate2.matches(&info(0x310b, [0x05, 0x01, 0x09])));
         assert!(!Ultimate2.matches(&info(0x6013, [0x06, 0xa0, 0xff])));
+    }
+
+    /// Controller powered on in D-input mode: the dongle is 2dc8:6012. If it has the vendor
+    /// config interface (untested on hardware), the descriptor finds it; its other interfaces
+    /// (gamepad, keyboard) and the idle dongle must still not match.
+    #[test]
+    fn matches_a_dinput_dongle_by_descriptor() {
+        assert!(Ultimate2.matches(&info(0x6012, [0x06, 0x7a, 0xff])));
+        assert!(!Ultimate2.matches(&info(0x6012, [0x05, 0x01, 0x09])));
+    }
+
+    /// Switch mode makes the dongle a Switch Pro Controller (057e:2009): out of scope, never matched,
+    /// not even with a look-alike descriptor.
+    #[test]
+    fn never_matches_a_switch_mode_dongle() {
+        let mut i = info(0x2009, [0x06, 0x7a, 0xff]);
+        i.vid = 0x057e;
+        assert!(!Ultimate2.matches(&i));
+        i.vid = 0x2dc8;
+        assert!(!Ultimate2.matches(&i));
     }
 
     /// Our own virtual battery device (bus 6) must never be taken for a controller.
