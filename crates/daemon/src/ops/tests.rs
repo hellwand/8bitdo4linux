@@ -229,8 +229,10 @@ fn active_slot_comes_from_the_header_read() {
     img[18] = 2;
     let mut f = Fake::new(&img);
     let out = run_op(&Op::ProfileActive, &mut f).unwrap();
-    assert_eq!(out.result, json!({"slot": 2, "raw": 2}));
-    assert_eq!(f.sent.len(), 3, "enter, one header read, leave");
+    assert_eq!((&out.result["slot"], &out.result["raw"]), (&json!(2), &json!(2)));
+    // The LED effect is read with it: the poll is the only way to see the star button's change.
+    assert!(out.led.is_some() && out.result["led"] == json!(out.led));
+    assert_eq!(f.sent.len(), 4, "enter, one header read, leave, then the LED effect read");
     img[18] = 3;
     let mut f = Fake::new(&img);
     assert_eq!(run_op(&Op::ProfileActive, &mut f).unwrap().result["slot"], Value::Null, "3 = none");
