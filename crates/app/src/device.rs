@@ -1188,7 +1188,7 @@ impl DeviceView {
         split.set_sidebar(Some(&side_page));
         split.set_content(Some(&content_page));
         split.set_min_sidebar_width(180.0);
-        split.set_max_sidebar_width(210.0);
+        split.set_max_sidebar_width(235.0);
         // Side by side, the sidebar's Back is the only one; collapsed, the content's leads to the sidebar.
         split.bind_property("collapsed", &header, "show-back-button").sync_create().build();
 
