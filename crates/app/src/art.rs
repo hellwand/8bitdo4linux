@@ -182,6 +182,16 @@ impl ViewArt {
     }
 }
 
+/// Selection after a click: the selected button again, or an empty spot (`None`), deselects.
+pub fn after_click(current: Option<Button>, hit: Option<Button>) -> Option<Button> {
+    hit.filter(|b| current != Some(*b))
+}
+
+/// Selection after switching the view: kept only if the button is visible in the new view.
+pub fn after_view_switch(current: Option<Button>, view: &ViewArt) -> Option<Button> {
+    current.filter(|b| view.spot(*b).is_some())
+}
+
 #[derive(Deserialize)]
 struct RawFile {
     #[serde(rename = "viewBox")]
@@ -295,7 +305,7 @@ struct ArtState {
     selected: Option<Button>,
     changed: HashSet<Button>,
     highlight: Vec<Button>,
-    on_select: Option<Rc<dyn Fn(Button)>>,
+    on_select: Option<Rc<dyn Fn(Option<Button>)>>,
     /// Rasterised art: (view, dark, pixel width, pixel height) and the picture.
     /// Active profile 0..2: its LED is lit in the front view; `None` lights none.
     active_profile: Option<usize>,
@@ -362,8 +372,10 @@ impl Art {
                 let art = art.clone();
                 click.connect_pressed(move |_, _, x, y| {
                     art.area.grab_focus();
-                    if let Some(b) = art.hit_at(x, y) {
-                        art.select(b);
+                    let (cur, hit) = (art.st.borrow().selected, art.hit_at(x, y));
+                    match after_click(cur, hit) {
+                        Some(b) => art.select(b),
+                        None => art.deselect(),
                     }
                 });
             }
@@ -373,6 +385,10 @@ impl Art {
                 let art = art.clone();
                 keys.connect_key_pressed(move |_, key, _, _| {
                     let dir = match key {
+                        gtk::gdk::Key::Escape if art.st.borrow().selected.is_some() => {
+                            art.deselect();
+                            return glib::Propagation::Stop;
+                        }
                         gtk::gdk::Key::Left => Dir::Left,
                         gtk::gdk::Key::Right => Dir::Right,
                         gtk::gdk::Key::Up => Dir::Up,
@@ -428,11 +444,38 @@ impl Art {
         self.show(b);
         self.area.queue_draw();
         if let Some(cb) = cb {
-            cb(b);
+            cb(Some(b));
         }
     }
 
-    pub fn connect_selected(&self, f: impl Fn(Button) + 'static) {
+    /// Clears the selection and calls the selection callback. Does nothing if nothing is selected.
+    pub fn deselect(&self) {
+        let cb = {
+            let mut s = self.st.borrow_mut();
+            if s.selected.take().is_none() {
+                return;
+            }
+            s.on_select.clone()
+        };
+        self.area.queue_draw();
+        if let Some(cb) = cb {
+            cb(None);
+        }
+    }
+
+    /// Switches the view the user asked for; a selected button that is not in it is deselected.
+    pub fn switch_view(&self, v: View) {
+        self.set_view(v);
+        let (cur, art) = {
+            let s = self.st.borrow();
+            (s.selected, s.art)
+        };
+        if cur.is_some() && after_view_switch(cur, art.view(v)).is_none() {
+            self.deselect();
+        }
+    }
+
+    pub fn connect_selected(&self, f: impl Fn(Option<Button>) + 'static) {
         self.st.borrow_mut().on_select = Some(Rc::new(f));
     }
 
@@ -670,6 +713,30 @@ mod tests {
     fn decorative_elements_are_not_inputs() {
         assert_eq!(button_for_id("btn-star"), None);
         assert_eq!(button_for_id("btn-profile"), None);
+    }
+
+    /// A second click on the selected button is the way back to "nothing selected", as is a
+    /// click beside every button; any other button takes over.
+    #[test]
+    fn clicking_toggles_the_selection() {
+        assert_eq!(after_click(None, Some(Button::A)), Some(Button::A));
+        assert_eq!(after_click(Some(Button::A), Some(Button::A)), None);
+        assert_eq!(after_click(Some(Button::A), Some(Button::B)), Some(Button::B));
+        assert_eq!(after_click(Some(Button::A), None), None);
+        assert_eq!(after_click(None, None), None);
+    }
+
+    /// The editor must never show a button the picture does not: L4 exists only on the top edge,
+    /// A only on the front.
+    #[test]
+    fn switching_the_view_keeps_only_visible_buttons() {
+        let art = art_for("ultimate2");
+        assert_eq!(after_view_switch(Some(Button::A), &art.front), Some(Button::A));
+        assert_eq!(after_view_switch(Some(Button::A), &art.back), None);
+        assert_eq!(after_view_switch(Some(Button::P3), &art.top), Some(Button::P3));
+        assert_eq!(after_view_switch(Some(Button::P3), &art.front), None);
+        assert_eq!(after_view_switch(Some(Button::Lt), &art.back), Some(Button::Lt));
+        assert_eq!(after_view_switch(None, &art.top), None);
     }
 
     #[test]

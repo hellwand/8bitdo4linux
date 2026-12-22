@@ -1,6 +1,6 @@
 //! The pages of a device: profiles, buttons, sticks and triggers, vibration, lighting, motion, macros.
 
-use crate::art::{Art, View};
+use crate::art::{Art, View, after_click};
 use crate::client::RpcError;
 use crate::commands::{self, Args};
 use crate::device::{CURRENT_SLOT, Ctl, EditPage, GLOBAL_SLOT, plain_row};
@@ -197,21 +197,20 @@ fn set_combo_by_value<T: PartialEq + Copy>(row: &adw::ComboRow, list: &[(T, &str
 
 struct ButtonsState {
     outputs: RefCell<[Output; BUTTON_COUNT]>,
-    selected: Cell<Button>,
+    selected: Cell<Option<Button>>,
 }
 
 fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
     let page = EditPage::new(ctl, "buttons");
     let st = Rc::new(ButtonsState {
         outputs: RefCell::new(std::array::from_fn(|i| model::default_output(Button::ALL[i]))),
-        selected: Cell::new(Button::A),
+        selected: Cell::new(None),
     });
 
     let art = Art::new(&ctl.model, true);
     ctl.arts.borrow_mut().push(art.clone());
     art.area.set_content_width(340);
     art.area.set_hexpand(true);
-    art.set_selected(Some(Button::A));
     let front = gtk::ToggleButton::builder().label("Front").active(true).build();
     let back = gtk::ToggleButton::builder().label("Back").group(&front).build();
     let top = gtk::ToggleButton::builder()
@@ -227,24 +226,24 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
         let a = art.clone();
         top.connect_toggled(move |b| {
             if b.is_active() {
-                a.set_view(View::Top);
+                a.switch_view(View::Top);
             }
         });
         let a = art.clone();
         front.connect_toggled(move |b| {
             if b.is_active() {
-                a.set_view(View::Front);
+                a.switch_view(View::Front);
             }
         });
         let a = art.clone();
         back.connect_toggled(move |b| {
             if b.is_active() {
-                a.set_view(View::Back);
+                a.switch_view(View::Back);
             }
         });
     }
     let hint = gtk::Label::builder()
-        .label("Select a button on the controller or in the list to change what it does. Orange dots mark buttons that differ from the factory setting.")
+        .label("Orange dots mark buttons that differ from the factory setting.")
         .wrap(true)
         .css_classes(["dim-label", "caption"])
         .margin_start(12)
@@ -323,6 +322,16 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
         .build();
     left_col.append(&left);
     left_col.append(&detail);
+    // Shown instead of the editor while nothing is selected.
+    let placeholder = gtk::Label::builder()
+        .label("Select a button on the controller or in the list")
+        .wrap(true)
+        .css_classes(["dim-label", "card"])
+        .margin_top(6)
+        .margin_bottom(6)
+        .build();
+    placeholder.set_height_request(96);
+    left_col.append(&placeholder);
     let left_scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .hexpand(true)
@@ -373,8 +382,16 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
 
     // Refresh everything that shows the mapping.
     let refresh_all: Rc<dyn Fn()> = {
-        let (st, art, rows, dots, detail, choice, reset) =
-            (st.clone(), art.clone(), rows.clone(), dots.clone(), detail.clone(), choice.clone(), reset.clone());
+        let (st, art, rows, dots, detail, choice, reset, placeholder) = (
+            st.clone(),
+            art.clone(),
+            rows.clone(),
+            dots.clone(),
+            detail.clone(),
+            choice.clone(),
+            reset.clone(),
+            placeholder.clone(),
+        );
         Rc::new(move || {
             let outs = *st.outputs.borrow();
             let mut changed = HashSet::new();
@@ -392,7 +409,10 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
                 }
             }
             art.set_changed(changed);
-            let b = st.selected.get();
+            let selected = st.selected.get();
+            detail.set_visible(selected.is_some());
+            placeholder.set_visible(selected.is_none());
+            let Some(b) = selected else { return };
             detail.set_title(&glib::markup_escape_text(model::button_label(b)));
             let cur = outs[b.index()];
             choice.show(model::OUTPUT_CHOICES.iter().position(|c| *c == cur), &model::output_label(cur));
@@ -408,29 +428,44 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
 
     {
         let (st, art2, refresh) = (st.clone(), art.clone(), refresh_all.clone());
+        let st_keys = st.clone();
         let (front, back, top) = (front.clone(), back.clone(), top.clone());
-        let sel: Rc<dyn Fn(Button)> = Rc::new(move |b| {
+        let sel: Rc<dyn Fn(Option<Button>)> = Rc::new(move |b| {
             st.selected.set(b);
-            art2.set_selected(Some(b));
-            art2.show(b);
-            match art2.view() {
-                View::Front => front.set_active(true),
-                View::Back => back.set_active(true),
-                View::Top => top.set_active(true),
+            art2.set_selected(b);
+            if let Some(b) = b {
+                art2.show(b);
+                match art2.view() {
+                    View::Front => front.set_active(true),
+                    View::Back => back.set_active(true),
+                    View::Top => top.set_active(true),
+                }
             }
             refresh();
         });
         let s = sel.clone();
         art.connect_selected(move |b| s(b));
         for (i, r) in rows.iter().enumerate() {
-            let s = sel.clone();
-            r.connect_activated(move |_| s(Button::ALL[i]));
+            let (s, st) = (sel.clone(), st_keys.clone());
+            r.connect_activated(move |_| s(after_click(st.selected.get(), Some(Button::ALL[i]))));
         }
+        // Esc anywhere on the page (the picture handles it itself when it has the focus).
+        let keys = gtk::EventControllerKey::new();
+        let s = sel.clone();
+        let st = st_keys;
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key == gtk::gdk::Key::Escape && st.selected.get().is_some() {
+                s(None);
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        bin.add_controller(keys);
     }
     {
         let (st, page, refresh) = (st.clone(), page.clone(), refresh_all.clone());
         choice.connect_changed(move |i| {
-            let b = st.selected.get();
+            let Some(b) = st.selected.get() else { return };
             if let Some(o) = model::OUTPUT_CHOICES.get(i) {
                 st.outputs.borrow_mut()[b.index()] = *o;
                 page.mark();
@@ -441,7 +476,7 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
     {
         let (st, page, refresh) = (st.clone(), page.clone(), refresh_all.clone());
         reset.connect_clicked(move |_| {
-            let b = st.selected.get();
+            let Some(b) = st.selected.get() else { return };
             st.outputs.borrow_mut()[b.index()] = model::default_output(b);
             page.mark();
             refresh();
