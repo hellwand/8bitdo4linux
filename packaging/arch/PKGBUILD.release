@@ -24,5 +24,5 @@ package() {
   install -Dm644 desktop/*.metainfo.xml -t "$pkgdir/usr/share/metainfo"
   install -Dm644 desktop/*.svg -t "$pkgdir/usr/share/icons/hicolor/scalable/apps"
   install -Dm644 README.md CHANGELOG.md -t "$pkgdir/usr/share/doc/$pkgname"
-  install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname"
+  install -Dm644 LICENSE third-party/bolt-uhid-LICENSE-MIT -t "$pkgdir/usr/share/licenses/$pkgname"
 }

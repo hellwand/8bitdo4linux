@@ -28,6 +28,7 @@ contents:
   - { src: "@STAGE@/README.md", dst: /usr/share/doc/8bitdo4linux/README.md }
   - { src: "@STAGE@/CHANGELOG.md", dst: /usr/share/doc/8bitdo4linux/CHANGELOG.md }
   - { src: "@STAGE@/LICENSE", dst: /usr/share/licenses/8bitdo4linux/LICENSE }
+  - { src: "@STAGE@/third-party/bolt-uhid-LICENSE-MIT", dst: /usr/share/licenses/8bitdo4linux/bolt-uhid-LICENSE-MIT }
 scripts:
   postinstall: packaging/scripts/postinst.sh
   postremove: packaging/scripts/postinst.sh

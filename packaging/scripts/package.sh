@@ -22,7 +22,7 @@ name=8bitdo4linux-$ver-$carch-linux
 stage=$work/$name
 mkdir -p "$stage"
 cp target/release/8bitdo4linux target/release/8bitdo4linux-app "$stage"
-cp -r packaging/systemd packaging/udev packaging/desktop "$stage"
+cp -r packaging/systemd packaging/udev packaging/desktop third-party "$stage"
 cp README.md CHANGELOG.md LICENSE "$stage"
 tar -C "$work" -czf "$out/$name.tar.gz" "$name"
 
