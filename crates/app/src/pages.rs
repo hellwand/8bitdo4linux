@@ -26,6 +26,7 @@ pub fn build(ctl: &Rc<Ctl>) -> Vec<(&'static str, gtk::Widget)> {
         ("lighting", lighting(ctl).upcast()),
         ("motion", motion(ctl).upcast()),
         ("macros", macros(ctl).upcast()),
+        ("maintenance", maintenance(ctl).upcast()),
     ]
 }
 
@@ -557,25 +558,6 @@ fn sticks(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
     for g in [&gl, &gr, &gs, &gt] {
         pp.add(g);
     }
-    let gc = group(
-        "Calibration",
-        "Fixes drifting sticks or triggers that do not reach 100 %. Replaces the factory calibration.",
-    );
-    let cal = plain_row("Calibrate sticks and triggers", "A guided procedure, takes about a minute.");
-    let cal_btn = gtk::Button::builder().label("Start\u{2026}").valign(gtk::Align::Center).build();
-    cal.add_suffix(&cal_btn);
-    cal.set_activatable_widget(Some(&cal_btn));
-    gc.add(&cal);
-    pp.add(&gc);
-    {
-        let c = Rc::downgrade(ctl);
-        cal_btn.connect_clicked(move |_| {
-            if let Some(c) = c.upgrade() {
-                crate::calibrate::open(&c);
-            }
-        });
-    }
-
     let w = Rc::new((ls_s, ls_e, rs_s, rs_e, lt_s, lt_e, rt_s, rt_e, lx, ly, rx, ry, swap_sticks, swap_trig));
     let w1 = w.clone();
     let w2 = w;
@@ -886,11 +868,15 @@ fn motion(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Maintenance (on the overview): calibration and reset
+// Maintenance: calibration and reset
 
-pub fn maintenance(ctl: &Rc<Ctl>) -> adw::PreferencesGroup {
-    let g = group("Maintenance", "");
-    let cal = plain_row("Calibrate sticks and triggers", "Fixes drift or triggers that do not reach 100 %.");
+fn maintenance(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
+    let pp = adw::PreferencesPage::new();
+    let g = group("", "");
+    let cal = plain_row(
+        "Calibrate sticks and triggers",
+        "Fixes drifting sticks or triggers that do not reach 100 %. Replaces the factory calibration.",
+    );
     let cal_btn = gtk::Button::builder().label("Calibrate\u{2026}").valign(gtk::Align::Center).build();
     cal.add_suffix(&cal_btn);
     cal.set_activatable_widget(Some(&cal_btn));
@@ -917,7 +903,8 @@ pub fn maintenance(ctl: &Rc<Ctl>) -> adw::PreferencesGroup {
             reset_dialog(&c);
         }
     });
-    g
+    pp.add(&g);
+    pp
 }
 
 fn reset_dialog(ctl: &Rc<Ctl>) {

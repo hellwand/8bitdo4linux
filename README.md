@@ -8,7 +8,7 @@ Configure 8BitDo controllers on Linux, without the vendor's Windows software. Fi
 - **Profiles:** edit all three profile slots (button mapping incl. the back paddles and L4/R4, sticks and
   triggers, vibration, macros) and switch the active profile, or no profile, from the PC.
 - **Controller settings:** lighting, motion control, a vibration test, guided stick and trigger
-  calibration and a reset to defaults.
+  calibration and a reset to defaults (page Maintenance in the app).
 - **Desktop app** (GTK4/libadwaita), a **command line** and a documented **socket** for your own tools.
 
 Unofficial: 8BitDo is a trademark of its owner; this project is not affiliated with it. The protocol
@@ -18,7 +18,7 @@ and bootloader commands are never sent.
 ![The Buttons page in a dark theme: the controller picture with A selected and the list of buttons](docs/screenshots/buttons-dark.png)
 
 <p>
-<img src="docs/screenshots/overview.png" width="48%" alt="The Overview page in a dark theme: the controller picture with name, connection and battery, firmware and serial, calibration and reset"> <img src="docs/screenshots/sticks.png" width="48%" alt="The Sticks and Triggers page in a light theme: dead zone, outer limit and invert switches">
+<img src="docs/screenshots/overview.png" width="48%" alt="The Overview page in a dark theme: the controller picture with name, connection and battery, firmware and serial"> <img src="docs/screenshots/sticks.png" width="48%" alt="The Sticks and Triggers page in a light theme: dead zone, outer limit and invert switches">
 </p>
 
 ## How it works

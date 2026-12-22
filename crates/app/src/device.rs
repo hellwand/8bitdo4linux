@@ -37,6 +37,7 @@ pub const SECTIONS: &[Section] = &[
     Section { key: "motion", title: "Motion", icon: "object-rotate-right-symbolic", per_profile: false },
     Section { key: "macros", title: "Macros", icon: "media-playlist-repeat-symbolic", per_profile: true },
     Section { key: "firmware", title: "Firmware", icon: "view-refresh-symbolic", per_profile: false },
+    Section { key: "maintenance", title: "Maintenance", icon: "emblem-system-symbolic", per_profile: false },
 ];
 
 type Hook = Box<dyn Fn(&Rc<Ctl>)>;
@@ -790,7 +791,6 @@ impl DeviceView {
         // Overview
         let overview = build_overview(dev);
         ctl.arts.borrow_mut().push(overview.art.clone());
-        overview.page.add(&pages::maintenance(&ctl));
         stack.add_named(&overview.page, Some("overview"));
         for (key, w) in pages::build(&ctl) {
             stack.add_named(&w, Some(key));
