@@ -1,0 +1,394 @@
+//! Command builders and reply parsers of the Ultimate 2 config channel (no I/O).
+//!
+//! Every builder returns [`Request`]s: a 64-byte OUT report plus the matcher for the reply that
+//! acknowledges it. The caller sends one request, reads reports until [`Ack::matches`] accepts
+//! one (or `timeout_ms` passes), then sends the next. The vendor DLL re-sends partial writes 2-3
+//! times; the device does not need that, send each request once and resend only on timeout.
+//!
+//! Sources: `protocol-from-code.md` sections 1.3 and 3, captures in `protocol-observed.md`.
+//! Bytes after the payload are zero (the app leaves uninitialised 0xCC/leftover bytes there; the
+//! device ignores them). Labels: **[V]** verified, **[H]** hypothesis.
+
+use crate::frame::{CH_CONTROLLER, Header, IN_ID, REPORT_LEN, build_out, is_reply};
+use crate::profile::{GamepadMode, LedEffect, OBJECT_LEN};
+
+/// Largest payload of a profile read/write chunk. [V]
+pub const CHUNK: usize = 45;
+/// Largest payload of a macro read/write chunk. [V]
+pub const MACRO_CHUNK: usize = 32;
+/// Size of the macro step block per macro (one 4 KiB flash block). [V]
+pub const MACRO_BLOCK: usize = 4096;
+/// Channel of dongle-local commands.
+pub const CH_DONGLE: u8 = 0x05;
+
+/// Default wait for a reply.
+pub const TIMEOUT_MS: u32 = 1000;
+/// Wait for the commit (`06`) and macro erase (`04 01`) acks: the app polls about 4 s. [H]
+pub const SLOW_TIMEOUT_MS: u32 = 4000;
+
+/// Which reply acknowledges a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ack {
+    /// Channel-4 reply `02 04 04 00 <cmd> <sub>` (also for reads and writes).
+    Controller { cmd: u8, sub: u8 },
+    /// Channel-5 reply `02 05 .. .. <cmd>` (dongle-local).
+    Dongle { cmd: u8 },
+    /// The odd answer to `81 05 00 21 01`: `02 22 <fw> ..`.
+    ColourVersion,
+}
+
+impl Ack {
+    /// True if `reply` is the answer to the request that carries this matcher.
+    pub fn matches(&self, reply: &[u8]) -> bool {
+        match *self {
+            Ack::Controller { cmd, sub } => {
+                reply.len() >= 6 && reply[2] == 0x04 && reply[3] == 0 && is_reply(reply, cmd, sub)
+            }
+            Ack::Dongle { cmd } => reply.len() >= 5 && reply[0] == IN_ID && reply[1] == CH_DONGLE && reply[4] == cmd,
+            Ack::ColourVersion => reply.len() >= 2 && reply[0] == IN_ID && reply[1] == 0x22,
+        }
+    }
+}
+
+/// One OUT report and how to recognise its acknowledgement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Request {
+    pub report: [u8; REPORT_LEN],
+    pub ack: Ack,
+    pub timeout_ms: u32,
+}
+
+impl Request {
+    fn new(report: [u8; REPORT_LEN], ack: Ack) -> Request {
+        Request { report, ack, timeout_ms: TIMEOUT_MS }
+    }
+    fn slow(mut self) -> Request {
+        self.timeout_ms = SLOW_TIMEOUT_MS;
+        self
+    }
+}
+
+/// Header-only controller command; `crc_ffff` reproduces the app's `ff ff` in bytes 8..9
+/// (commands 14, 20, 40, 41), zero otherwise.
+fn simple(cmd: u8, sub: u8, arg: u16, crc_ffff: bool) -> Request {
+    let mut r = build_out(Header { channel: CH_CONTROLLER, cmd, sub, arg, ..Header::default() }, &[]);
+    if crc_ffff {
+        r[8..10].copy_from_slice(&0xFFFFu16.to_le_bytes());
+    }
+    Request::new(r, Ack::Controller { cmd, sub })
+}
+
+// ---- session control -------------------------------------------------------------------
+
+/// `07 00`: enter config mode; wraps every config transaction. [V call, H exact effect]
+pub fn enter_config() -> Request {
+    simple(0x07, 0, 0, false)
+}
+
+/// `07 01`: leave config mode. [V call, H exact effect]
+pub fn leave_config() -> Request {
+    simple(0x07, 0, 1, false)
+}
+
+/// `14 00 <mode> 00`: select the platform bank for the following reads/writes; the app sends it
+/// once before reading a profile. [V call, H that it only selects]
+pub fn select_platform_bank(mode: GamepadMode) -> Request {
+    simple(0x14, 0, mode.raw(), true)
+}
+
+/// `06 00 23 01`: commit to flash; send after every write transaction, ack can take seconds. [V]
+pub fn commit() -> Request {
+    simple(0x06, 0, 0x0123, false).slow()
+}
+
+// ---- profile object ----------------------------------------------------------------------
+
+fn read_chunk(offset: usize, len: usize, total: usize) -> Request {
+    // The app's CRC covers its 0xCC fill; we compute it over the zeros we send.
+    let r = build_out(
+        Header {
+            channel: CH_CONTROLLER,
+            cmd: 0x02,
+            len: len as u16,
+            total: total as u32,
+            offset: offset as u32,
+            ..Header::default()
+        },
+        &[0u8; CHUNK][..len],
+    );
+    Request::new(r, Ack::Controller { cmd: 0x02, sub: 0 })
+}
+
+/// 36 read requests covering the 1592-byte object (35 x 45 + 17). [V]
+pub fn read_object() -> Vec<Request> {
+    (0..OBJECT_LEN).step_by(CHUNK).map(|off| read_chunk(off, CHUNK.min(OBJECT_LEN - off), OBJECT_LEN)).collect()
+}
+
+/// The 20-byte header read (`cur_slot` at data bytes 0..2). [V] The app repeats it 5 times before a full write; once is enough.
+pub fn read_header() -> Vec<Request> {
+    vec![read_chunk(0, 20, 20)]
+}
+
+/// Payload of a read reply: `(offset, bytes)`; `None` if `reply` is not a read reply.
+pub fn parse_read_reply(reply: &[u8]) -> Option<(usize, &[u8])> {
+    if reply.len() < REPORT_LEN || !is_reply(reply, 0x02, 0) {
+        return None;
+    }
+    let len = usize::from(u16::from_le_bytes([reply[6], reply[7]]));
+    let offset = u32::from_le_bytes([reply[14], reply[15], reply[16], reply[17]]) as usize;
+    (len <= REPORT_LEN - 18).then(|| (offset, &reply[18..18 + len]))
+}
+
+/// Reassembles the object from read replies, in any order.
+#[derive(Debug, Clone)]
+pub struct ObjectReader {
+    buf: Box<[u8; OBJECT_LEN]>,
+    filled: Box<[bool; OBJECT_LEN]>,
+}
+
+impl Default for ObjectReader {
+    fn default() -> Self {
+        ObjectReader { buf: Box::new([0; OBJECT_LEN]), filled: Box::new([false; OBJECT_LEN]) }
+    }
+}
+
+impl ObjectReader {
+    /// Feeds a reply; returns `true` if it was a read chunk inside the object.
+    pub fn push(&mut self, reply: &[u8]) -> bool {
+        let Some((off, data)) = parse_read_reply(reply) else { return false };
+        if off + data.len() > OBJECT_LEN {
+            return false;
+        }
+        self.buf[off..off + data.len()].copy_from_slice(data);
+        self.filled[off..off + data.len()].fill(true);
+        true
+    }
+    /// The object once every byte has arrived.
+    pub fn finish(&self) -> Option<[u8; OBJECT_LEN]> {
+        self.filled.iter().all(|&f| f).then_some(*self.buf)
+    }
+}
+
+/// `01` write chunks for `data` placed at `offset` of the 1592-byte object (<= 45 bytes each). [V]
+pub fn write_range(offset: usize, data: &[u8]) -> Vec<Request> {
+    assert!(offset + data.len() <= OBJECT_LEN, "write outside the object");
+    data.chunks(CHUNK)
+        .enumerate()
+        .map(|(i, c)| {
+            let r = build_out(
+                Header {
+                    channel: CH_CONTROLLER,
+                    cmd: 0x01,
+                    len: c.len() as u16,
+                    total: OBJECT_LEN as u32,
+                    offset: (offset + i * CHUNK) as u32,
+                    ..Header::default()
+                },
+                c,
+            );
+            Request::new(r, Ack::Controller { cmd: 0x01, sub: 0 })
+        })
+        .collect()
+}
+
+/// Full-object write: 36 chunks. Rewrites all three slots. [V]
+pub fn write_object(image: &[u8; OBJECT_LEN]) -> Vec<Request> {
+    write_range(0, image)
+}
+
+/// Bytes accepted according to a write ack (`[6..7]`), `None` if `reply` is no write ack.
+pub fn parse_write_ack(reply: &[u8]) -> Option<u16> {
+    (reply.len() >= 8 && is_reply(reply, 0x01, 0)).then(|| u16::from_le_bytes([reply[6], reply[7]]))
+}
+
+// ---- LED effect ------------------------------------------------------------------------
+
+/// `40 00 <effect> 00`: set the LED effect. [V]
+pub fn led_effect_set(effect: LedEffect) -> Request {
+    simple(0x40, 0, u16::from(effect.raw()), true)
+}
+
+/// `41 00`: read the LED effect. [V]
+pub fn led_effect_get() -> Request {
+    simple(0x41, 0, 0, true)
+}
+
+/// Effect from a `41` reply (data byte 18). [V]
+pub fn parse_led_effect(reply: &[u8]) -> Option<LedEffect> {
+    (reply.len() > 18 && is_reply(reply, 0x41, 0)).then(|| LedEffect::from_raw(reply[18]))
+}
+
+// ---- device / connection queries -------------------------------------------------------
+
+/// Reply of `00 01`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeviceInfo {
+    /// Firmware, 110 = V1.10.
+    pub firmware: u16,
+    pub beta: bool,
+    /// 0x6012 = controller on cable, 0x6013 = dongle. [V]
+    pub pid: u16,
+}
+
+/// `00 01`: info of the directly attached device. [V]
+pub fn device_info() -> Request {
+    simple(0x00, 0x01, 0, false)
+}
+
+pub fn parse_device_info(reply: &[u8]) -> Option<DeviceInfo> {
+    (reply.len() >= 24 && is_reply(reply, 0x00, 0x01)).then(|| DeviceInfo {
+        firmware: u16::from_le_bytes([reply[18], reply[19]]),
+        beta: reply[20] != 0,
+        pid: u16::from_le_bytes([reply[22], reply[23]]),
+    })
+}
+
+/// `05 01`: the controller's input mode; the app maps it to a platform bank. [V read, H meaning]
+pub fn input_mode() -> Request {
+    simple(0x05, 0x01, 0, false)
+}
+
+/// Bank from a `05 01` reply: byte 18 = 1 -> Windows (3), 0 -> Android (1). [V code]
+pub fn parse_input_mode(reply: &[u8]) -> Option<GamepadMode> {
+    (reply.len() > 18 && is_reply(reply, 0x05, 0x01))
+        .then(|| if reply[18] == 1 { GamepadMode::Windows } else { GamepadMode::Android })
+}
+
+/// `81 05 08`: PID of the directly attached device (dongle-local channel). [V]
+pub fn attached_pid() -> Request {
+    let r = build_out(Header { channel: CH_DONGLE, cmd: 0x08, ..Header::default() }, &[]);
+    Request::new(r, Ack::Dongle { cmd: 0x08 })
+}
+
+pub fn parse_attached_pid(reply: &[u8]) -> Option<u16> {
+    (reply.len() >= 20 && Ack::Dongle { cmd: 0x08 }.matches(reply)).then(|| u16::from_le_bytes([reply[18], reply[19]]))
+}
+
+/// Reply of `81 05 00 21 01`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ColourVersion {
+    /// Firmware of the attached device (byte 2), e.g. 0x6A.
+    pub firmware: u8,
+    /// Colour variant (byte 6): 2 "MM", 3 "XT", 4 "LT" editions. [V code]
+    pub colour: u8,
+}
+
+/// `81 05 00 21 01`: firmware and colour variant of the attached device. [V]
+pub fn colour_version() -> Request {
+    let r = build_out(Header { channel: CH_DONGLE, cmd: 0x00, sub: 0x21, arg: 1, ..Header::default() }, &[]);
+    Request::new(r, Ack::ColourVersion)
+}
+
+pub fn parse_colour_version(reply: &[u8]) -> Option<ColourVersion> {
+    (reply.len() >= 7 && Ack::ColourVersion.matches(reply))
+        .then(|| ColourVersion { firmware: reply[2], colour: reply[6] })
+}
+
+/// `20 01`: is a controller linked to the dongle? [V code]
+pub fn linked() -> Request {
+    simple(0x20, 0x01, 0, true)
+}
+
+/// Linked state of a `20 01` reply: byte 18 == 1. [V code; H: the one captured reply, over the
+/// cable, has byte 18 = 0 and byte 6 = 1]
+pub fn parse_linked(reply: &[u8]) -> Option<bool> {
+    (reply.len() > 18 && is_reply(reply, 0x20, 0x01)).then(|| reply[18] == 1)
+}
+
+/// `21 01` controller status through the dongle (battery, firmware, colour); parser in
+/// [`crate::ultimate2::parse_status`].
+pub fn status() -> Request {
+    Request::new(crate::ultimate2::status_request(), Ack::Controller { cmd: 0x21, sub: 0x01 })
+}
+
+// ---- macros ----------------------------------------------------------------------------
+
+fn macro_arg(mode: GamepadMode, slot: u8) -> u16 {
+    (mode.raw() << 8) | u16::from(slot)
+}
+
+/// Padded size of `n` steps as sent: `n * 10` rounded up to 32. [V]
+pub fn macro_wire_len(steps: usize) -> usize {
+    (steps * 10).div_ceil(MACRO_CHUNK) * MACRO_CHUNK
+}
+
+/// `04 01`: erase the 4 KiB step block `j` (0..4) of `slot`; the ack takes about 4 s. [V]
+pub fn macro_erase(mode: GamepadMode, slot: u8, j: u8) -> Request {
+    let r = build_out(
+        Header {
+            channel: CH_CONTROLLER,
+            cmd: 0x04,
+            sub: 0x01,
+            arg: macro_arg(mode, slot),
+            len: MACRO_BLOCK as u16, // u32 at [6..9]
+            offset: u32::from(j) * MACRO_BLOCK as u32,
+            ..Header::default()
+        },
+        &[],
+    );
+    Request::new(r, Ack::Controller { cmd: 0x04, sub: 0x01 }).slow()
+}
+
+/// `03 01` write chunks of 32 bytes (CRC per chunk). `steps` is the raw step data (10 bytes per
+/// step); it is zero-padded to a multiple of 32 as the device expects. `total` = padded length +
+/// `j * 4096`, `offset` = `j * 4096 + pos`. Follow with [`commit`]. [V code, not yet captured]
+pub fn macro_write(mode: GamepadMode, slot: u8, j: u8, steps: &[u8]) -> Vec<Request> {
+    let base = u32::from(j) * MACRO_BLOCK as u32;
+    let mut padded = steps.to_vec();
+    padded.resize(steps.len().div_ceil(MACRO_CHUNK) * MACRO_CHUNK, 0);
+    let total = padded.len() as u32 + base;
+    padded
+        .chunks(MACRO_CHUNK)
+        .enumerate()
+        .map(|(i, c)| {
+            let r = build_out(
+                Header {
+                    channel: CH_CONTROLLER,
+                    cmd: 0x03,
+                    sub: 0x01,
+                    arg: macro_arg(mode, slot),
+                    len: c.len() as u16,
+                    total,
+                    offset: base + (i * MACRO_CHUNK) as u32,
+                },
+                c,
+            );
+            Request::new(r, Ack::Controller { cmd: 0x03, sub: 0x01 })
+        })
+        .collect()
+}
+
+/// `02 01` read chunks (32 bytes) for macro `j` with `max_steps` steps; `total` = steps * 10. [V code]
+pub fn macro_read(mode: GamepadMode, slot: u8, j: u8, max_steps: u16) -> Vec<Request> {
+    let base = u32::from(j) * MACRO_BLOCK as u32;
+    let total = usize::from(max_steps) * 10;
+    (0..total)
+        .step_by(MACRO_CHUNK)
+        .map(|pos| {
+            let len = MACRO_CHUNK.min(total - pos);
+            let r = build_out(
+                Header {
+                    channel: CH_CONTROLLER,
+                    cmd: 0x02,
+                    sub: 0x01,
+                    arg: macro_arg(mode, slot),
+                    len: len as u16,
+                    total: total as u32,
+                    offset: base + pos as u32,
+                },
+                &[0u8; MACRO_CHUNK][..len],
+            );
+            Request::new(r, Ack::Controller { cmd: 0x02, sub: 0x01 })
+        })
+        .collect()
+}
+
+/// Step bytes of a `02 01` reply: `(offset, bytes)`.
+pub fn parse_macro_read_reply(reply: &[u8]) -> Option<(usize, &[u8])> {
+    if reply.len() < REPORT_LEN || !is_reply(reply, 0x02, 0x01) {
+        return None;
+    }
+    let len = usize::from(u16::from_le_bytes([reply[6], reply[7]]));
+    let offset = u32::from_le_bytes([reply[14], reply[15], reply[16], reply[17]]) as usize;
+    (len <= MACRO_CHUNK).then(|| (offset, &reply[18..18 + len]))
+}

@@ -1,0 +1,219 @@
+//! Macro steps and the app's `.ini` macro file (no I/O).
+//!
+//! A macro is a list of 10-byte steps stored in its own 4 KiB flash block, separate from the
+//! profile object; the profile only holds the binding (see [`crate::profile::MacroRecord`]).
+//! Layout: `protocol-from-code.md` section 3. Labels: **[V]** verified, **[H]** hypothesis.
+
+use crate::commands::{self, MACRO_BLOCK};
+use crate::plan::Plan;
+use crate::profile::{
+    Config, GamepadMode, MACROS_PER_SLOT, MacroRecord, Marker, Name, NameTooLong, Output, SLOT_COUNT,
+};
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+/// Steps per macro (app limit). [V]
+pub const MAX_STEPS: usize = 200;
+/// Size of one step on the wire.
+pub const STEP_LEN: usize = 10;
+/// Size of the `.ini` file: `u16 count, 2 pad, u32 cycles, u32 interval, 200 steps`. [V]
+pub const INI_LEN: usize = 12 + MAX_STEPS * STEP_LEN;
+
+/// One macro step. [V layout]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MacroStep {
+    /// Duration in milliseconds.
+    pub ms: u16,
+    /// Pressed buttons: low 16 bits of the output masks (see [`Output`]).
+    pub keys: u16,
+    /// Analog triggers, X-input: high byte LT, low byte RT.
+    pub trigger: u16,
+    /// Left stick: low byte X, high byte Y, centre 0x7F7F.
+    pub left_joy: u16,
+    /// Right stick, same encoding.
+    pub right_joy: u16,
+}
+
+impl MacroStep {
+    fn read(b: &[u8]) -> MacroStep {
+        let w = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
+        MacroStep { ms: w(0), keys: w(2), trigger: w(4), left_joy: w(6), right_joy: w(8) }
+    }
+    fn write(&self, out: &mut Vec<u8>) {
+        for v in [self.ms, self.keys, self.trigger, self.left_joy, self.right_joy] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+}
+
+/// A macro as stored in the app's `.ini` file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MacroFile {
+    pub cycles: u32,
+    pub interval_ms: u32,
+    pub steps: Vec<MacroStep>,
+}
+
+/// The `.ini` data is malformed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MacroError {
+    /// Wrong file length (expected [`INI_LEN`]).
+    BadLength(usize),
+    /// Step count above [`MAX_STEPS`].
+    TooManySteps(usize),
+    /// Slot or macro index out of range.
+    BadIndex,
+    /// No step: nothing to upload.
+    Empty,
+    Name(NameTooLong),
+}
+
+impl fmt::Display for MacroError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            MacroError::BadLength(n) => write!(f, "macro file must be {INI_LEN} bytes, got {n}"),
+            MacroError::TooManySteps(n) => write!(f, "{n} steps, at most {MAX_STEPS}"),
+            MacroError::BadIndex => write!(f, "slot must be 0..3 and macro index 0..4"),
+            MacroError::Empty => write!(f, "macro has no steps"),
+            MacroError::Name(e) => e.fmt(f),
+        }
+    }
+}
+impl std::error::Error for MacroError {}
+
+impl MacroFile {
+    /// Parses the 2012-byte `.ini` format. [V]
+    pub fn parse_ini(bytes: &[u8]) -> Result<MacroFile, MacroError> {
+        if bytes.len() != INI_LEN {
+            return Err(MacroError::BadLength(bytes.len()));
+        }
+        let count = usize::from(u16::from_le_bytes([bytes[0], bytes[1]]));
+        if count > MAX_STEPS {
+            return Err(MacroError::TooManySteps(count));
+        }
+        Ok(MacroFile {
+            cycles: u32::from_le_bytes(bytes[4..8].try_into().expect("4 bytes")),
+            interval_ms: u32::from_le_bytes(bytes[8..12].try_into().expect("4 bytes")),
+            steps: bytes[12..12 + count * STEP_LEN]
+                .as_chunks::<STEP_LEN>()
+                .0
+                .iter()
+                .map(|c| MacroStep::read(c))
+                .collect(),
+        })
+    }
+
+    /// Serialises to the `.ini` format (unused steps zero).
+    pub fn to_ini(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(INI_LEN);
+        out.extend_from_slice(&(self.steps.len() as u16).to_le_bytes());
+        out.extend_from_slice(&[0, 0]);
+        out.extend_from_slice(&self.cycles.to_le_bytes());
+        out.extend_from_slice(&self.interval_ms.to_le_bytes());
+        for s in &self.steps {
+            s.write(&mut out);
+        }
+        out.resize(INI_LEN, 0);
+        out
+    }
+
+    /// Step data as sent to the device (10 bytes per step, not padded).
+    pub fn wire_steps(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.steps.len() * STEP_LEN);
+        for s in &self.steps {
+            s.write(&mut out);
+        }
+        out
+    }
+}
+
+/// Steps from device bytes (a `02 01` read, `max_steps` x 10 bytes).
+pub fn steps_from_wire(bytes: &[u8]) -> Vec<MacroStep> {
+    bytes.as_chunks::<STEP_LEN>().0.iter().map(|c| MacroStep::read(c)).collect()
+}
+
+/// What to upload: where, under which name, on which button.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MacroUpload {
+    /// Profile slot 0..3.
+    pub slot: u8,
+    /// Macro index within the slot 0..4 (selects the 4 KiB block).
+    pub index: u8,
+    /// At most 16 characters.
+    pub name: String,
+    /// Button that triggers the macro (allowed in the app: face buttons, D-pad, P1..P5, bumpers,
+    /// triggers, stick clicks, Select, Start).
+    pub trigger: Output,
+    pub file: MacroFile,
+}
+
+/// Result of [`upload_plan`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct MacroUploadPlan {
+    /// The profile with the updated binding record.
+    pub config: Config,
+    /// 1. Full profile write with the new binding (the app does this first). [V code]
+    pub profile: Plan,
+    /// 2. Erase block, write steps, commit (own `07 00`/`07 01` wrap [H]).
+    pub data: Plan,
+}
+
+/// Binds a macro and builds the two transactions of the app's upload (code-derived, no capture
+/// exists yet): full profile write, then erase + step write. Execute `profile` first, then `data`.
+pub fn upload_plan(current: &Config, up: &MacroUpload) -> Result<MacroUploadPlan, MacroError> {
+    let (slot, j) = (usize::from(up.slot), usize::from(up.index));
+    if slot >= SLOT_COUNT || j >= MACROS_PER_SLOT {
+        return Err(MacroError::BadIndex);
+    }
+    let n = up.file.steps.len();
+    if n == 0 {
+        return Err(MacroError::Empty);
+    }
+    if n > MAX_STEPS {
+        return Err(MacroError::TooManySteps(n));
+    }
+    let name = Name::new(&up.name).map_err(MacroError::Name)?;
+
+    let mut config = current.clone();
+    let mode = config.gamepad_mode;
+    let bindings = &mut config.slots[slot].macros;
+    if !bindings.marker.is_enabled() {
+        // Blank or deleted slot: the other records are 0xFF/garbage, start them cleared.
+        bindings.records.fill(MacroRecord {
+            name: Name([0; 32]),
+            gamepad_mode: 0,
+            special_flag: 0,
+            max_steps: 0,
+            offset: 0,
+            key_map: Output::Disabled,
+            cycles_num: 0,
+            interval_ms: 0,
+        });
+    }
+    bindings.marker = Marker::ENABLED;
+    let rec = &mut bindings.records[j];
+    rec.name = name;
+    rec.gamepad_mode = mode.raw() as u8;
+    rec.special_flag = 0;
+    rec.max_steps = n as u16;
+    rec.offset = (j * MACRO_BLOCK) as u16;
+    rec.key_map = up.trigger;
+    rec.cycles_num = up.file.cycles;
+    rec.interval_ms = up.file.interval_ms;
+    bindings.total_cnt = bindings.records.iter().filter(|r| r.max_steps > 0 && r.max_steps != 0xFFFF).count() as u8;
+
+    let profile = crate::plan::full_write_plan(&config);
+    let mut steps = vec![commands::enter_config(), commands::macro_erase(mode, up.slot, up.index)];
+    steps.extend(commands::macro_write(mode, up.slot, up.index, &up.file.wire_steps()));
+    steps.push(commands::commit());
+    steps.push(commands::leave_config());
+    Ok(MacroUploadPlan { config, profile, data: Plan { kind: crate::plan::PlanKind::Macro, steps } })
+}
+
+/// Read plan for one macro (`02 01` chunks inside `07 00` / `07 01`).
+pub fn read_plan(mode: GamepadMode, slot: u8, index: u8, max_steps: u16) -> Plan {
+    let mut steps = vec![commands::enter_config()];
+    steps.extend(commands::macro_read(mode, slot, index, max_steps));
+    steps.push(commands::leave_config());
+    Plan { kind: crate::plan::PlanKind::Macro, steps }
+}

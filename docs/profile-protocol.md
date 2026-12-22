@@ -1,0 +1,115 @@
+# Profiles, settings and macros (Ultimate 2)
+
+Pure protocol layer in `crates/proto`: `profile` (typed model), `commands` (report builders and
+reply parsers), `plan` (transaction plans), `macros` (macro steps, `.ini` format, upload plan).
+No I/O; the daemon sends the reports. Source of all facts: the reverse-engineering notes
+(`protocol-from-code.md`, `protocol-observed.md`). Labels: **[V]** verified in code and/or
+captures, **[H]** hypothesis, **[?]** unknown.
+
+## The configuration object
+
+1592 bytes (0x638), little-endian, three slots in one object. Slot `s` of a record sits at
+`base + s * size`. Nothing in a packet header selects a slot; the host always reads or writes ranges
+of the whole object. `profile::Config` keeps the raw image, so bytes without a known meaning
+(padding, unused fields) survive parse/serialize unchanged; `Config::to_bytes` equals the input for
+all five captured device images.
+
+| offset | size | field | encoding |
+|---|---|---|---|
+| 0 + 4s | 4 | slot marker `flag[s]` | `0x20200911` valid, `0` deleted, `0xFFFFFFFF` never written |
+| 12 | 4 | `crc_value` | app-side CRC, **not checked by the firmware** [H strong]; ignored by plans |
+| 16 | 2 | `gamepad_mode` | 0 Switch, 1 Android/D-input, 3 Windows/X-input |
+| 18 | 2 | `cur_slot` | firmware-owned (3 = none [H]); ignored by plans |
+| 20 + 32s | 32 | name | UTF-16BE, max 16 chars, zero padded (0xFF = blank) |
+| 116 + 12s | 12 | rumble | marker, float L, float R = UI level / 5 |
+| 152 + 8s | 8 | sticks | marker, L start/end, R start/end; 0..128 = 0..100 % |
+| 176 + 8s | 8 | triggers | marker, LT start/end, RT start/end; 0..255 |
+| 200 + 8s | 8 | special | marker, feature bits (below) |
+| 224 + 92s | 92 | button map | marker, 22 x u32 output mask, order A B X Y LB RB LT RT L3 R3 Select Start Share Home Up Down Left Right P1 P2 P3 P4 |
+| 500 + 216s | 216 | macro bindings | marker, `total_cnt`, 3 pad, 4 x 52-byte record (name, mode, max_steps, offset j*4096, key, cycles, interval) |
+| 1148 + 8s | 8 | X-input vibration range | marker, L start/end, R start/end (%, default 1/100) [H use] |
+| 1172 + 12s | 12 | motion | marker = on/off, button mask, method (0 none, 1 hold, 2 toggle), sensitivity 1..10, dead zone 0..100, target (0 off, 1 right, 2 left stick) |
+| 1208 + 12s | 12 | LED dynamic | marker, colour, background |
+| 1244 + 16s | 16 | LED hotwheel | marker, colour, background, speed 1..15 [H range] |
+| 1292 + 100s | 100 | LED custom | marker, 24 colours [H: 12 per ring] |
+
+Colours are `0x00RRGGBB` stored little-endian, wire bytes `BB GG RR 00` (`ff 00 00 00` is blue). [V]
+Feature bits (`profile::feature`): 0x1 invert LX, 0x8 invert RY, 0x80 swap triggers [V captured];
+0x2 invert LY, 0x4 invert RX [H]; 0x10 swap sticks [V code]; 0x100..0x4000 and 0x10000+ [H]/[?];
+0x8000 vibration. Output masks: see `profile::Output` (Turbo 0x800000/0x1000000, stick directions,
+Swap 0x8000000 are known values, firmware behaviour [?]). Unknown masks and bits are preserved
+(`Output::Other`).
+
+## Commands (channel 4 unless noted, all built in `commands`)
+
+| function | wire | reply |
+|---|---|---|
+| `enter_config` / `leave_config` | `07 00 <0/1>` | ack `07`; wraps every config transaction [V call, H effect] |
+| `select_platform_bank(mode)` | `14 00 <mode>` | echo; once before reading [V call, H pure select] |
+| `read_object` | 36 x `02 00`, len 45, total 0x638 | data at `[18..]`, `ObjectReader` reassembles |
+| `read_header` | `02 00`, len 20, total 20 | `cur_slot` in the first two data bytes |
+| `write_range` / `write_object` | `01 00`, len <= 45, total 0x638, offset | ack, `[6..7]` = bytes accepted |
+| `commit` | `06 00 23 01` | ack `06`; slow (flash), 4 s timeout [H] |
+| `led_effect_set` / `led_effect_get` | `40 00 <n>` / `41 00` | effect in data byte 18: 2 dynamic, 3 hotwheel, 4 custom, 5 off [V code] |
+| `device_info` | `00 01` | firmware, beta, PID (0x6012 cable, 0x6013 dongle) [V] |
+| `input_mode` | `05 01` | byte 18: 1 Windows, 0 Android [V read, H meaning] |
+| `attached_pid` | ch5 `08` | PID in `[18..19]` [V] |
+| `colour_version` | ch5 `00 21 01` | `02 22 <fw> .. <colour at [6]>` [V] |
+| `linked` | `20 01` | byte 18 == 1 linked [V code]; the one captured reply (cable) has byte 18 = 0 |
+| `status` | `21 01` | see `ultimate2::parse_status` |
+| `macro_erase` | `04 01`, arg `(mode<<8)\|slot`, u32 4096 at `[6..9]`, offset j*4096 | ack after about 4 s [V code] |
+| `macro_write` | `03 01`, 32-byte chunks, CRC, total = padded len + j*4096 | ack, then `commit` [V code, never captured] |
+| `macro_read` | `02 01`, 32-byte chunks | data [V code] |
+
+Every builder returns `Request { report: [u8; 64], ack: Ack, timeout_ms }`. The caller sends one
+report, reads until `ack.matches(reply)` or the timeout, then sends the next. Send each write once;
+the app's 2-3 resends are a DLL retry loop the device does not need. Bytes behind the payload are
+zero (the app sends uninitialised 0xCC). Read-request CRCs are computed over the zeros we send.
+
+## Transaction plans (`plan`)
+
+- `read_plan(bank)`: `07 00`, optional `14`, 36 reads, `07 01`.
+- `write_plan(old, new)`: compares the two serialised images and emits what the app would send:
+  `07 00`, one `01` chunk run per changed record, `06 23 01`, `07 01`. Partial-write units: slot
+  flag + name + crc (rename, three writes), rumble, sticks, triggers, special, single mapping entry,
+  macro record (or only a macro name), motion, dynamic, hotwheel, custom LED. Anything else that
+  differs (gamepad_mode, X-input vibration range, record markers, ...) or 36+ packets: full write
+  (`07 00`, 36 x `01`, `06 23 01`, `07 01`, rewrites all three slots). Nothing differs: empty plan.
+  `crc_value` and `cur_slot` differences are ignored.
+- Always diff against the object just read from the device, not against a cached copy.
+- `macros::upload_plan`: binds the macro in the profile and returns two plans: (1) full profile
+  write, (2) `07 00`, erase block j, step chunks, commit, `07 01` [H that the second part belongs in
+  its own session; the app's exact wrapping was never captured].
+
+## Proposed socket commands
+
+Added to `docs/socket-protocol.md` when wired. Device selection: optional `--device <id>` args
+pair is omitted here; with one device it is implied. Slots are 0-based in the API (the app shows
+"slot 1" for 0). Complex values travel as one JSON string argument. JSON of the types is the
+`serde` form of the proto types (`Slot`, `MacroUpload`): names are strings, `Output`/`Button`/
+`MotionTarget`/... are variant names (`"A"`, `"RightStick"`, unknown values `{"Other": 123}`),
+markers and colours are plain numbers.
+
+| args | result |
+|---|---|
+| `["profile","list"]` | `{"gamepad_mode":"Windows","cur_slot":0,"slots":[{"slot":0,"valid":true,"name":"GTA","macros":1},{"slot":1,"valid":false,"name":null,"macros":0},...]}` |
+| `["profile","get","<slot>"]` | `{"slot":0,"profile":{<Slot JSON>}}` (also `["profile","get","all"]` for the whole `Config`) |
+| `["profile","set","<slot>","<Slot JSON>"]` | `{"plan":"partial","writes":[{"offset":228,"len":4}],"verified":true}`; daemon: read, rebase (`Config::rebased_on`), `write_plan`, execute, re-read and compare |
+| `["profile","delete","<slot>"]` | same shape; clears the slot markers like the app (`clearConfigWith`) |
+| `["settings","set","<slot>","<merge patch>"]` | RFC 7386 merge patch applied to the slot, e.g. `{"sticks":{"left_start":38},"special":{"features":9}}`; result as `profile set` |
+| `["settings","led","get"]` / `["settings","led","<dynamic\|hotwheel\|custom\|off>"]` | `{"effect":"Hotwheel"}` |
+| `["macro","upload","<MacroUpload JSON>"]` | `{"slot":0,"index":1,"steps":39,"verified":true}`; JSON `{"slot":0,"index":1,"name":"jump","trigger":"P1","file":{"cycles":1,"interval_ms":0,"steps":[{"ms":469,"keys":0,"trigger":0,"left_joy":32639,"right_joy":65407},...]}}`; an `.ini` file can be converted client-side with `MacroFile::parse_ini` |
+| `["macro","read","<slot>","<index>"]` | `{"steps":[...]}` |
+
+Long operations (full write, macro erase) send `progress` events as in the socket protocol.
+Errors: `bad_args` for index/name/step-count violations, `device_error` for missing acks (timeout)
+or a read-back that differs from what was written.
+
+## Open points
+
+1. A/B and X/Y naming of the output masks (0x1000 "B", 0x2000 "A") is the app's naming; one evdev test settles it. [?]
+2. `07 00/01`, `14`: whether they only bracket/select or change device state. [H]
+3. Macro upload was never captured: erase/write wrapping, ack format of `03 01`, padding byte. [H]
+4. Feature bits other than 0x1, 0x8, 0x80 are unconfirmed; Turbo/Swap output values are untested. [H]
+5. Whether the LED effect is per slot or global; `20 01` reply semantics (byte 18 vs byte 6). [?]
+6. Partial writes outside the app's 12 writer shapes (e.g. a whole mapping record) are not used on purpose; the device was only tested with the app's shapes.
