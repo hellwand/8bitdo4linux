@@ -1,0 +1,347 @@
+//! Client of the daemon socket (docs/socket-protocol.md): line parsing, connection loop with
+//! bounded backoff. Runs in its own thread; the UI receives [`ClientEvent`]s over a channel.
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::time::Duration;
+
+pub const DEFAULT_SOCKET: &str = "/run/8bitdo4linux/8bitdo4linux.sock";
+pub const SOCKET_ENV: &str = "EIGHTBITDO4LINUX_SOCKET";
+/// Highest protocol version this client understands.
+pub const SUPPORTED_PROTOCOL: u32 = 1;
+const MAX_BACKOFF: Duration = Duration::from_secs(5);
+const WATCH_ID: u64 = 1;
+
+pub fn socket_path() -> PathBuf {
+    match std::env::var_os(SOCKET_ENV) {
+        Some(p) if !p.is_empty() => PathBuf::from(p),
+        _ => PathBuf::from(DEFAULT_SOCKET),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct State {
+    #[serde(default)]
+    pub protocol: u32,
+    #[serde(default)]
+    pub devices: Vec<Device>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Device {
+    pub id: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub connection: Connection,
+    #[serde(default)]
+    pub battery_percent: Option<u8>,
+    #[serde(default)]
+    pub charging: Option<bool>,
+    #[serde(default)]
+    pub firmware: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Connection {
+    Dongle,
+    Cable,
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ErrorReply {
+    pub message: String,
+    pub code: Option<String>,
+}
+
+impl ErrorReply {
+    pub fn is_access_denied(&self) -> bool {
+        self.code.as_deref() == Some("access_denied")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Frame {
+    Response {
+        id: Option<u64>,
+        outcome: Result<Value, ErrorReply>,
+    },
+    State(State),
+    /// An event this client does not know; ignored.
+    OtherEvent(String),
+}
+
+pub fn parse_line(line: &str) -> Result<Frame, String> {
+    let v: Value = serde_json::from_str(line.trim()).map_err(|e| format!("invalid JSON: {e}"))?;
+    let obj = v.as_object().ok_or("not a JSON object")?;
+    if let Some(ev) = obj.get("event").and_then(Value::as_str) {
+        if ev == "state" {
+            let st = obj.get("state").ok_or("state event without state")?;
+            let st = State::deserialize(st).map_err(|e| format!("bad state: {e}"))?;
+            return Ok(Frame::State(st));
+        }
+        return Ok(Frame::OtherEvent(ev.to_owned()));
+    }
+    let ok = obj.get("ok").and_then(Value::as_bool).ok_or("neither event nor response")?;
+    let id = obj.get("id").and_then(Value::as_u64);
+    let outcome = if ok {
+        Ok(obj.get("result").cloned().unwrap_or(Value::Null))
+    } else {
+        Err(ErrorReply {
+            message: obj.get("error").and_then(Value::as_str).unwrap_or("unknown error").to_owned(),
+            code: obj.get("code").and_then(Value::as_str).map(str::to_owned),
+        })
+    };
+    Ok(Frame::Response { id, outcome })
+}
+
+/// Why there is no live connection; the UI maps each to an empty state with advice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Problem {
+    NotRunning,
+    AccessDenied,
+    /// Daemon speaks a newer protocol than this app.
+    Incompatible(u32),
+    Other(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ClientEvent {
+    Connecting,
+    State(State),
+    Problem(Problem),
+}
+
+pub fn classify_connect_error(e: &std::io::Error) -> Problem {
+    match e.kind() {
+        ErrorKind::NotFound | ErrorKind::ConnectionRefused => Problem::NotRunning,
+        ErrorKind::PermissionDenied => Problem::AccessDenied,
+        _ => Problem::Other(e.to_string()),
+    }
+}
+
+/// 250 ms, doubling, capped at 5 s.
+pub fn backoff(attempt: u32) -> Duration {
+    Duration::from_millis(250u64.saturating_mul(1u64 << attempt.min(10))).min(MAX_BACKOFF)
+}
+
+/// Starts the client thread. It ends when the receiver is dropped.
+pub fn spawn(path: PathBuf) -> async_channel::Receiver<ClientEvent> {
+    let (tx, rx) = async_channel::unbounded();
+    std::thread::Builder::new()
+        .name("daemon-client".into())
+        .spawn(move || run(&path, &tx))
+        .expect("spawn client thread");
+    rx
+}
+
+fn run(path: &std::path::Path, tx: &async_channel::Sender<ClientEvent>) {
+    let mut attempt = 0u32;
+    let mut last: Option<ClientEvent> = None;
+    // Sends only when the event differs from the previous one, so retries do not redraw the UI.
+    let emit = |ev: ClientEvent, last: &mut Option<ClientEvent>| -> bool {
+        if last.as_ref() == Some(&ev) {
+            return true;
+        }
+        *last = Some(ev.clone());
+        tx.send_blocking(ev).is_ok()
+    };
+    loop {
+        if last.is_none() && !emit(ClientEvent::Connecting, &mut last) {
+            return;
+        }
+        match UnixStream::connect(path) {
+            Ok(stream) => {
+                let mut got_state = false;
+                let ended = session(stream, &mut |ev| {
+                    got_state |= matches!(ev, ClientEvent::State(_));
+                    emit(ev, &mut last)
+                });
+                if got_state {
+                    attempt = 0;
+                }
+                match ended {
+                    Ended::ReceiverGone => return,
+                    Ended::Closed => {
+                        // Daemon went away: forget everything shown so far.
+                        last = None;
+                    }
+                    Ended::Problem(p) => {
+                        if !emit(ClientEvent::Problem(p), &mut last) {
+                            return;
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                if !emit(ClientEvent::Problem(classify_connect_error(&e)), &mut last) {
+                    return;
+                }
+            }
+        }
+        std::thread::sleep(backoff(attempt));
+        attempt = attempt.saturating_add(1);
+    }
+}
+
+enum Ended {
+    ReceiverGone,
+    Closed,
+    Problem(Problem),
+}
+
+fn session(stream: UnixStream, emit: &mut dyn FnMut(ClientEvent) -> bool) -> Ended {
+    let mut writer = match stream.try_clone() {
+        Ok(w) => w,
+        Err(e) => return Ended::Problem(Problem::Other(e.to_string())),
+    };
+    let req = json!({"id": WATCH_ID, "args": ["watch"]});
+    if writeln!(writer, "{req}").is_err() {
+        return Ended::Closed;
+    }
+    for line in BufReader::new(stream).lines() {
+        let Ok(line) = line else { return Ended::Closed };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Ok(frame) = parse_line(&line) else { continue };
+        let ev = match frame {
+            Frame::State(st) if st.protocol > SUPPORTED_PROTOCOL => {
+                return Ended::Problem(Problem::Incompatible(st.protocol));
+            }
+            Frame::State(st) => ClientEvent::State(st),
+            Frame::Response { outcome: Err(e), .. } if e.is_access_denied() => {
+                return Ended::Problem(Problem::AccessDenied);
+            }
+            Frame::Response { outcome: Err(e), .. } => return Ended::Problem(Problem::Other(e.message)),
+            Frame::Response { .. } | Frame::OtherEvent(_) => continue,
+        };
+        if !emit(ev) {
+            return Ended::ReceiverGone;
+        }
+    }
+    Ended::Closed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STATE: &str = r#"{"protocol":1,"devices":[{"id":"410F57A651","model":"ultimate2","name":"8BitDo Ultimate 2 Wireless","connection":"dongle","battery_percent":62,"charging":null,"firmware":"1.10","colour":1,"hidraw":"/dev/hidraw13","future":{"x":1}}],"extra":true}"#;
+
+    #[test]
+    fn state_object_with_unknown_fields_parses() {
+        let line = format!(r#"{{"event":"state","state":{STATE}}}"#);
+        let Frame::State(st) = parse_line(&line).unwrap() else { panic!("not a state") };
+        assert_eq!(st.protocol, 1);
+        let d = &st.devices[0];
+        assert_eq!(d.id, "410F57A651");
+        assert_eq!(d.connection, Connection::Dongle);
+        assert_eq!(d.battery_percent, Some(62));
+        assert_eq!(d.charging, None);
+        assert_eq!(d.firmware.as_deref(), Some("1.10"));
+    }
+
+    #[test]
+    fn null_battery_and_firmware_mean_unknown_not_zero() {
+        let line = r#"{"event":"state","state":{"protocol":1,"devices":[{"id":"a","model":"m","name":"n","connection":"cable","battery_percent":null,"charging":true,"firmware":null}]}}"#;
+        let Frame::State(st) = parse_line(line).unwrap() else { panic!() };
+        assert_eq!(st.devices[0].battery_percent, None);
+        assert_eq!(st.devices[0].firmware, None);
+        assert_eq!(st.devices[0].charging, Some(true));
+        assert_eq!(st.devices[0].connection, Connection::Cable);
+    }
+
+    #[test]
+    fn unknown_connection_kind_does_not_break_parsing() {
+        let line = r#"{"event":"state","state":{"protocol":1,"devices":[{"id":"a","connection":"bluetooth"}]}}"#;
+        let Frame::State(st) = parse_line(line).unwrap() else { panic!() };
+        assert_eq!(st.devices[0].connection, Connection::Unknown);
+    }
+
+    #[test]
+    fn error_response_keeps_code_and_message() {
+        let f = parse_line(r#"{"id":1,"ok":false,"error":"nope","code":"access_denied"}"#).unwrap();
+        let Frame::Response { id, outcome: Err(e) } = f else { panic!() };
+        assert_eq!(id, Some(1));
+        assert!(e.is_access_denied());
+        assert_eq!(e.message, "nope");
+    }
+
+    #[test]
+    fn error_without_id_or_code_is_accepted() {
+        let f = parse_line(r#"{"ok":false,"error":"old daemon"}"#).unwrap();
+        let Frame::Response { id: None, outcome: Err(e) } = f else { panic!() };
+        assert!(!e.is_access_denied());
+    }
+
+    #[test]
+    fn success_response_and_unknown_event() {
+        assert_eq!(
+            parse_line(r#"{"id":1,"ok":true,"result":{"subscribed":true}}"#).unwrap(),
+            Frame::Response { id: Some(1), outcome: Ok(json!({"subscribed": true})) }
+        );
+        assert_eq!(parse_line(r#"{"event":"progress","id":3}"#).unwrap(), Frame::OtherEvent("progress".into()));
+    }
+
+    #[test]
+    fn garbage_is_an_error() {
+        assert!(parse_line("not json").is_err());
+        assert!(parse_line("[1]").is_err());
+        assert!(parse_line(r#"{"hello":1}"#).is_err());
+    }
+
+    #[test]
+    fn backoff_is_bounded_at_five_seconds() {
+        assert_eq!(backoff(0), Duration::from_millis(250));
+        assert_eq!(backoff(1), Duration::from_millis(500));
+        assert_eq!(backoff(4), Duration::from_secs(4));
+        assert_eq!(backoff(5), Duration::from_secs(5));
+        assert_eq!(backoff(u32::MAX), Duration::from_secs(5));
+    }
+
+    #[test]
+    fn connect_errors_map_to_advice() {
+        let e = |k| std::io::Error::from(k);
+        assert_eq!(classify_connect_error(&e(ErrorKind::NotFound)), Problem::NotRunning);
+        assert_eq!(classify_connect_error(&e(ErrorKind::ConnectionRefused)), Problem::NotRunning);
+        assert_eq!(classify_connect_error(&e(ErrorKind::PermissionDenied)), Problem::AccessDenied);
+    }
+
+    #[test]
+    fn client_follows_server_and_reconnects() {
+        use std::os::unix::net::UnixListener;
+        let dir = std::env::temp_dir().join(format!("8bd-app-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s.sock");
+        let rx = spawn(path.clone());
+        assert_eq!(rx.recv_blocking().unwrap(), ClientEvent::Connecting);
+        assert_eq!(rx.recv_blocking().unwrap(), ClientEvent::Problem(Problem::NotRunning));
+        let listener = UnixListener::bind(&path).unwrap();
+        for _ in 0..2 {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut req = String::new();
+            BufReader::new(s.try_clone().unwrap()).read_line(&mut req).unwrap();
+            assert!(req.contains(r#""watch""#));
+            writeln!(s, r#"{{"id":1,"ok":true,"result":{{"subscribed":true}}}}"#).unwrap();
+            writeln!(s, r#"{{"event":"state","state":{STATE}}}"#).unwrap();
+            let mut got = rx.recv_blocking().unwrap();
+            if got == ClientEvent::Connecting || matches!(got, ClientEvent::Problem(_)) {
+                got = rx.recv_blocking().unwrap();
+            }
+            assert!(matches!(got, ClientEvent::State(ref st) if st.devices.len() == 1));
+            drop(s); // server closes: client must come back
+        }
+        drop(rx);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=8BitDo4Linux
+GenericName=Controller Settings
+Comment=Battery, profiles and settings for 8BitDo controllers
+Exec=8bitdo4linux-app
+Icon=io.github.hellwand.EightBitDo4Linux
+Terminal=false
+Categories=Settings;HardwareSettings;GTK;
+Keywords=8BitDo;gamepad;controller;battery;
+StartupNotify=true

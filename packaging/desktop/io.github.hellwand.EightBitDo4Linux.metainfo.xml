@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.hellwand.EightBitDo4Linux</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>8BitDo4Linux</name>
+  <summary>Battery, profiles and settings for 8BitDo controllers</summary>
+  <description>
+    <p>A desktop client for the 8bitdo4linux daemon. It lists connected 8BitDo controllers with their connection type, battery level and firmware version. Editing of profiles, buttons, sticks, vibration, lighting, motion, macros and firmware is planned.</p>
+    <p>Requires the 8bitdo4linux daemon to be running. This is an unofficial community project and is not affiliated with 8BitDo.</p>
+  </description>
+  <launchable type="desktop-id">io.github.hellwand.EightBitDo4Linux.desktop</launchable>
+  <provides><binary>8bitdo4linux-app</binary></provides>
+  <categories><category>Settings</category><category>HardwareSettings</category></categories>
+  <content_rating type="oars-1.1"/>
+  <requires><display_length compare="ge">360</display_length></requires>
+  <supports><control>pointing</control><control>keyboard</control><control>touch</control></supports>
+</component>
