@@ -264,7 +264,7 @@ impl Ui {
             self.status.set_child(Some(&spinner));
             self.status.set_icon_name(None);
         } else {
-            self.status.set_child(gtk::Widget::NONE);
+            self.status.set_child(if title == "Daemon not running" { Some(start_command()) } else { None }.as_ref());
             self.status.set_icon_name(Some(match title {
                 "Access denied" => "dialog-password-symbolic",
                 _ => "dialog-warning-symbolic",
@@ -562,18 +562,36 @@ fn should_auto_open(allowed: bool, before: usize, now: usize) -> bool {
     allowed && before == 0 && now == 1
 }
 
+/// The command that starts the daemon, selectable and with a Copy button (the page is for people
+/// who have no daemon yet, and the command needs a terminal).
+fn start_command() -> gtk::Widget {
+    const CMD: &str = "sudo systemctl enable --now 8bitdo4linux.service";
+    let label = gtk::Label::builder().label(CMD).selectable(true).css_classes(["monospace"]).build();
+    let copy =
+        gtk::Button::builder().icon_name("edit-copy-symbolic").tooltip_text("Copy").valign(gtk::Align::Center).build();
+    copy.update_property(&[gtk::accessible::Property::Label("Copy the command")]);
+    copy.connect_clicked(move |b| b.clipboard().set_text(CMD));
+    let row = gtk::Box::builder().spacing(8).halign(gtk::Align::Center).css_classes(["card"]).build();
+    label.set_margin_start(12);
+    label.set_margin_top(8);
+    label.set_margin_bottom(8);
+    copy.set_margin_end(6);
+    row.append(&label);
+    row.append(&copy);
+    row.upcast()
+}
+
 fn problem_text(p: &Problem) -> (&'static str, String) {
     match p {
         Problem::NotRunning => (
             "Daemon not running",
-            "The 8bitdo4linux daemon is not reachable. Start it with\n\
-             sudo systemctl enable --now 8bitdo4linux.service\n\
-             The app keeps retrying and connects as soon as it is up."
+            "The 8bitdo4linux daemon is not reachable. Start it with the command below; \
+             the app keeps retrying and connects as soon as it is up."
                 .into(),
         ),
         Problem::AccessDenied => (
             "Access denied",
-            "The daemon only talks to users with an active local session on a seat. \
+            "The daemon only talks to users with an active local session. \
              Run the app from your desktop session, or ask the administrator to allow your group."
                 .into(),
         ),

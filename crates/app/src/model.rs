@@ -17,8 +17,8 @@ pub fn button_label(b: Button) -> &'static str {
         Button::Rb => "Right bumper (RB)",
         Button::Lt => "Left trigger (LT)",
         Button::Rt => "Right trigger (RT)",
-        Button::L3 => "Left stick click (L3)",
-        Button::R3 => "Right stick click (R3)",
+        Button::L3 => "L3 click",
+        Button::R3 => "R3 click",
         Button::Select => "Select / View",
         Button::Start => "Start / Menu",
         Button::Share => "Share",
@@ -27,10 +27,10 @@ pub fn button_label(b: Button) -> &'static str {
         Button::Down => "D-pad down",
         Button::Left => "D-pad left",
         Button::Right => "D-pad right",
-        Button::P1 => "Right back paddle (P1)",
-        Button::P2 => "Left back paddle (P2)",
-        Button::P3 => "Extra button L4 (P3)",
-        Button::P4 => "Extra button R4 (P4)",
+        Button::P1 => "P1 (right paddle)",
+        Button::P2 => "P2 (left paddle)",
+        Button::P3 => "L4 (P3)",
+        Button::P4 => "R4 (P4)",
     }
 }
 
@@ -115,8 +115,8 @@ pub fn output_label(o: Output) -> String {
         Output::Rb => "Right bumper (RB)".into(),
         Output::Lt => "Left trigger (LT)".into(),
         Output::Rt => "Right trigger (RT)".into(),
-        Output::L3 => "Left stick click (L3)".into(),
-        Output::R3 => "Right stick click (R3)".into(),
+        Output::L3 => "L3 click".into(),
+        Output::R3 => "R3 click".into(),
         Output::Select => "Select / View".into(),
         Output::Start => "Start / Menu".into(),
         Output::Share => "Share".into(),
@@ -125,10 +125,10 @@ pub fn output_label(o: Output) -> String {
         Output::Down => "D-pad down".into(),
         Output::Left => "D-pad left".into(),
         Output::Right => "D-pad right".into(),
-        Output::P1 => "Back paddle P1".into(),
-        Output::P2 => "Back paddle P2".into(),
-        Output::P3 => "Extra button L4".into(),
-        Output::P4 => "Extra button R4".into(),
+        Output::P1 => "P1 (right paddle)".into(),
+        Output::P2 => "P2 (left paddle)".into(),
+        Output::P3 => "L4 (P3)".into(),
+        Output::P4 => "R4 (P4)".into(),
         Output::Screenshot => "Screenshot".into(),
         Output::TurboSingle => "Turbo (single)".into(),
         Output::TurboAuto => "Turbo (auto-repeat)".into(),
@@ -162,8 +162,8 @@ pub fn button_short(b: Button) -> &'static str {
         Button::Rb => "RB",
         Button::Lt => "LT",
         Button::Rt => "RT",
-        Button::L3 => "Left stick (L3)",
-        Button::R3 => "Right stick (R3)",
+        Button::L3 => "L3 click",
+        Button::R3 => "R3 click",
         Button::Select => "Select / View",
         Button::Start => "Start / Menu",
         Button::Share => "Share",
@@ -172,8 +172,8 @@ pub fn button_short(b: Button) -> &'static str {
         Button::Down => "Down",
         Button::Left => "Left",
         Button::Right => "Right",
-        Button::P1 => "Right back paddle (P1)",
-        Button::P2 => "Left back paddle (P2)",
+        Button::P1 => "P1 (right paddle)",
+        Button::P2 => "P2 (left paddle)",
         Button::P3 => "L4 (P3)",
         Button::P4 => "R4 (P4)",
     }
@@ -227,14 +227,18 @@ pub fn default_output(b: Button) -> Output {
     }
 }
 
-/// Entry of the profile switcher: "Profile 1: GTA", "Profile 3 \u{2014} default" (not set up).
+/// What "no profile active" is called everywhere: the controller then runs its factory settings.
+pub const NO_PROFILE: &str = "No profile (factory settings)";
+
+/// Name of a profile slot: "Profile 1: GTA", "Profile 3 (empty)" (not set up). One name for an
+/// empty slot, so the lists, dialogs and the status bar agree.
 pub fn slot_title(index: usize, name: Option<&str>, valid: bool) -> String {
     match (valid, name) {
         (true, Some(n)) if !n.is_empty() && *n != format!("Profile {}", index + 1) => {
             format!("Profile {}: {n}", index + 1)
         }
         (true, _) => format!("Profile {}", index + 1),
-        (false, _) => format!("Profile {} \u{2014} default", index + 1),
+        (false, _) => format!("Profile {} (empty)", index + 1),
     }
 }
 
@@ -338,9 +342,9 @@ pub fn trigger_percent(raw: f64) -> f64 {
 }
 
 pub const LED_CHOICES: &[(LedEffect, &str, &str)] = &[
-    (LedEffect::Dynamic, "Dynamic", "Colours follow the controller state."),
+    (LedEffect::Dynamic, "Dynamic", "Colors follow the controller state."),
     (LedEffect::Hotwheel, "Fire Ring", "An animated ring of light."),
-    (LedEffect::Custom, "Custom", "One colour of your choice."),
+    (LedEffect::Custom, "Custom", "One color of your choice."),
     (LedEffect::Off, "Off", "No lighting."),
 ];
 
@@ -621,9 +625,37 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_slot_and_no_profile_have_one_name_each() {
+        // The lists, dialogs and the status bar must agree, or one thing reads as three.
+        assert_eq!(slot_title(2, None, false), "Profile 3 (empty)");
+        assert_eq!(NO_PROFILE, "No profile (factory settings)");
+    }
+
+    #[test]
+    fn paddles_are_named_alike_in_the_list_the_values_and_the_picture() {
+        // The back picture is lettered P1/P2, so the list and the dropdowns must say P1/P2 too.
+        for (b, o, name) in [(Button::P1, Output::P1, "P1"), (Button::P2, Output::P2, "P2")] {
+            assert!(button_short(b).starts_with(name), "{}", button_short(b));
+            assert_eq!(button_short(b), output_label(o));
+        }
+    }
+
+    #[test]
+    fn labels_fit_a_dropdown_beside_its_title() {
+        // At 1200x800 a row has room for about 20 characters of value next to its title; longer
+        // ones ellipsized ("Left stick clic...") or wrapped the title.
+        for o in OUTPUT_CHOICES {
+            assert!(output_label(*o).chars().count() <= 20, "{}", output_label(*o));
+        }
+        for b in Button::ALL {
+            assert!(button_short(b).chars().count() <= 20, "{}", button_short(b));
+        }
+    }
+
+    #[test]
     fn slot_titles() {
         assert_eq!(slot_title(0, Some("GTA"), true), "Profile 1: GTA");
-        assert_eq!(slot_title(1, None, false), "Profile 2 \u{2014} default");
+        assert_eq!(slot_title(1, None, false), "Profile 2 (empty)");
         assert_eq!(slot_title(2, Some(""), true), "Profile 3");
         assert_eq!(slot_title(0, Some("Profile 1"), true), "Profile 1", "no \"Profile 1: Profile 1\"");
     }

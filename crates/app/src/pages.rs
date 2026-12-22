@@ -19,14 +19,14 @@ use std::rc::Rc;
 /// All pages with their section key.
 pub fn build(ctl: &Rc<Ctl>) -> Vec<(&'static str, gtk::Widget)> {
     vec![
-        ("profiles", profiles(ctl).upcast()),
+        ("profiles", profiles(ctl)),
         ("buttons", buttons(ctl)),
         ("sticks", sticks(ctl)),
-        ("vibration", vibration(ctl).upcast()),
-        ("lighting", lighting(ctl).upcast()),
-        ("motion", motion(ctl).upcast()),
-        ("macros", macros(ctl).upcast()),
-        ("maintenance", maintenance(ctl).upcast()),
+        ("vibration", vibration(ctl)),
+        ("lighting", lighting(ctl)),
+        ("motion", motion(ctl)),
+        ("macros", macros(ctl)),
+        ("maintenance", maintenance(ctl)),
     ]
 }
 
@@ -126,7 +126,8 @@ impl ScaleRow {
         scale.set_digits(0);
         scale.set_draw_value(false);
         scale.set_valign(gtk::Align::Center);
-        scale.set_width_request(200);
+        scale.set_hexpand(true);
+        scale.set_width_request(160);
         scale.update_property(&[gtk::accessible::Property::Label(title)]);
         let label = gtk::Label::builder().width_chars(5).xalign(1.0).css_classes(["numeric"]).build();
         let row = plain_row(title, subtitle);
@@ -151,10 +152,10 @@ impl ScaleRow {
 }
 
 fn pct_stick(v: f64) -> String {
-    format!("{:.0} %", model::stick_percent(v))
+    format!("{:.0}%", model::stick_percent(v))
 }
 fn pct_trigger(v: f64) -> String {
-    format!("{:.0} %", model::trigger_percent(v))
+    format!("{:.0}%", model::trigger_percent(v))
 }
 fn plain_num(v: f64) -> String {
     format!("{v:.0}")
@@ -163,18 +164,69 @@ fn level(v: f64) -> String {
     if v < 0.5 { "Off".into() } else { format!("{v:.0}") }
 }
 
-/// A card with the controller picture and the given inputs highlighted.
-fn art_card(ctl: &Rc<Ctl>, highlight: &[Button]) -> (gtk::Box, Art) {
+/// A card with the controller picture; the inputs it highlights show what a setting acts on.
+fn art_card(ctl: &Rc<Ctl>) -> (gtk::Box, Art) {
     let art = Art::new(&ctl.model, false);
     ctl.arts.borrow_mut().push(art.clone());
-    art.area.set_content_height(190);
-    art.area.set_content_width(260);
-    art.set_highlight(highlight);
-    let card = gtk::Box::builder().css_classes(["card"]).build();
+    art.area.set_content_height(230);
+    art.area.set_content_width(320);
+    let card = gtk::Box::builder().css_classes(["card"]).valign(gtk::Align::Start).build();
     art.area.set_margin_top(10);
     art.area.set_margin_bottom(10);
+    art.area.set_hexpand(true);
     card.append(&art.area);
     (card, art)
+}
+
+/// Page width (sp, without the sidebar) from which a page puts its two columns side by side.
+const COLUMNS_SP: f64 = 760.0;
+
+/// The layout of every page that is not Buttons or Sticks: groups in a centred clamp, in one
+/// column (`right` empty, a narrow clamp: a lone group stretched over 1600 px reads badly) or in
+/// two columns from [`COLUMNS_SP`] on, stacked below that. Wider windows grow the columns up to
+/// the clamp instead of leaving a 575 px strip in the middle.
+pub fn columns(left: &[&gtk::Widget], right: &[&gtk::Widget]) -> gtk::Widget {
+    let col = |ws: &[&gtk::Widget]| {
+        let b = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(18)
+            .hexpand(true)
+            .valign(gtk::Align::Start)
+            .build();
+        ws.iter().for_each(|w| b.append(*w));
+        b
+    };
+    let row = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(24).build();
+    row.append(&col(left));
+    if !right.is_empty() {
+        row.append(&col(right));
+    }
+    let max = if right.is_empty() { 640 } else { 1100 };
+    let clamp = adw::Clamp::builder()
+        .maximum_size(max)
+        .tightening_threshold(max)
+        .margin_top(18)
+        .margin_bottom(18)
+        .margin_start(12)
+        .margin_end(12)
+        .child(&row)
+        .build();
+    let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&clamp).build();
+    let bin = adw::BreakpointBin::new();
+    bin.set_width_request(300);
+    bin.set_height_request(300);
+    if !right.is_empty() {
+        let wide = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MinWidth,
+            COLUMNS_SP,
+            adw::LengthUnit::Sp,
+        ));
+        wide.add_setter(&row, "orientation", Some(&gtk::Orientation::Horizontal.to_value()));
+        wide.add_setter(&row, "homogeneous", Some(&true.to_value()));
+        bin.add_breakpoint(wide);
+    }
+    bin.set_child(Some(&scroll));
+    bin.upcast()
 }
 
 fn flat_button(icon: &str, tooltip: &str) -> gtk::Button {
@@ -311,7 +363,7 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
                 .build();
             dot.set_tooltip_text(Some("Differs from the factory setting"));
             dot.update_property(&[gtk::accessible::Property::Label("Changed from the factory setting")]);
-            let reset = flat_button("edit-undo-symbolic", "Back to the factory setting");
+            let reset = flat_button("edit-clear-symbolic", "Reset to factory setting");
             reset.set_visible(false);
             choice.row.add_suffix(&dot);
             choice.row.add_suffix(&reset);
@@ -529,12 +581,10 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
 fn sticks(ctl: &Rc<Ctl>) -> gtk::Widget {
     let page = EditPage::new(ctl, "sticks");
 
-    let dz = "Ignores small movements.";
-    let lim = "Where full deflection is reached.";
     let mk = |title: &str, max: f64, show: fn(f64) -> String| {
         (
-            ScaleRow::new(&page, "Dead zone", dz, 0.0, max, show),
-            ScaleRow::new(&page, "Outer limit", lim, 0.0, max, show),
+            ScaleRow::new(&page, "Dead zone", "", 0.0, max, show),
+            ScaleRow::new(&page, "Outer limit", "", 0.0, max, show),
             title.to_owned(),
         )
     };
@@ -548,24 +598,26 @@ fn sticks(ctl: &Rc<Ctl>) -> gtk::Widget {
         r.connect_active_notify(move |_| p.mark());
         r
     };
-    let (lx, ly) = (inv("Invert horizontal", "Left becomes right."), inv("Invert vertical", "Up becomes down."));
-    let (rx, ry) = (inv("Invert horizontal", "Left becomes right."), inv("Invert vertical", "Up becomes down."));
-    let swap_sticks = inv("Swap left and right stick", "Each stick does the other one's job.");
-    let swap_trig = inv("Swap left and right trigger", "LT and RT trade places.");
+    let (lx, ly) = (inv("Invert horizontal", ""), inv("Invert vertical", ""));
+    let (rx, ry) = (inv("Invert horizontal", ""), inv("Invert vertical", ""));
+    let swap_sticks = inv("Swap left and right stick", "");
+    let swap_trig = inv("Swap left and right trigger", "");
 
     // Three columns fit beside each other only with narrower sliders.
     for r in [&ls_s, &ls_e, &rs_s, &rs_e, &lt_s, &lt_e, &rt_s, &rt_e] {
-        r.scale.set_width_request(110);
+        r.scale.set_width_request(100);
     }
     let live = crate::live::Live::new(ctl);
-    let gl = group("Left stick", "");
+    // What the two sliders mean is said once per group, so the rows stay one line high.
+    let ranges = "Dead zone: ignored movement. Outer limit: full deflection.";
+    let gl = group("Left stick", ranges);
     gl.add(&live.stick(&ls_s.scale, &ls_e.scale, false));
     for r in [&ls_s.row, &ls_e.row] {
         gl.add(r);
     }
     gl.add(&lx);
     gl.add(&ly);
-    let gr = group("Right stick", "");
+    let gr = group("Right stick", ranges);
     gr.add(&live.stick(&rs_s.scale, &rs_e.scale, true));
     for r in [&rs_s.row, &rs_e.row] {
         gr.add(r);
@@ -574,7 +626,7 @@ fn sticks(ctl: &Rc<Ctl>) -> gtk::Widget {
     gr.add(&ry);
     let gs = group("Sticks", "");
     gs.add(&swap_sticks);
-    let gt = group("Triggers", "");
+    let gt = group("Triggers", ranges);
     for (r, title) in [
         (&lt_s.row, "LT dead zone"),
         (&lt_e.row, "LT outer limit"),
@@ -708,13 +760,8 @@ fn sticks(ctl: &Rc<Ctl>) -> gtk::Widget {
 // ---------------------------------------------------------------------------------------------
 // Vibration
 
-fn vibration(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
+fn vibration(ctl: &Rc<Ctl>) -> gtk::Widget {
     let page = EditPage::new(ctl, "vibration");
-    let pp = adw::PreferencesPage::new();
-    let (card, _art) = art_card(ctl, &[]);
-    let g0 = group("", "");
-    g0.add(&card);
-    pp.add(&g0);
     let g = group("Strength", "Per motor, from off to the strongest setting.");
     let left = ScaleRow::new(&page, "Left motor", "The larger motor: deep rumble.", 0.0, 5.0, level);
     let right = ScaleRow::new(&page, "Right motor", "The smaller motor: fine buzz.", 0.0, 5.0, level);
@@ -725,15 +772,16 @@ fn vibration(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
         }
         g.add(&s.row);
     }
-    pp.add(&g);
 
-    let t = group("Try it", "Runs both motors for half a second at medium strength.");
-    let row = plain_row("Test vibration", "Uses the controller as it is now, not your unsaved changes.");
+    let t = group(
+        "Try it",
+        "Runs both motors for half a second at medium strength. Uses the controller as it is now, not your unsaved changes.",
+    );
+    let row = plain_row("Test vibration", "");
     let btn = gtk::Button::builder().label("Test").valign(gtk::Align::Center).build();
     row.add_suffix(&btn);
     row.set_activatable_widget(Some(&btn));
     t.add(&row);
-    pp.add(&t);
     {
         let c = Rc::downgrade(ctl);
         btn.connect_clicked(move |_| {
@@ -770,31 +818,25 @@ fn vibration(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
         },
         move |_| Ok(vec![commands::settings_set(CURRENT_SLOT, &model::rumble_patch(l2.get(), r2.get()))]),
     );
-    pp
+    columns(&[g.upcast_ref()], &[t.upcast_ref()])
 }
 
 // ---------------------------------------------------------------------------------------------
 // Lighting
 
-fn lighting(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
+fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     let page = EditPage::new(ctl, "lighting");
-    let pp = adw::PreferencesPage::new();
-    let (card, _art) = art_card(ctl, &[]);
-    let g0 = group("", "");
-    g0.add(&card);
-    pp.add(&g0);
-    let g = group("Effect", "");
+    let g = group("Effect", "Applies to every profile.");
     let names: Vec<&str> = model::LED_CHOICES.iter().map(|(_, n, _)| *n).collect();
     let effect = combo_row("Lighting effect", model::LED_CHOICES[0].2, &names);
     let colour_btn = gtk::ColorDialogButton::new(Some(gtk::ColorDialog::new()));
     colour_btn.set_valign(gtk::Align::Center);
-    colour_btn.update_property(&[gtk::accessible::Property::Label("Custom colour")]);
-    let colour_row = plain_row("Colour", "Used by the Custom effect on every light.");
+    colour_btn.update_property(&[gtk::accessible::Property::Label("Custom color")]);
+    let colour_row = plain_row("Color", "Used by the Custom effect on every light.");
     colour_row.add_suffix(&colour_btn);
     colour_row.set_activatable_widget(Some(&colour_btn));
     g.add(&effect);
     g.add(&colour_row);
-    pp.add(&g);
 
     {
         let (row, page, effect2) = (colour_row.clone(), page.clone(), effect.clone());
@@ -848,42 +890,38 @@ fn lighting(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
             Ok(cmds)
         },
     );
-    pp
+    columns(&[g.upcast_ref()], &[])
 }
 
 // ---------------------------------------------------------------------------------------------
 // Motion
 
-fn motion(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
+fn motion(ctl: &Rc<Ctl>) -> gtk::Widget {
     let page = EditPage::new(ctl, "motion");
-    let pp = adw::PreferencesPage::new();
-    let (card, art) = art_card(ctl, &[]);
-    let g0 = group("", "");
-    g0.add(&card);
-    pp.add(&g0);
+    // The picture marks the stick that follows the tilt.
+    let (card, art) = art_card(ctl);
 
-    let g = group("Motion control", "Steer a stick by tilting the controller.");
-    let on = switch_row("Use motion control", "Off by default.");
+    let g = group("Motion control", "Applies to every profile.");
+    let on = switch_row("Use motion control", "Steer a stick by tilting the controller.");
     let target = combo_row(
         "Steers",
         "The stick that follows the tilt.",
         &model::TARGET_CHOICES.iter().map(|(_, n)| *n).collect::<Vec<_>>(),
     );
     let method = combo_row(
-        "Activation",
-        "How the button below switches motion control on.",
+        "Activation mode",
+        "Hold the button or press it to toggle.",
         &model::METHOD_CHOICES.iter().map(|(_, n)| *n).collect::<Vec<_>>(),
     );
     let trig_labels = model::output_labels(model::TRIGGER_CHOICES);
     let button = combo_row("Activation button", "", &trig_labels.iter().map(String::as_str).collect::<Vec<_>>());
-    let sens = ScaleRow::new(&page, "Sensitivity", "How far the stick moves for a given tilt.", 1.0, 10.0, plain_num);
-    let dead = ScaleRow::new(&page, "Dead zone", "Ignores small tilts.", 0.0, 100.0, plain_num);
+    let sens = ScaleRow::new(&page, "Sensitivity", "From 1 (least) to 10 (most).", 1.0, 10.0, plain_num);
+    let dead = ScaleRow::new(&page, "Dead zone", "Ignores small tilts. 0 to 100.", 0.0, 100.0, plain_num);
     g.add(&on);
     for r in [target.upcast_ref::<adw::ActionRow>(), method.upcast_ref(), button.upcast_ref(), &sens.row, &dead.row] {
         g.add(r);
         on.bind_property("active", r, "sensitive").sync_create().build();
     }
-    pp.add(&g);
 
     let mark = |page: &Rc<EditPage>| {
         let p = page.clone();
@@ -944,24 +982,23 @@ fn motion(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
             )])
         },
     );
-    pp
+    columns(&[g.upcast_ref()], &[card.upcast_ref()])
 }
 
 // ---------------------------------------------------------------------------------------------
 // Maintenance: calibration and reset
 
-fn maintenance(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
-    let pp = adw::PreferencesPage::new();
-    let g = group("", "");
-    let cal = plain_row(
-        "Calibrate sticks and triggers",
-        "Fixes drifting sticks or triggers that do not reach 100 %. Replaces the factory calibration.",
+fn maintenance(ctl: &Rc<Ctl>) -> gtk::Widget {
+    let g = group(
+        "Calibration",
+        "Fixes drifting sticks or triggers that do not reach 100%. Replaces the factory calibration.",
     );
+    let g2 = group("Reset", "Clears all profiles, macros, motion and lighting. Stick calibration is kept.");
+    let cal = plain_row("Calibrate sticks and triggers", "");
     let cal_btn = gtk::Button::builder().label("Calibrate\u{2026}").valign(gtk::Align::Center).build();
     cal.add_suffix(&cal_btn);
     cal.set_activatable_widget(Some(&cal_btn));
-    let reset =
-        plain_row("Reset to defaults", "Clears all profiles, macros, motion and lighting. Stick calibration is kept.");
+    let reset = plain_row("Reset to defaults", "");
     let reset_btn = gtk::Button::builder()
         .label("Reset\u{2026}")
         .valign(gtk::Align::Center)
@@ -970,7 +1007,7 @@ fn maintenance(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
     reset.add_suffix(&reset_btn);
     reset.set_activatable_widget(Some(&reset_btn));
     g.add(&cal);
-    g.add(&reset);
+    g2.add(&reset);
     let c = Rc::downgrade(ctl);
     cal_btn.connect_clicked(move |_| {
         if let Some(c) = c.upgrade() {
@@ -983,8 +1020,7 @@ fn maintenance(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
             reset_dialog(&c);
         }
     });
-    pp.add(&g);
-    pp
+    columns(&[g.upcast_ref()], &[g2.upcast_ref()])
 }
 
 fn reset_dialog(ctl: &Rc<Ctl>) {
@@ -1083,15 +1119,13 @@ struct ProfileRow {
     delete: gtk::Button,
 }
 
-fn profiles(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
-    let pp = adw::PreferencesPage::new();
+fn profiles(ctl: &Rc<Ctl>) -> gtk::Widget {
     let g = group(
         "Profiles",
-        "The controller stores three profiles. Activate one here or with the button on the controller.",
+        "The controller has three profile slots. Activate one here or with the profile button on the controller.",
     );
-    // "No profile": the controller's own default mapping (no slot active).
-    let none_row =
-        plain_row("No profile (default)", "The controller's default mapping; none of your profiles is used.");
+    // "No profile": the controller's own factory settings (no slot active).
+    let none_row = plain_row(model::NO_PROFILE, "The controller's built-in mapping; none of your profiles is used.");
     let none_check = gtk::Image::from_icon_name("object-select-symbolic");
     none_check.set_tooltip_text(Some("Active on the controller"));
     none_check.update_property(&[gtk::accessible::Property::Label("Active on the controller")]);
@@ -1147,7 +1181,6 @@ fn profiles(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
             Rc::new(ProfileRow { row, check, selected, rename, create, activate, copy, delete })
         })
         .collect();
-    pp.add(&g);
 
     for (i, r) in rows.iter().enumerate() {
         let c = Rc::downgrade(ctl);
@@ -1201,11 +1234,7 @@ fn profiles(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
             let s = l.slots.get(i);
             let valid = s.is_some_and(|s| s.valid);
             let name = s.and_then(|s| s.name.clone()).filter(|n| !n.is_empty());
-            r.row.set_title(&match (valid, &name) {
-                (true, Some(_)) => model::slot_title(i, name.as_deref(), true),
-                (true, None) => format!("Profile {}", i + 1),
-                (false, _) => format!("Profile {} \u{b7} not set up", i + 1),
-            });
+            r.row.set_title(&model::slot_title(i, name.as_deref(), valid));
             let active = usize::from(l.cur_slot) == i;
             let macros = s.map_or(0, |s| s.macros);
             let mut parts = Vec::new();
@@ -1235,7 +1264,7 @@ fn profiles(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
             r.delete.set_visible(valid);
         }
     }));
-    pp
+    columns(&[g.upcast_ref()], &[])
 }
 
 /// Writes the factory default profile into an empty slot.
@@ -1291,11 +1320,20 @@ fn delete_dialog(ctl: &Rc<Ctl>, slot: usize) {
     let c = ctl.clone();
     let is_active = ctl.list.borrow().as_ref().is_some_and(|l| usize::from(l.cur_slot) == slot);
     let body = if is_active {
-        "The profile and its settings are erased from the controller. It is the active profile, so the controller switches to \"No profile\" (default mapping). This cannot be undone."
+        format!(
+            "The profile and its settings are erased from the controller. It is the active profile, so the controller switches to \"{}\". This cannot be undone.",
+            model::NO_PROFILE
+        )
     } else {
-        "The profile and its settings are erased from the controller. This cannot be undone."
+        "The profile and its settings are erased from the controller. This cannot be undone.".to_owned()
     };
-    confirm_dialog(ctl, &format!("Delete profile {}?", slot + 1), body, "Delete", true, move || {
+    // The heading names the profile as the lists do ("Profile 1: GTA"), not only its number.
+    let title = {
+        let list = ctl.list.borrow();
+        let s = list.as_ref().and_then(|l| l.slots.get(slot));
+        model::slot_title(slot, s.and_then(|s| s.name.as_deref()), true)
+    };
+    confirm_dialog(ctl, &format!("Delete \"{title}\"?"), &body, "Delete", true, move || {
         c.run("Deleting", vec![commands::profile_delete(slot)], true, |ctl, res| {
             if report(ctl, &res, "Profile deleted.") {
                 ctl.load(true);
@@ -1360,20 +1398,17 @@ fn copy_dialog(ctl: &Rc<Ctl>, src: usize) {
 // ---------------------------------------------------------------------------------------------
 // Macros
 
-fn macros(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
-    let pp = adw::PreferencesPage::new();
+fn macros(ctl: &Rc<Ctl>) -> gtk::Widget {
     let g = group("Macros in this profile", "A macro replays recorded presses when its button is pressed.");
     let g2 = group(
-        "Add a macro",
-        "Import a macro file saved by the vendor's Windows app (.ini). Recording macros is not available here.",
+        "Import a macro",
+        "Import a macro file (.ini) that the 8BitDo Ultimate Software saved on Windows. Recording macros is not available here.",
     );
-    let upload = plain_row("Upload macro file", "Choose a file, a name and the button that starts it.");
-    let btn = gtk::Button::builder().label("Choose file").valign(gtk::Align::Center).build();
+    let upload = plain_row("Import macro file", "Choose a file, a name and the button that starts it.");
+    let btn = gtk::Button::builder().label("Choose File\u{2026}").valign(gtk::Align::Center).build();
     upload.add_suffix(&btn);
     upload.set_activatable_widget(Some(&btn));
     g2.add(&upload);
-    pp.add(&g);
-    pp.add(&g2);
     {
         let c = Rc::downgrade(ctl);
         btn.connect_clicked(move |_| {
@@ -1386,6 +1421,7 @@ fn macros(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
     let empty = plain_row("No macros", "Nothing is bound in this profile yet.");
     empty.add_css_class("dim-label");
     g.add(&empty);
+    let g_list = g.clone();
     ctl.listeners.borrow_mut().push(Box::new(move |ctl| {
         for r in shown.borrow_mut().drain(..) {
             g.remove(&r);
@@ -1409,7 +1445,7 @@ fn macros(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
             shown.borrow_mut().push(row);
         }
     }));
-    pp
+    columns(&[g_list.upcast_ref()], &[g2.upcast_ref()])
 }
 
 fn choose_macro_file(ctl: &Rc<Ctl>) {
@@ -1479,10 +1515,10 @@ fn upload_dialog(ctl: &Rc<Ctl>, stem: &str, file: MacroFile) {
         file.cycles.max(1),
         slot + 1
     );
-    let d = adw::MessageDialog::new(Some(&ctl.window), Some("Upload macro"), Some(&body));
+    let d = adw::MessageDialog::new(Some(&ctl.window), Some("Import macro"), Some(&body));
     d.set_extra_child(Some(&list));
     d.add_response("cancel", "Cancel");
-    d.add_response("upload", "Upload");
+    d.add_response("upload", "Import");
     d.set_response_appearance("upload", adw::ResponseAppearance::Suggested);
     d.set_default_response(Some("upload"));
     d.set_close_response("cancel");
@@ -1507,7 +1543,7 @@ fn upload_dialog(ctl: &Rc<Ctl>, stem: &str, file: MacroFile) {
             cmds.insert(0, commands::profile_set(slot, &model::default_slot(slot)));
         }
         let first = usize::from(empty);
-        c.run("Uploading the macro (this takes a few seconds)", cmds, true, move |ctl, res| {
+        c.run("Importing the macro (this takes a few seconds)", cmds, true, move |ctl, res| {
             if let Some(e) = res.iter().find_map(|r| r.as_ref().err()) {
                 ctl.toast_error(e);
                 return;
@@ -1515,9 +1551,9 @@ fn upload_dialog(ctl: &Rc<Ctl>, stem: &str, file: MacroFile) {
             match res.into_iter().nth(first) {
                 Some(Ok(v)) => {
                     let msg = match commands::parse_macro_uploaded(&v) {
-                        Ok(m) if m.verified => format!("Macro uploaded ({} steps).", m.steps),
-                        Ok(m) => format!("Macro uploaded ({} steps), but reading it back did not confirm it.", m.steps),
-                        Err(_) => "Macro uploaded.".into(),
+                        Ok(m) if m.verified => format!("Macro imported ({} steps).", m.steps),
+                        Ok(m) => format!("Macro imported ({} steps), but reading it back did not confirm it.", m.steps),
+                        Err(_) => "Macro imported.".into(),
                     };
                     ctl.toast(&msg);
                     ctl.load(false);

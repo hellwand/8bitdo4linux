@@ -186,6 +186,8 @@ FONT = {
     "B": "M-.28,.5 V-.5 H.06 A.24,.24 0 0 1 .06,-.02 H-.28 M.06,-.02 H.1 A.26,.26 0 0 1 .1,.5 H-.28",
     "R": "M-.28,.5 V-.5 H.06 A.25,.25 0 0 1 .06,0 H-.28 M.02,0 L.32,.5",
     "P": "M-.28,.5 V-.5 H.06 A.25,.25 0 0 1 .06,0 H-.28",
+    "1": "M-.22,-.26 L.08,-.5 V.5",
+    "2": "M-.3,-.26 A.3,.26 0 1 1 .24,-.02 L-.32,.5 H.34",
     "4": "M.16,.5 V-.5 L-.34,.22 H.36",
     "A": "M-.38,.5 L0,-.5 L.38,.5 M-.24,.16 H.24",
     "X": "M-.34,-.5 L.34,.5 M.34,-.5 L-.34,.5",
@@ -488,7 +490,7 @@ def back(pal):
               d.path(segs_path(segs), "outline", stroke=None, extra=' transform="translate(0,4)" opacity="0.16"'),
               d.path(segs_path(segs), "trigger"),
               '</g>',
-              d.label(id_[-2:].upper(), lx, 328, 15, "label", 3.6))
+              d.label("P1" if id_ == "btn-pr" else "P2", lx, 328, 15, "label", 3.6))
         d.hs_poly(id_, segs_poly(segs, 10), player_side=ps)
     # BT / 2.4G mode switch and pogo pins (decorative)
     d.add('<g class="deco">',

@@ -11,7 +11,7 @@ or embedded, and there are no logos or brand names.
 | File | viewBox | Content |
 |---|---|---|
 | `controller-front.svg` / `-dark.svg` | `0 0 900 700` | face, sticks, D-pad, ABXY, centre cluster, bumpers |
-| `controller-back.svg` / `-dark.svg` | `0 0 900 700` | triggers, bumpers, PR/PL paddles, trigger-stop and mode switches (decorative) |
+| `controller-back.svg` / `-dark.svg` | `0 0 900 700` | triggers, bumpers, PR/PL paddles, trigger-stop and mode switches (decorative); the paddles are lettered P1 (right) and P2 (left) like the button list |
 | `controller-top.svg` / `-dark.svg` | `0 0 900 430` | top edge: LT/LB/L4 and RT/RB/R4, USB-C |
 | `hotspots.json` | | hit-test shapes per id and view, in viewBox units |
 | `gen.py` | | generator, the single source of truth (`python3 gen.py`) |
@@ -83,7 +83,7 @@ replace the `fill` inside its `id` element.
 | key-glyph | `#77767b` | `#c0bfbc` | glyphs on the small keys |
 | home-ring | `#8f8e8b` | `#9a9996` | Home ring, stick shafts (top), pin centres |
 | detail | `#c0bfbc` | `#35323b` | seams, LED slots |
-| label | `#b5b3b0` | `#77747f` | LT/LB/L4/PR/PL lettering, switch icons |
+| label | `#b5b3b0` | `#77747f` | LT/LB/L4/P1/P2 lettering, switch icons |
 | led-off | `#5e5c64` | `#77767b` | status and profile LEDs |
 | led-on | `#3584e4` | `#62a0ea` | reserved for the app (to light an LED) |
 | pin | `#c8a84a` | `#b89a40` | pogo pins |

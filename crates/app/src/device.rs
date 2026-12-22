@@ -33,11 +33,11 @@ pub const SECTIONS: &[Section] = &[
     Section { key: "buttons", title: "Buttons", icon: "applications-games-symbolic", per_profile: true },
     Section { key: "sticks", title: "Sticks & Triggers", icon: "find-location-symbolic", per_profile: true },
     Section { key: "vibration", title: "Vibration", icon: "audio-volume-high-symbolic", per_profile: true },
+    Section { key: "macros", title: "Macros", icon: "media-playlist-repeat-symbolic", per_profile: true },
     Section { key: "lighting", title: "Lighting", icon: "display-brightness-symbolic", per_profile: false },
     Section { key: "motion", title: "Motion", icon: "object-rotate-right-symbolic", per_profile: false },
-    Section { key: "macros", title: "Macros", icon: "media-playlist-repeat-symbolic", per_profile: true },
-    Section { key: "firmware", title: "Firmware", icon: "view-refresh-symbolic", per_profile: false },
-    Section { key: "maintenance", title: "Maintenance", icon: "emblem-system-symbolic", per_profile: false },
+    Section { key: "firmware", title: "Firmware", icon: "software-update-available-symbolic", per_profile: false },
+    Section { key: "maintenance", title: "Maintenance", icon: "applications-utilities-symbolic", per_profile: false },
 ];
 
 fn per_profile(key: &str) -> bool {
@@ -314,7 +314,7 @@ impl Ctl {
                             self.list.borrow().as_ref().and_then(|l| l.slots.get(s).and_then(|i| i.name.clone()));
                         format!("{} active", model::slot_title(s, name.as_deref(), true))
                     } else {
-                        "No profile active".to_owned()
+                        format!("{} active", model::NO_PROFILE)
                     }
                 });
                 let info = self.device_info.borrow();
@@ -621,7 +621,7 @@ impl Ctl {
             .margin_start(4)
             .margin_end(4)
             .build();
-        let mut entries: Vec<(Option<usize>, String)> = vec![(None, "No profile (default)".to_owned())];
+        let mut entries: Vec<(Option<usize>, String)> = vec![(None, model::NO_PROFILE.to_owned())];
         entries.extend((0..3).filter(|s| l.slots.get(*s).is_some_and(|i| i.valid)).map(|s| (Some(s), title_of(s))));
         for (slot, text) in entries {
             let row = gtk::Box::builder().spacing(8).build();
@@ -664,7 +664,7 @@ impl Ctl {
         if self.any_dirty() {
             return self.toast("Apply or revert your unsaved changes first.");
         }
-        let what = slot.map_or_else(|| "No profile (default)".to_owned(), |s| format!("Profile {}", s + 1));
+        let what = slot.map_or_else(|| model::NO_PROFILE.to_owned(), |s| format!("Profile {}", s + 1));
         self.run("Switching the active profile", vec![commands::profile_activate(slot)], true, move |ctl, res| {
             if let Some(e) = res.iter().find_map(|r| r.as_ref().err()) {
                 return ctl.toast_error(e);
@@ -839,10 +839,11 @@ pub struct DeviceView {
     side_list: gtk::ListBox,
     overview: Overview,
     side_title: adw::WindowTitle,
+    firmware: adw::StatusPage,
 }
 
 struct Overview {
-    page: adw::PreferencesPage,
+    page: gtk::Widget,
     art: Art,
     name: gtk::Label,
     connection: gtk::Label,
@@ -898,6 +899,14 @@ pub fn split_brand(name: &str) -> (&str, &str) {
     }
 }
 
+/// The Firmware page: what is installed, then what the app cannot do (markup-escaped, a StatusPage description is markup).
+fn firmware_text(installed: Option<&str>) -> String {
+    format!(
+        "Installed version: {}\nFirmware checks and updates are not available in the app yet.",
+        glib::markup_escape_text(installed.unwrap_or("unknown"))
+    )
+}
+
 pub fn connection_text(c: &Connection) -> &'static str {
     match c {
         Connection::Dongle => "2.4 GHz dongle",
@@ -929,7 +938,7 @@ impl Battery {
 
     pub fn text(d: &Device) -> String {
         match d.battery_percent {
-            Some(p) => format!("{p} %{}", if d.charging == Some(true) { " \u{26a1}" } else { "" }),
+            Some(p) => format!("{p}%{}", if d.charging == Some(true) { " \u{26a1}" } else { "" }),
             None => "Unknown".into(),
         }
     }
@@ -1094,11 +1103,7 @@ impl DeviceView {
         for (key, w) in pages::build(&ctl) {
             stack.add_named(&w, Some(key));
         }
-        let fw = adw::StatusPage::builder()
-            .icon_name("software-update-available-symbolic")
-            .title("Firmware")
-            .description("Firmware checks and updates are not available in the app yet.")
-            .build();
+        let fw = adw::StatusPage::builder().icon_name("software-update-available-symbolic").title("Firmware").build();
         stack.add_named(&fw, Some("firmware"));
 
         // Chrome handlers
@@ -1244,7 +1249,7 @@ impl DeviceView {
             });
         }
 
-        let view = DeviceView { nav_page, ctl, side_list, overview, side_title };
+        let view = DeviceView { nav_page, ctl, side_list, overview, side_title, firmware: fw };
         view.update(dev, multi);
         view.ctl.load(true);
         view
@@ -1260,6 +1265,7 @@ impl DeviceView {
         self.side_title.set_tooltip_text(Some(&name));
         self.nav_page.set_title(&name);
         self.overview.update(d);
+        self.firmware.set_description(Some(&firmware_text(d.firmware.as_deref())));
         *self.ctl.device_info.borrow_mut() = (
             connection_text(&d.connection).to_owned(),
             d.battery_percent.map_or_else(String::new, |_| format!("Battery {}", Battery::text(d))),
@@ -1342,24 +1348,14 @@ fn build_overview(dev: &Device) -> Overview {
     toggles.set_margin_bottom(14);
     hero.append(&toggles);
 
-    let page = adw::PreferencesPage::new();
-    let g0 = adw::PreferencesGroup::new();
-    g0.add(&hero);
-    page.add(&g0);
+    let (firmware, id) = (info_row("Firmware"), info_row("Serial number"));
     let g = adw::PreferencesGroup::new();
-    let info = Overview {
-        name,
-        connection,
-        firmware: info_row("Firmware"),
-        id: info_row("Serial number"),
-        battery,
-        page: page.clone(),
-        art: art.clone(),
-    };
-    g.add(&info.firmware);
-    g.add(&info.id);
-    page.add(&g);
-    info
+    g.add(&firmware);
+    g.add(&id);
+    // The picture and the facts side by side on wide windows, stacked on narrow ones.
+    hero.set_valign(gtk::Align::Start);
+    let page = pages::columns(&[hero.upcast_ref()], &[g.upcast_ref()]);
+    Overview { page, art, name, connection, firmware, id, battery }
 }
 
 impl Overview {
@@ -1410,10 +1406,17 @@ mod tests {
 
     /// An unknown battery or connection leaves no dangling separator in the idle line.
     #[test]
+    fn firmware_page_names_the_installed_version() {
+        assert!(firmware_text(Some("1.10")).starts_with("Installed version: 1.10"));
+        assert!(firmware_text(None).starts_with("Installed version: unknown"), "never an empty or missing value");
+        assert!(firmware_text(Some("<b>")).contains("&lt;b&gt;"), "the description is markup");
+    }
+
+    #[test]
     fn idle_line_skips_unknown_parts() {
         assert_eq!(
-            idle_line(&["Profile 1 active", "2.4 GHz dongle", "Battery 61 %"]),
-            "Profile 1 active \u{b7} 2.4 GHz dongle \u{b7} Battery 61 %"
+            idle_line(&["Profile 1 active", "2.4 GHz dongle", "Battery 61%"]),
+            "Profile 1 active \u{b7} 2.4 GHz dongle \u{b7} Battery 61%"
         );
         assert_eq!(idle_line(&["", "USB cable", ""]), "USB cable");
     }
