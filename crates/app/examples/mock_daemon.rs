@@ -9,6 +9,7 @@
 //! The dongle's battery drains; a second device (cable, battery unknown) comes and goes; commands
 //! addressed to it answer `no_device`.
 //! Environment: MOCK_NO_DEVICES=1 empty state, MOCK_DENY=1 access_denied for every client,
+//! MOCK_FRESH=1 starts like a factory-fresh controller (all three slots empty, no active slot),
 //! MOCK_FAIL_WRITES=1 every write fails with `device_error`, MOCK_NO_PROFILES=1 answers the profile
 //! commands with `unknown_command` (an old daemon), MOCK_SLOW_MS=n pause per progress step, MOCK_CAL_MS=n centering time, MOCK_CAL_LIMIT=s session limit.
 
@@ -64,6 +65,14 @@ fn fixture() -> Config {
     s1.motion.dead_zone = 30;
     cfg.slots[0] = s0;
     cfg.slots[1] = s1;
+    if std::env::var_os("MOCK_FRESH").is_some() {
+        // A factory-fresh controller: no slot written, no active slot (header cur_slot 3).
+        for s in &mut cfg.slots {
+            s.marker = Marker::NOT_ENABLED;
+            s.name = Name::new("").expect("empty");
+        }
+        cfg.cur_slot = 3;
+    }
     cfg
 }
 
@@ -111,8 +120,8 @@ impl Mock {
 
     pub fn profiles_summary(&self) -> Value {
         json!({
-            "cur_slot": self.config.cur_slot,
-            "valid": self.config.slots.iter().map(|s| s.marker.is_enabled()).collect::<Vec<_>>(),
+            "active": (self.config.cur_slot < 3).then_some(self.config.cur_slot),
+            "rev": 0,
             "names": self.config.slots.iter().map(|s| if s.marker.is_enabled() { s.name.text() } else { None }).collect::<Vec<_>>(),
         })
     }
@@ -179,7 +188,10 @@ impl Mock {
         }
         match a.as_slice() {
             ["profile", "list"] => Ok(self.list()),
-            ["profile", "active"] => Ok(json!({"slot": self.config.cur_slot})),
+            ["profile", "active"] => {
+                let raw = self.config.cur_slot;
+                Ok(json!({"slot": (raw < 3).then_some(raw), "raw": raw}))
+            }
             ["profile", "get", "all"] => Ok(serde_json::to_value(&self.config).expect("config")),
             ["profile", "get", s] => {
                 let i = Self::slot_index(s)?;

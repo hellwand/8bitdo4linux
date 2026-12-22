@@ -91,7 +91,10 @@ controllers and, per controller, edits the three profiles: button mapping (click
 controller picture), sticks and triggers, vibration, lighting, motion control and macros (import of
 the vendor app's `.ini` files). It can also calibrate sticks and triggers, test vibration and reset
 the controller. Settings pages are edited locally and written with **Apply** (or dropped with
-**Revert**); a dot in the sidebar marks unsaved changes.
+**Revert**); a dot in the sidebar marks unsaved changes. A slot that was never written is edited
+from the factory defaults and created ("Profile N") by its first Apply. Lighting and motion belong to
+the controller, not to a profile slot. The controller picture (front, back and top view; artwork and
+generator in `crates/app/data/art`) lights the LED of the active profile.
 
 To try it without hardware or root, run the mock daemon, which keeps a profile set in memory:
 

@@ -9,6 +9,7 @@
 use crate::art::{Art, View};
 use crate::client::{self, Connection, Device, JobMsg, RpcError};
 use crate::commands::{self, Args, ProfileList};
+use crate::model;
 use crate::pages;
 use adw::prelude::*;
 use eightbitdo_proto::profile::{LedEffect, Slot};
@@ -32,8 +33,8 @@ pub const SECTIONS: &[Section] = &[
     Section { key: "buttons", title: "Buttons", icon: "applications-games-symbolic", per_profile: true },
     Section { key: "sticks", title: "Sticks & Triggers", icon: "find-location-symbolic", per_profile: true },
     Section { key: "vibration", title: "Vibration", icon: "audio-volume-high-symbolic", per_profile: true },
-    Section { key: "lighting", title: "Lighting", icon: "display-brightness-symbolic", per_profile: true },
-    Section { key: "motion", title: "Motion", icon: "object-rotate-right-symbolic", per_profile: true },
+    Section { key: "lighting", title: "Lighting", icon: "display-brightness-symbolic", per_profile: false },
+    Section { key: "motion", title: "Motion", icon: "object-rotate-right-symbolic", per_profile: false },
     Section { key: "macros", title: "Macros", icon: "media-playlist-repeat-symbolic", per_profile: true },
     Section { key: "firmware", title: "Firmware", icon: "view-refresh-symbolic", per_profile: false },
 ];
@@ -114,16 +115,23 @@ pub struct Ctl {
     pub window: adw::ApplicationWindow,
     pub slot: Cell<usize>,
     pub list: RefCell<Option<ProfileList>>,
+    /// The profile of the selected slot; the factory default when the slot is empty.
     pub profile: RefCell<Option<Slot>>,
+    /// What the pages without a slot (Lighting, Motion) read: the records are global on the
+    /// controller, so any valid slot has them; the factory default when no slot is set up.
+    pub global: RefCell<Option<Slot>>,
     pub led: RefCell<Option<LedEffect>>,
     /// The interactive illustration of the Buttons page (used by the screenshot helper).
-    pub buttons_art: RefCell<Option<(Art, gtk::ToggleButton)>>,
+    /// Every front-view picture of this device; they show the active profile's LED.
+    pub arts: RefCell<Vec<Art>>,
+    pub buttons_art: RefCell<Option<(Art, Vec<gtk::ToggleButton>)>>,
     pub edit_pages: RefCell<Vec<Rc<EditPage>>>,
     /// Called after every (re)load of the profile data.
     pub listeners: RefCell<Vec<Hook>>,
     /// The controller disappeared from the state (set by the window).
     pub gone: Cell<bool>,
     busy: Cell<bool>,
+    unsaved: gtk::Label,
     slot_chosen: Cell<bool>,
     syncing: Cell<bool>,
     current: RefCell<&'static str>,
@@ -254,16 +262,54 @@ impl Ctl {
 
     fn load_slot(self: &Rc<Self>) {
         let slot = self.slot.get();
-        self.run("Reading the profile", vec![commands::profile_get(slot), commands::led_get()], false, |ctl, res| {
+        let gslot = self.global_slot();
+        let valid = |i: usize| self.list.borrow().as_ref().and_then(|l| l.slots.get(i)).is_some_and(|s| s.valid);
+        // An empty slot is edited from the factory default; nothing to read.
+        let (own, glob) = (valid(slot), valid(gslot));
+        let mut cmds = Vec::new();
+        if own {
+            cmds.push(commands::profile_get(slot));
+        }
+        if glob && !(own && gslot == slot) {
+            cmds.push(commands::profile_get(gslot));
+        }
+        cmds.push(commands::led_get());
+        self.run("Reading the profile", cmds, false, move |ctl, res| {
             let mut it = res.into_iter();
-            match it.next() {
-                Some(Ok(v)) => match commands::parse_profile_get(&v) {
-                    Ok(p) => *ctl.profile.borrow_mut() = Some(p),
-                    Err(m) => return ctl.show_load_error(&m),
-                },
-                Some(Err(e)) => return ctl.show_load_error(&load_error_text(&e)),
-                None => return,
-            }
+            let mut read = |ctl: &Rc<Ctl>| -> Result<Slot, bool> {
+                match it.next() {
+                    Some(Ok(v)) => match commands::parse_profile_get(&v) {
+                        Ok(p) => Ok(p),
+                        Err(m) => {
+                            ctl.show_load_error(&m);
+                            Err(true)
+                        }
+                    },
+                    Some(Err(e)) => {
+                        ctl.show_load_error(&load_error_text(&e));
+                        Err(true)
+                    }
+                    None => Err(true),
+                }
+            };
+            let own_p = if own {
+                match read(ctl) {
+                    Ok(p) => Some(p),
+                    Err(_) => return,
+                }
+            } else {
+                None
+            };
+            let glob_p = if glob && !(own && gslot == slot) {
+                match read(ctl) {
+                    Ok(p) => Some(p),
+                    Err(_) => return,
+                }
+            } else {
+                own_p.clone().filter(|_| glob)
+            };
+            *ctl.profile.borrow_mut() = Some(own_p.unwrap_or_else(|| model::default_slot(slot)));
+            *ctl.global.borrow_mut() = Some(glob_p.unwrap_or_else(|| model::default_slot(gslot)));
             *ctl.led.borrow_mut() = it.next().and_then(Result::ok).and_then(|v| commands::parse_led(&v).ok());
             ctl.banner.set_revealed(false);
             ctl.stack.set_sensitive(true);
@@ -271,7 +317,16 @@ impl Ctl {
         });
     }
 
+    /// The slot that carries the global records (motion, lighting colours): the active one.
+    pub fn global_slot(&self) -> usize {
+        self.list.borrow().as_ref().map_or(0, |l| usize::from(l.cur_slot)).min(2)
+    }
+
     fn after_load(self: &Rc<Self>) {
+        let active = self.list.borrow().as_ref().map(|l| usize::from(l.cur_slot)).filter(|s| *s < 3);
+        for a in self.arts.borrow().iter() {
+            a.set_active_profile(active);
+        }
         let pages: Vec<_> = self.edit_pages.borrow().clone();
         for p in pages {
             p.reload(self);
@@ -283,22 +338,6 @@ impl Ctl {
             self.listeners.borrow_mut()[i] = l;
         }
         self.update_chrome();
-        self.update_empty_state();
-    }
-
-    /// An empty slot cannot be edited; the Profiles page offers to copy a profile into it.
-    fn update_empty_state(&self) {
-        let key = *self.current.borrow();
-        let per_profile = SECTIONS.iter().any(|s| s.key == key && s.per_profile);
-        if per_profile && !self.slot_valid() && self.list.borrow().is_some() {
-            self.banner.set_title("This profile slot is empty. Copy a profile into it on the Profiles page to edit it.");
-            self.banner.set_button_label(None);
-            self.banner.set_revealed(true);
-            self.stack.set_sensitive(false);
-        } else if self.profile.borrow().is_some() {
-            self.banner.set_revealed(false);
-            self.stack.set_sensitive(true);
-        }
     }
 
     fn sync_slot_dropdown(&self) {
@@ -326,6 +365,12 @@ impl Ctl {
         let pages = self.edit_pages.borrow();
         let cur_dirty = pages.iter().any(|p| p.key == key && p.dirty.get());
         self.apply_bar.set_reveal_child(cur_dirty);
+        let new_profile = SECTIONS.iter().any(|s| s.key == key && s.per_profile) && !self.slot_valid();
+        self.unsaved.set_text(if new_profile {
+            "Unsaved changes. This profile has not been saved to the controller yet."
+        } else {
+            "Unsaved changes"
+        });
         for (k, dot) in self.dots.borrow().iter() {
             dot.set_visible(pages.iter().any(|p| p.key == *k && p.dirty.get()));
         }
@@ -343,7 +388,6 @@ impl Ctl {
         self.slot_drop.set_visible(s.per_profile);
         self.split.set_show_content(true);
         self.update_chrome();
-        self.update_empty_state();
     }
 
     /// Writes the visible page's edits (the Apply button).
@@ -358,8 +402,7 @@ impl Ctl {
             page.reload(self);
             return self.update_chrome();
         }
-        let slot = self.slot.get();
-        let cmds = cmds.into_iter().map(|c| fill_slot(c, slot)).collect();
+        let cmds = cmds.into_iter().map(|c| self.fill_slot(c)).collect();
         self.run("Writing to the controller", cmds, true, move |ctl, res| {
             let failed = res.iter().find_map(|r| r.as_ref().err());
             if let Some(e) = failed {
@@ -382,17 +425,34 @@ impl Ctl {
     }
 }
 
-/// Command templates built by the pages use slot `usize::MAX` as a placeholder for the current slot.
+/// Command templates built by the pages use slot `usize::MAX` as a placeholder for the selected
+/// slot and `usize::MAX - 1` for the slot of the global records (Lighting, Motion).
 pub const CURRENT_SLOT: usize = usize::MAX;
+pub const GLOBAL_SLOT: usize = usize::MAX - 1;
 
-fn fill_slot(mut c: Args, slot: usize) -> Args {
-    let ph = CURRENT_SLOT.to_string();
-    for a in c.iter_mut() {
-        if *a == ph {
-            *a = slot.to_string();
+impl Ctl {
+    /// Resolves the slot placeholders. A `settings set` for a slot without a profile cannot be
+    /// sent (the daemon refuses it), so it becomes a `profile set` of the factory default with the
+    /// patch merged in: the first Apply on an empty slot creates the profile.
+    fn fill_slot(&self, mut c: Args) -> Args {
+        let slot = if c.get(2).is_some_and(|a| *a == GLOBAL_SLOT.to_string()) { self.global_slot() } else { self.slot.get() };
+        for a in c.iter_mut() {
+            if *a == CURRENT_SLOT.to_string() || *a == GLOBAL_SLOT.to_string() {
+                *a = slot.to_string();
+            }
         }
+        let empty = !self.list.borrow().as_ref().and_then(|l| l.slots.get(slot)).is_some_and(|s| s.valid);
+        if empty && c.len() >= 4 && c[0] == "settings" && c[1] == "set" {
+            let patch: Value = serde_json::from_str(&c[3]).unwrap_or(Value::Null);
+            let mut base = serde_json::to_value(model::default_slot(slot)).unwrap_or(Value::Null);
+            model::merge_patch(&mut base, &patch);
+            match serde_json::from_value::<Slot>(base) {
+                Ok(s) => return commands::profile_set(slot, &s),
+                Err(e) => eprintln!("default profile with patch is not a profile: {e}"),
+            }
+        }
+        c
     }
-    c
 }
 
 fn load_error_text(e: &RpcError) -> String {
@@ -413,6 +473,7 @@ pub struct DeviceView {
 
 struct Overview {
     page: adw::PreferencesPage,
+    art: Art,
     name: gtk::Label,
     connection: gtk::Label,
     firmware: adw::ActionRow,
@@ -512,7 +573,7 @@ impl DeviceView {
 
         let revert_btn = gtk::Button::with_label("Revert");
         let apply_btn = gtk::Button::builder().label("Apply").css_classes(["suggested-action"]).build();
-        let unsaved = gtk::Label::builder().label("Unsaved changes").hexpand(true).xalign(0.0).css_classes(["heading"]).build();
+        let unsaved = gtk::Label::builder().label("Unsaved changes").hexpand(true).xalign(0.0).wrap(true).css_classes(["heading"]).build();
         let apply_inner = gtk::Box::builder().spacing(8).margin_top(8).margin_bottom(8).margin_start(12).margin_end(12).build();
         apply_inner.append(&gtk::Image::from_icon_name("document-edit-symbolic"));
         apply_inner.append(&unsaved);
@@ -555,12 +616,15 @@ impl DeviceView {
             slot: Cell::new(0),
             list: RefCell::new(None),
             profile: RefCell::new(None),
+            global: RefCell::new(None),
             led: RefCell::new(None),
+            arts: RefCell::new(Vec::new()),
             buttons_art: RefCell::new(None),
             edit_pages: RefCell::new(Vec::new()),
             listeners: RefCell::new(Vec::new()),
             gone: Cell::new(false),
             busy: Cell::new(false),
+            unsaved: unsaved.clone(),
             slot_chosen: Cell::new(false),
             syncing: Cell::new(false),
             current: RefCell::new("overview"),
@@ -580,6 +644,7 @@ impl DeviceView {
 
         // Overview
         let overview = build_overview(dev);
+        ctl.arts.borrow_mut().push(overview.art.clone());
         overview.page.add(&pages::maintenance(&ctl));
         stack.add_named(&overview.page, Some("overview"));
         for (key, w) in pages::build(&ctl) {
@@ -722,8 +787,8 @@ impl DeviceView {
 
 fn build_overview(dev: &Device) -> Overview {
     let art = Art::new(&dev.model, false);
-    art.area.set_content_height(250);
-    art.area.set_content_width(400);
+    art.area.set_content_height(300);
+    art.area.set_content_width(420);
     let toggle_front = gtk::ToggleButton::builder().label("Front").active(true).build();
     let toggle_back = gtk::ToggleButton::builder().label("Back").group(&toggle_front).build();
     let toggles = gtk::Box::builder().css_classes(["linked"]).halign(gtk::Align::Center).build();
@@ -779,7 +844,7 @@ fn build_overview(dev: &Device) -> Overview {
     g0.add(&hero);
     page.add(&g0);
     let g = adw::PreferencesGroup::new();
-    let info = Overview { name, connection, firmware: info_row("Firmware"), id: info_row("Serial number"), battery, page: page.clone() };
+    let info = Overview { name, connection, firmware: info_row("Firmware"), id: info_row("Serial number"), battery, page: page.clone(), art: art.clone() };
     g.add(&info.firmware);
     g.add(&info.id);
     page.add(&g);

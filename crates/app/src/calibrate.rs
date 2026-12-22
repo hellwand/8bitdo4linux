@@ -111,8 +111,8 @@ pub fn open_at(ctl: &Rc<Ctl>, step: Option<&str>) -> adw::Window {
     win.set_content(Some(&toolbar));
 
     let moving_art = Art::new(&ctl.model, false);
-    moving_art.area.set_content_height(150);
-    moving_art.area.set_content_width(240);
+    moving_art.area.set_content_height(190);
+    moving_art.area.set_content_width(260);
     let w = Rc::new(Wizard {
         ctl: ctl.clone(),
         stack: stack.clone(),

@@ -1,7 +1,7 @@
 //! Labels, value conversions and settings patches of the editing pages. GTK-free.
 
 use eightbitdo_proto::profile::{
-    BUTTON_COUNT, Button, ENABLE_FLAG, GamepadMode, LedEffect, MotionMethod, MotionTarget, NOT_ENABLE_FLAG, Output,
+    BUTTON_COUNT, Name, Button, ENABLE_FLAG, GamepadMode, LedEffect, MotionMethod, MotionTarget, NOT_ENABLE_FLAG, Output,
     Slot, feature,
 };
 use serde_json::{Value, json};
@@ -34,82 +34,160 @@ pub fn button_label(b: Button) -> &'static str {
     }
 }
 
-/// What a button can be set to, in the order of the combo box. Outputs of unknown firmware
-/// behaviour (Swap, Bluetooth connect) are not offered; they still display if already set.
-pub const OUTPUT_CHOICES: &[(Output, &str)] = &[
-    (Output::A, "A"),
-    (Output::B, "B"),
-    (Output::X, "X"),
-    (Output::Y, "Y"),
-    (Output::Lb, "Left bumper (LB)"),
-    (Output::Rb, "Right bumper (RB)"),
-    (Output::Lt, "Left trigger (LT)"),
-    (Output::Rt, "Right trigger (RT)"),
-    (Output::L3, "Left stick click (L3)"),
-    (Output::R3, "Right stick click (R3)"),
-    (Output::Select, "Select / View"),
-    (Output::Start, "Start / Menu"),
-    (Output::Share, "Share"),
-    (Output::Home, "Home"),
-    (Output::Up, "D-pad up"),
-    (Output::Down, "D-pad down"),
-    (Output::Left, "D-pad left"),
-    (Output::Right, "D-pad right"),
-    (Output::P1, "Back paddle P1"),
-    (Output::P2, "Back paddle P2"),
-    (Output::P3, "Extra button P3"),
-    (Output::P4, "Extra button P4"),
-    (Output::Screenshot, "Screenshot"),
-    (Output::TurboSingle, "Turbo (single)"),
-    (Output::TurboAuto, "Turbo (auto-repeat)"),
-    (Output::LeftStickUp, "Left stick up"),
-    (Output::LeftStickDown, "Left stick down"),
-    (Output::LeftStickLeft, "Left stick left"),
-    (Output::LeftStickRight, "Left stick right"),
-    (Output::RightStickUp, "Right stick up"),
-    (Output::RightStickDown, "Right stick down"),
-    (Output::RightStickLeft, "Right stick left"),
-    (Output::RightStickRight, "Right stick right"),
-    (Output::Disabled, "Nothing (disabled)"),
+/// What a button can be set to, in the order of the combo box (labels: [`output_label`]). Outputs
+/// of unknown firmware behaviour (Swap, Bluetooth connect) are not offered; they still display if
+/// already set.
+pub const OUTPUT_CHOICES: &[Output] = &[
+    Output::B, // shown as "A", see output_label
+    Output::A,
+    Output::Y,
+    Output::X,
+    Output::Lb,
+    Output::Rb,
+    Output::Lt,
+    Output::Rt,
+    Output::L3,
+    Output::R3,
+    Output::Select,
+    Output::Start,
+    Output::Share,
+    Output::Home,
+    Output::Up,
+    Output::Down,
+    Output::Left,
+    Output::Right,
+    Output::P1,
+    Output::P2,
+    Output::P3,
+    Output::P4,
+    Output::Screenshot,
+    Output::TurboSingle,
+    Output::TurboAuto,
+    Output::LeftStickUp,
+    Output::LeftStickDown,
+    Output::LeftStickLeft,
+    Output::LeftStickRight,
+    Output::RightStickUp,
+    Output::RightStickDown,
+    Output::RightStickLeft,
+    Output::RightStickRight,
+    Output::Disabled,
 ];
 
 /// Buttons that may start a macro or enable motion control (the vendor app's list).
-pub const TRIGGER_CHOICES: &[(Output, &str)] = &[
-    (Output::A, "A"),
-    (Output::B, "B"),
-    (Output::X, "X"),
-    (Output::Y, "Y"),
-    (Output::Up, "D-pad up"),
-    (Output::Down, "D-pad down"),
-    (Output::Left, "D-pad left"),
-    (Output::Right, "D-pad right"),
-    (Output::P1, "Back paddle P1"),
-    (Output::P2, "Back paddle P2"),
-    (Output::P3, "Extra button P3"),
-    (Output::P4, "Extra button P4"),
-    (Output::Lb, "Left bumper (LB)"),
-    (Output::Lt, "Left trigger (LT)"),
-    (Output::L3, "Left stick click (L3)"),
-    (Output::Rb, "Right bumper (RB)"),
-    (Output::Rt, "Right trigger (RT)"),
-    (Output::R3, "Right stick click (R3)"),
-    (Output::Select, "Select / View"),
-    (Output::Start, "Start / Menu"),
+pub const TRIGGER_CHOICES: &[Output] = &[
+    Output::B, // shown as "A"
+    Output::A,
+    Output::Y,
+    Output::X,
+    Output::Up,
+    Output::Down,
+    Output::Left,
+    Output::Right,
+    Output::P1,
+    Output::P2,
+    Output::P3,
+    Output::P4,
+    Output::Lb,
+    Output::Lt,
+    Output::L3,
+    Output::Rb,
+    Output::Rt,
+    Output::R3,
+    Output::Select,
+    Output::Start,
 ];
 
 /// Label of any output, including values without a name.
+///
+/// The vendor's output codes for the face buttons are crossed relative to the button names: its
+/// own factory table maps the bottom button (A) to the code it calls "B" (0x1000) and so on. So
+/// the codes are shown by the position they stand for: code "B" is shown as "A", "A" as "B", "Y"
+/// as "X" and "X" as "Y", which makes the factory table read as identity. The raw names stay in
+/// the JSON sent to the daemon.
 pub fn output_label(o: Output) -> String {
-    for (c, l) in OUTPUT_CHOICES {
-        if *c == o {
-            return (*l).to_owned();
-        }
-    }
     match o {
+        Output::B => "A".into(),
+        Output::A => "B".into(),
+        Output::Y => "X".into(),
+        Output::X => "Y".into(),
+        Output::Lb => "Left bumper (LB)".into(),
+        Output::Rb => "Right bumper (RB)".into(),
+        Output::Lt => "Left trigger (LT)".into(),
+        Output::Rt => "Right trigger (RT)".into(),
+        Output::L3 => "Left stick click (L3)".into(),
+        Output::R3 => "Right stick click (R3)".into(),
+        Output::Select => "Select / View".into(),
+        Output::Start => "Start / Menu".into(),
+        Output::Share => "Share".into(),
+        Output::Home => "Home".into(),
+        Output::Up => "D-pad up".into(),
+        Output::Down => "D-pad down".into(),
+        Output::Left => "D-pad left".into(),
+        Output::Right => "D-pad right".into(),
+        Output::P1 => "Back paddle P1".into(),
+        Output::P2 => "Back paddle P2".into(),
+        Output::P3 => "Extra button L4".into(),
+        Output::P4 => "Extra button R4".into(),
+        Output::Screenshot => "Screenshot".into(),
+        Output::TurboSingle => "Turbo (single)".into(),
+        Output::TurboAuto => "Turbo (auto-repeat)".into(),
+        Output::LeftStickUp => "Left stick up".into(),
+        Output::LeftStickDown => "Left stick down".into(),
+        Output::LeftStickLeft => "Left stick left".into(),
+        Output::LeftStickRight => "Left stick right".into(),
+        Output::RightStickUp => "Right stick up".into(),
+        Output::RightStickDown => "Right stick down".into(),
+        Output::RightStickLeft => "Right stick left".into(),
+        Output::RightStickRight => "Right stick right".into(),
+        Output::Disabled => "Nothing (disabled)".into(),
         Output::Swap => "Swap (unverified)".into(),
         Output::BtCon => "Bluetooth connect (unverified)".into(),
-        other => format!("Unknown (0x{:X})", other.raw()),
+        Output::Other(v) => format!("Unknown (0x{v:X})"),
     }
 }
+
+pub fn output_labels(list: &[Output]) -> Vec<String> {
+    list.iter().map(|o| output_label(*o)).collect()
+}
+
+/// Short name of an input for lists.
+pub fn button_short(b: Button) -> &'static str {
+    match b {
+        Button::A => "A",
+        Button::B => "B",
+        Button::X => "X",
+        Button::Y => "Y",
+        Button::Lb => "LB",
+        Button::Rb => "RB",
+        Button::Lt => "LT",
+        Button::Rt => "RT",
+        Button::L3 => "Left stick click (L3)",
+        Button::R3 => "Right stick click (R3)",
+        Button::Select => "Select / View",
+        Button::Start => "Start / Menu",
+        Button::Share => "Share",
+        Button::Home => "Home",
+        Button::Up => "Up",
+        Button::Down => "Down",
+        Button::Left => "Left",
+        Button::Right => "Right",
+        Button::P1 => "Right back paddle (P1)",
+        Button::P2 => "Left back paddle (P2)",
+        Button::P3 => "L4 (P3)",
+        Button::P4 => "R4 (P4)",
+    }
+}
+
+/// Groups of the button list: title and members.
+pub const BUTTON_GROUPS: &[(&str, &[Button])] = &[
+    ("Face buttons", &[Button::A, Button::B, Button::X, Button::Y]),
+    ("Shoulders and triggers", &[Button::Lb, Button::Rb, Button::Lt, Button::Rt]),
+    ("Sticks", &[Button::L3, Button::R3]),
+    ("D-pad", &[Button::Up, Button::Down, Button::Left, Button::Right]),
+    ("System", &[Button::Select, Button::Start, Button::Share, Button::Home]),
+    ("Extra buttons", &[Button::P1, Button::P2, Button::P3, Button::P4]),
+];
 
 /// Factory mapping of an input. The vendor app's reset table maps the four face buttons crosswise
 /// (A -> output B ...), the rest to themselves. [?] unverified on hardware, see the proto docs.
@@ -149,12 +227,71 @@ pub fn mode_label(m: GamepadMode) -> &'static str {
     }
 }
 
-/// Dropdown entry of a slot: "1: GTA", "2: Empty".
+/// Entry of the profile switcher: "Profile 1: GTA", "Profile 3 \u{2014} default" (not set up).
 pub fn slot_title(index: usize, name: Option<&str>, valid: bool) -> String {
     match (valid, name) {
-        (true, Some(n)) if !n.is_empty() => format!("{}: {n}", index + 1),
-        (true, _) => format!("{}: Unnamed", index + 1),
-        (false, _) => format!("{}: Empty", index + 1),
+        (true, Some(n)) if !n.is_empty() && *n != format!("Profile {}", index + 1) => format!("Profile {}: {n}", index + 1),
+        (true, _) => format!("Profile {}", index + 1),
+        (false, _) => format!("Profile {} \u{2014} default", index + 1),
+    }
+}
+
+/// The profile a slot starts from when nothing is stored there: factory mapping, stick and trigger
+/// ranges, strength, motion off, the app's default lighting colours. Named "Profile N".
+pub fn default_slot(index: usize) -> Slot {
+    use eightbitdo_proto::profile::{Colour, Config, LED_COUNT, MacroRecord, Marker, MotionMethod, MotionTarget};
+    let mut s = Config::default().slots[0].clone();
+    s.marker = Marker::ENABLED;
+    s.name = Name::new(&format!("Profile {}", index + 1)).expect("short");
+    s.rumble = eightbitdo_proto::profile::Rumble { marker: Marker::ENABLED, left: 1.0, right: 1.0 };
+    s.sticks = eightbitdo_proto::profile::Sticks { marker: Marker::ENABLED, left_start: 17, left_end: 128, right_start: 17, right_end: 128 };
+    s.triggers = eightbitdo_proto::profile::Triggers { marker: Marker::ENABLED, lt_start: 0, lt_end: 255, rt_start: 0, rt_end: 255 };
+    s.special = eightbitdo_proto::profile::Special { marker: Marker::ENABLED, features: 0 };
+    s.map = eightbitdo_proto::profile::ButtonMap { marker: Marker::ENABLED, outputs: std::array::from_fn(|i| default_output(Button::ALL[i])) };
+    s.macros.marker = Marker::ENABLED;
+    s.macros.total_cnt = 0;
+    s.macros.records.fill(MacroRecord {
+        name: Name([0; 32]),
+        gamepad_mode: 0,
+        special_flag: 0,
+        max_steps: 0,
+        offset: 0,
+        key_map: Output::Disabled,
+        cycles_num: 0,
+        interval_ms: 0,
+    });
+    s.x_rumble = eightbitdo_proto::profile::XRumble { marker: Marker::ENABLED, left_start: 1, left_end: 100, right_start: 1, right_end: 100 };
+    s.motion = eightbitdo_proto::profile::Motion {
+        marker: Marker::NOT_ENABLED,
+        button: Output::Disabled,
+        method: MotionMethod::None,
+        sensitivity: 10,
+        dead_zone: 40,
+        target: MotionTarget::Off,
+    };
+    s.dynamic = eightbitdo_proto::profile::Dynamic { marker: Marker::ENABLED, colour: Colour(0x260032), background: Colour(0x084E50) };
+    s.hotwheel = eightbitdo_proto::profile::Hotwheel { marker: Marker::ENABLED, colour: Colour(0xCC6200), background: Colour(0xCC0000), speed: 7 };
+    s.single = eightbitdo_proto::profile::Single { marker: Marker::ENABLED, colours: [Colour(0x7E3200); LED_COUNT] };
+    s
+}
+
+/// RFC 7386 merge patch of JSON values (arrays and scalars replace).
+pub fn merge_patch(base: &mut Value, patch: &Value) {
+    match patch {
+        Value::Object(p) => {
+            if !base.is_object() {
+                *base = json!({});
+            }
+            let b = base.as_object_mut().expect("object");
+            for (k, v) in p {
+                if v.is_null() {
+                    b.remove(k);
+                } else {
+                    merge_patch(b.entry(k.clone()).or_insert(Value::Null), v);
+                }
+            }
+        }
+        other => *base = other.clone(),
     }
 }
 
@@ -292,22 +429,43 @@ mod tests {
     #[test]
     fn every_button_and_choice_has_a_label_and_the_lists_have_no_duplicates() {
         for b in Button::ALL {
-            assert!(!button_label(b).is_empty());
+            assert!(!button_label(b).is_empty() && !button_short(b).is_empty());
         }
         for list in [OUTPUT_CHOICES, TRIGGER_CHOICES] {
-            for (i, (o, _)) in list.iter().enumerate() {
-                assert!(list[i + 1..].iter().all(|(p, _)| p != o), "duplicate {o:?}");
+            for (i, o) in list.iter().enumerate() {
+                assert!(list[i + 1..].iter().all(|p| p != o), "duplicate {o:?}");
+            }
+            let labels = output_labels(list);
+            for (i, l) in labels.iter().enumerate() {
+                assert!(!labels[i + 1..].contains(l), "label {l} twice");
             }
         }
-        for (o, _) in TRIGGER_CHOICES {
-            assert!(OUTPUT_CHOICES.iter().any(|(p, _)| p == o), "{o:?} not mappable");
+        for o in TRIGGER_CHOICES {
+            assert!(OUTPUT_CHOICES.contains(o), "{o:?} not mappable");
         }
+    }
+
+    #[test]
+    fn button_groups_cover_every_button_once() {
+        let all: Vec<Button> = BUTTON_GROUPS.iter().flat_map(|(_, b)| b.iter().copied()).collect();
+        assert_eq!(all.len(), BUTTON_COUNT);
+        for b in Button::ALL {
+            assert_eq!(all.iter().filter(|x| **x == b).count(), 1, "{b:?}");
+        }
+    }
+
+    #[test]
+    fn factory_mapping_reads_as_identity_for_every_button() {
+        // The point of the display translation: no row says "A acts as B" at the factory setting.
+        assert_eq!(output_label(default_output(Button::A)), "A");
+        assert_eq!(output_label(default_output(Button::B)), "B");
+        assert_eq!(output_label(default_output(Button::X)), "X");
+        assert_eq!(output_label(default_output(Button::Y)), "Y");
     }
 
     #[test]
     fn unknown_outputs_still_get_a_label() {
         assert_eq!(output_label(Output::Other(0x1234_0000)), "Unknown (0x12340000)");
-        assert_eq!(output_label(Output::A), "A");
     }
 
     #[test]
@@ -416,8 +574,36 @@ mod tests {
 
     #[test]
     fn slot_titles() {
-        assert_eq!(slot_title(0, Some("GTA"), true), "1: GTA");
-        assert_eq!(slot_title(1, None, false), "2: Empty");
-        assert_eq!(slot_title(2, Some(""), true), "3: Unnamed");
+        assert_eq!(slot_title(0, Some("GTA"), true), "Profile 1: GTA");
+        assert_eq!(slot_title(1, None, false), "Profile 2 \u{2014} default");
+        assert_eq!(slot_title(2, Some(""), true), "Profile 3");
+        assert_eq!(slot_title(0, Some("Profile 1"), true), "Profile 1", "no \"Profile 1: Profile 1\"");
+    }
+
+    #[test]
+    fn default_slot_is_a_complete_valid_profile_named_after_the_slot() {
+        let s = default_slot(1);
+        assert!(s.marker.is_enabled() && s.map.marker.is_enabled() && s.sticks.marker.is_enabled());
+        assert_eq!(s.name.text().as_deref(), Some("Profile 2"));
+        assert_eq!(s.map.get(Button::A), Output::B);
+        assert_eq!(s.sticks.left_end, 128);
+        assert_eq!(s.triggers.lt_end, 255);
+        assert!(!s.motion.enabled());
+        assert!(used_macros(&s).is_empty());
+        // survives the JSON the daemon receives
+        let back: Slot = serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
+        assert_eq!(back, s);
+    }
+
+    #[test]
+    fn merge_patch_follows_rfc_7386() {
+        let mut v = json!({"a": {"b": 1, "c": [1, 2]}, "d": 4});
+        merge_patch(&mut v, &json!({"a": {"b": 9, "c": [3]}, "d": null, "e": 5}));
+        assert_eq!(v, json!({"a": {"b": 9, "c": [3]}, "e": 5}));
+        // patching a default slot then re-reading it as a Slot
+        let mut s = serde_json::to_value(default_slot(0)).unwrap();
+        merge_patch(&mut s, &rumble_patch(2, 3));
+        let s: Slot = serde_json::from_value(s).unwrap();
+        assert_eq!(eightbitdo_proto::profile::Rumble::value_to_level(s.rumble.left), 2);
     }
 }

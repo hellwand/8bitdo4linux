@@ -1,65 +1,89 @@
-//! Original vector illustration of an Ultimate-2-style pad (front and back), drawn with cairo from
-//! a geometry table. The table is the single place that knows where each input sits: hit
-//! testing, keyboard navigation and drawing all read it. Another model gets its own table
-//! (see [`art_for`]). Colours come from the widget's foreground colour, so light and dark
-//! themes both work.
+//! The controller illustration: original SVG artwork in three views (front, back, top) with a
+//! hit-test table. `data/art/hotspots.json` (written by `data/art/gen.py` together with the SVGs)
+//! is the single place that knows where each input sits; hit testing, keyboard navigation and the
+//! selection ring all read it. The artwork is rasterised with librsvg through gdk-pixbuf at the
+//! size it is shown, once per size and theme. Selection, hover, "changed" dots and highlights
+//! are drawn on top of the picture, so the art itself never changes.
 
 use eightbitdo_proto::profile::Button;
 use gtk::cairo;
+use gtk::gdk::prelude::GdkCairoContextExt;
+use gtk::gdk_pixbuf::Pixbuf;
+use gtk::gio;
 use gtk::glib;
 use gtk::prelude::*;
+use serde::Deserialize;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-pub const WIDTH: f64 = 400.0;
-pub const HEIGHT: f64 = 250.0;
-
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Shape {
     Circle { cx: f64, cy: f64, r: f64 },
-    Rect { x: f64, y: f64, w: f64, h: f64, r: f64 },
+    Rect { x: f64, y: f64, w: f64, h: f64 },
+    Polygon(Vec<(f64, f64)>),
 }
 
 impl Shape {
     pub fn contains(&self, px: f64, py: f64) -> bool {
-        match *self {
-            Shape::Circle { cx, cy, r } => (px - cx).hypot(py - cy) <= r,
-            Shape::Rect { x, y, w, h, .. } => px >= x && px <= x + w && py >= y && py <= y + h,
+        match self {
+            Shape::Circle { cx, cy, r } => (px - cx).hypot(py - cy) <= *r,
+            Shape::Rect { x, y, w, h } => px >= *x && px <= x + w && py >= *y && py <= y + h,
+            Shape::Polygon(p) => {
+                // Even-odd ray casting.
+                let mut inside = false;
+                let mut j = p.len().wrapping_sub(1);
+                for i in 0..p.len() {
+                    let ((xi, yi), (xj, yj)) = (p[i], p[j]);
+                    if (yi > py) != (yj > py) && px < (xj - xi) * (py - yi) / (yj - yi) + xi {
+                        inside = !inside;
+                    }
+                    j = i;
+                }
+                inside
+            }
         }
     }
-    pub fn centre(&self) -> (f64, f64) {
-        match *self {
-            Shape::Circle { cx, cy, .. } => (cx, cy),
-            Shape::Rect { x, y, w, h, .. } => (x + w / 2.0, y + h / 2.0),
-        }
-    }
+
     pub fn bbox(&self) -> (f64, f64, f64, f64) {
-        match *self {
+        match self {
             Shape::Circle { cx, cy, r } => (cx - r, cy - r, 2.0 * r, 2.0 * r),
-            Shape::Rect { x, y, w, h, .. } => (x, y, w, h),
+            Shape::Rect { x, y, w, h } => (*x, *y, *w, *h),
+            Shape::Polygon(p) => {
+                let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+                for (x, y) in p {
+                    x0 = x0.min(*x);
+                    y0 = y0.min(*y);
+                    x1 = x1.max(*x);
+                    y1 = y1.max(*y);
+                }
+                (x0, y0, x1 - x0, y1 - y0)
+            }
         }
     }
-    fn mirrored(&self) -> Shape {
-        match *self {
-            Shape::Circle { cx, cy, r } => Shape::Circle { cx: WIDTH - cx, cy, r },
-            Shape::Rect { x, y, w, h, r } => Shape::Rect { x: WIDTH - x - w, y, w, h, r },
-        }
+
+    pub fn centre(&self) -> (f64, f64) {
+        let (x, y, w, h) = self.bbox();
+        (x + w / 2.0, y + h / 2.0)
     }
+
     fn path(&self, cr: &cairo::Context) {
-        match *self {
+        match self {
             Shape::Circle { cx, cy, r } => {
                 cr.new_sub_path();
-                cr.arc(cx, cy, r, 0.0, std::f64::consts::TAU);
+                cr.arc(*cx, *cy, *r, 0.0, std::f64::consts::TAU);
             }
-            Shape::Rect { x, y, w, h, r } => {
-                let r = r.min(w / 2.0).min(h / 2.0);
+            Shape::Rect { x, y, w, h } => cr.rectangle(*x, *y, *w, *h),
+            Shape::Polygon(p) => {
                 cr.new_sub_path();
-                cr.arc(x + w - r, y + r, r, -std::f64::consts::FRAC_PI_2, 0.0);
-                cr.arc(x + w - r, y + h - r, r, 0.0, std::f64::consts::FRAC_PI_2);
-                cr.arc(x + r, y + h - r, r, std::f64::consts::FRAC_PI_2, std::f64::consts::PI);
-                cr.arc(x + r, y + r, r, std::f64::consts::PI, 3.0 * std::f64::consts::FRAC_PI_2);
+                for (i, (x, y)) in p.iter().enumerate() {
+                    if i == 0 {
+                        cr.move_to(*x, *y);
+                    } else {
+                        cr.line_to(*x, *y);
+                    }
+                }
                 cr.close_path();
             }
         }
@@ -67,41 +91,36 @@ impl Shape {
 }
 
 /// A clickable input.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Hotspot {
     pub button: Button,
     pub shape: Shape,
-    /// Short text inside the shape.
-    pub label: &'static str,
-}
-
-/// Parts of the body outline; unioned by drawing the outline pass first.
-#[derive(Debug, Clone, Copy)]
-pub enum Body {
-    Rect(Shape),
-    /// Thick line with round caps (the grips).
-    Capsule { x1: f64, y1: f64, x2: f64, y2: f64, width: f64 },
-}
-
-/// Non-interactive details.
-#[derive(Debug, Clone, Copy)]
-pub enum Decor {
-    /// Ring around a stick or the D-pad centre.
-    Well(Shape),
-    /// Small filled detail (LED, port).
-    Fill(Shape),
+    /// The shape the selection ring follows (the key itself, not the ring around a stick).
+    pub visual: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum View {
     Front,
     Back,
+    Top,
+}
+
+impl View {
+    #[cfg(test)]
+    fn name(self) -> &'static str {
+        match self {
+            View::Front => "front",
+            View::Back => "back",
+            View::Top => "top",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct ViewArt {
-    pub body: Vec<Body>,
-    pub decor: Vec<Decor>,
+    pub size: (f64, f64),
+    /// In paint order; hit testing runs backwards.
     pub hotspots: Vec<Hotspot>,
 }
 
@@ -109,6 +128,7 @@ pub struct ViewArt {
 pub struct ControllerArt {
     pub front: ViewArt,
     pub back: ViewArt,
+    pub top: ViewArt,
 }
 
 impl ControllerArt {
@@ -116,6 +136,7 @@ impl ControllerArt {
         match v {
             View::Front => &self.front,
             View::Back => &self.back,
+            View::Top => &self.top,
         }
     }
 }
@@ -130,20 +151,20 @@ pub enum Dir {
 
 impl ViewArt {
     pub fn hit(&self, x: f64, y: f64) -> Option<Button> {
-        // Later entries are drawn on top; small shapes come last.
         self.hotspots.iter().rev().find(|h| h.shape.contains(x, y)).map(|h| h.button)
     }
 
+    /// The shape that stands for a button in this view.
     pub fn spot(&self, b: Button) -> Option<&Hotspot> {
-        self.hotspots.iter().find(|h| h.button == b)
+        self.hotspots.iter().find(|h| h.button == b && h.visual)
     }
 
-    /// Nearest hotspot in a direction, for arrow-key navigation.
+    /// Nearest button in a direction, for arrow-key navigation.
     pub fn neighbour(&self, from: Button, dir: Dir) -> Option<Button> {
         let (fx, fy) = self.spot(from)?.shape.centre();
         self.hotspots
             .iter()
-            .filter(|h| h.button != from)
+            .filter(|h| h.visual && h.button != from)
             .filter_map(|h| {
                 let (cx, cy) = h.shape.centre();
                 let (dx, dy) = (cx - fx, cy - fy);
@@ -161,85 +182,105 @@ impl ViewArt {
     }
 }
 
-fn rect(x: f64, y: f64, w: f64, h: f64, r: f64) -> Shape {
-    Shape::Rect { x, y, w, h, r }
-}
-fn circle(cx: f64, cy: f64, r: f64) -> Shape {
-    Shape::Circle { cx, cy, r }
-}
-fn hs(button: Button, shape: Shape, label: &'static str) -> Hotspot {
-    Hotspot { button, shape, label }
+#[derive(Deserialize)]
+struct RawFile {
+    #[serde(rename = "viewBox")]
+    view_box: std::collections::HashMap<String, [f64; 4]>,
+    hotspots: Vec<RawSpot>,
 }
 
-fn ultimate2() -> ControllerArt {
-    let body = vec![
-        Body::Rect(rect(75.0, 62.0, 250.0, 105.0, 42.0)),
-        Body::Capsule { x1: 112.0, y1: 120.0, x2: 82.0, y2: 200.0, width: 74.0 },
-        Body::Capsule { x1: 288.0, y1: 120.0, x2: 318.0, y2: 200.0, width: 74.0 },
-    ];
-    let front = ViewArt {
-        body: body.clone(),
-        decor: vec![
-            Decor::Well(circle(125.0, 104.0, 31.0)),
-            Decor::Well(circle(240.0, 160.0, 31.0)),
-            Decor::Fill(circle(160.0, 158.0, 6.0)),
-            Decor::Fill(circle(200.0, 150.0, 4.0)),
-            Decor::Fill(rect(186.0, 58.0, 28.0, 5.0, 2.5)),
-        ],
-        hotspots: vec![
-            hs(Button::Lt, rect(82.0, 16.0, 64.0, 18.0, 7.0), "LT"),
-            hs(Button::Rt, rect(254.0, 16.0, 64.0, 18.0, 7.0), "RT"),
-            hs(Button::Lb, rect(78.0, 38.0, 72.0, 17.0, 7.0), "LB"),
-            hs(Button::Rb, rect(250.0, 38.0, 72.0, 17.0, 7.0), "RB"),
-            hs(Button::L3, circle(125.0, 104.0, 23.0), "L3"),
-            hs(Button::R3, circle(240.0, 160.0, 23.0), "R3"),
-            hs(Button::Up, rect(152.0, 132.0, 16.0, 22.0, 4.0), ""),
-            hs(Button::Down, rect(152.0, 162.0, 16.0, 22.0, 4.0), ""),
-            hs(Button::Left, rect(134.0, 150.0, 22.0, 16.0, 4.0), ""),
-            hs(Button::Right, rect(164.0, 150.0, 22.0, 16.0, 4.0), ""),
-            hs(Button::Y, circle(278.0, 80.0, 12.0), "Y"),
-            hs(Button::A, circle(278.0, 126.0, 12.0), "A"),
-            hs(Button::X, circle(255.0, 103.0, 12.0), "X"),
-            hs(Button::B, circle(301.0, 103.0, 12.0), "B"),
-            hs(Button::Select, circle(178.0, 104.0, 8.0), ""),
-            hs(Button::Start, circle(222.0, 104.0, 8.0), ""),
-            hs(Button::Home, circle(200.0, 82.0, 11.0), "H"),
-            hs(Button::Share, rect(190.0, 120.0, 20.0, 11.0, 5.0), ""),
-            hs(Button::P3, rect(65.0, 148.0, 15.0, 34.0, 7.0), "L4"),
-            hs(Button::P4, rect(320.0, 148.0, 15.0, 34.0, 7.0), "R4"),
-        ],
+#[derive(Deserialize)]
+struct RawSpot {
+    id: String,
+    view: String,
+    shape: String,
+    cx: Option<f64>,
+    cy: Option<f64>,
+    r: Option<f64>,
+    x: Option<f64>,
+    y: Option<f64>,
+    w: Option<f64>,
+    h: Option<f64>,
+    points: Option<Vec<[f64; 2]>>,
+}
+
+/// Which input an element id of the artwork stands for. P1..P4 are the vendor's names for the
+/// extra inputs; the pairing with the physical paddles is a hypothesis (see the README): P1 is
+/// the right back paddle (PR), P2 the left one (PL), P3 is L4 and P4 is R4. Decorative elements
+/// (star, profile pill) have no input.
+pub fn button_for_id(id: &str) -> Option<Button> {
+    Some(match id {
+        "btn-a" => Button::A,
+        "btn-b" => Button::B,
+        "btn-x" => Button::X,
+        "btn-y" => Button::Y,
+        "btn-up" => Button::Up,
+        "btn-down" => Button::Down,
+        "btn-left" => Button::Left,
+        "btn-right" => Button::Right,
+        "btn-lb" => Button::Lb,
+        "btn-rb" => Button::Rb,
+        "btn-lt" | "trigger-lt" => Button::Lt,
+        "btn-rt" | "trigger-rt" => Button::Rt,
+        "btn-l3" | "stick-left" => Button::L3,
+        "btn-r3" | "stick-right" => Button::R3,
+        "btn-select" => Button::Select,
+        "btn-start" => Button::Start,
+        "btn-home" => Button::Home,
+        "btn-share" => Button::Share,
+        "btn-pr" => Button::P1,
+        "btn-pl" => Button::P2,
+        "btn-l4" => Button::P3,
+        "btn-r4" => Button::P4,
+        _ => return None,
+    })
+}
+
+fn parse(json: &str) -> ControllerArt {
+    let raw: RawFile = serde_json::from_str(json).expect("hotspots.json is valid");
+    let view = |name: &str| {
+        let vb = raw.view_box[name];
+        let mut hotspots: Vec<Hotspot> = Vec::new();
+        for s in raw.hotspots.iter().filter(|s| s.view == name) {
+            let Some(button) = button_for_id(&s.id) else { continue };
+            let shape = match s.shape.as_str() {
+                "circle" => Shape::Circle { cx: s.cx.unwrap_or(0.0), cy: s.cy.unwrap_or(0.0), r: s.r.unwrap_or(0.0) },
+                "rect" => Shape::Rect { x: s.x.unwrap_or(0.0), y: s.y.unwrap_or(0.0), w: s.w.unwrap_or(0.0), h: s.h.unwrap_or(0.0) },
+                _ => Shape::Polygon(s.points.iter().flatten().map(|p| (p[0], p[1])).collect()),
+            };
+            // The key itself ("btn-*") is what the ring follows; a surrounding "stick-*" or
+            // "trigger-*" shape only widens the click target.
+            hotspots.push(Hotspot { button, shape, visual: s.id.starts_with("btn-") });
+        }
+        ViewArt { size: (vb[2], vb[3]), hotspots }
     };
-    let back = ViewArt {
-        body,
-        decor: vec![
-            Decor::Fill(rect(186.0, 58.0, 28.0, 5.0, 2.5)),
-            Decor::Well(circle(200.0, 118.0, 20.0)),
-            Decor::Fill(circle(200.0, 118.0, 5.0)),
-        ],
-        // Seen from behind, the physical right side is on the left of the picture.
-        hotspots: [
-            hs(Button::Lt, rect(82.0, 16.0, 64.0, 18.0, 7.0), "LT"),
-            hs(Button::Rt, rect(254.0, 16.0, 64.0, 18.0, 7.0), "RT"),
-            hs(Button::Lb, rect(78.0, 38.0, 72.0, 17.0, 7.0), "LB"),
-            hs(Button::Rb, rect(250.0, 38.0, 72.0, 17.0, 7.0), "RB"),
-        ]
-        .into_iter()
-        .map(|h| Hotspot { shape: h.shape.mirrored(), ..h })
-        .chain([
-            // P1 = right paddle (picture left), P2 = left paddle (picture right).
-            hs(Button::P1, rect(84.0, 100.0, 24.0, 84.0, 11.0), "P1"),
-            hs(Button::P2, rect(292.0, 100.0, 24.0, 84.0, 11.0), "P2"),
-        ])
-        .collect(),
-    };
-    ControllerArt { front, back }
+    ControllerArt { front: view("front"), back: view("back"), top: view("top") }
 }
 
 /// Drawing for a model key of the daemon state. Only the Ultimate 2 exists; others fall back to it.
 pub fn art_for(_model: &str) -> &'static ControllerArt {
     static ART: OnceLock<ControllerArt> = OnceLock::new();
-    ART.get_or_init(ultimate2)
+    ART.get_or_init(|| parse(include_str!("../data/art/hotspots.json")))
 }
+
+/// The three profile LEDs of the front view (viewBox units, from `controller-front.svg`).
+const PROFILE_LEDS: [(f64, f64); 3] = [(450.0, 336.5), (450.0, 353.5), (450.0, 371.0)];
+const LED_OFF: [&str; 2] = ["#5e5c64", "#77767b"];
+const LED_ON: [&str; 2] = ["#3584e4", "#62a0ea"];
+
+fn svg_bytes(view: View, dark: bool) -> &'static [u8] {
+    match (view, dark) {
+        (View::Front, false) => include_bytes!("../data/art/controller-front.svg"),
+        (View::Front, true) => include_bytes!("../data/art/controller-front-dark.svg"),
+        (View::Back, false) => include_bytes!("../data/art/controller-back.svg"),
+        (View::Back, true) => include_bytes!("../data/art/controller-back-dark.svg"),
+        (View::Top, false) => include_bytes!("../data/art/controller-top.svg"),
+        (View::Top, true) => include_bytes!("../data/art/controller-top-dark.svg"),
+    }
+}
+
+/// View, dark, lit LED, pixel width, pixel height.
+type RasterKey = (View, bool, Option<usize>, i32, i32);
 
 struct ArtState {
     art: &'static ControllerArt,
@@ -250,6 +291,10 @@ struct ArtState {
     changed: HashSet<Button>,
     highlight: Vec<Button>,
     on_select: Option<Rc<dyn Fn(Button)>>,
+    /// Rasterised art: (view, dark, pixel width, pixel height) and the picture.
+    /// Active profile 0..2: its LED is lit in the front view; `None` lights none.
+    active_profile: Option<usize>,
+    cache: Option<(RasterKey, Option<Pixbuf>)>,
 }
 
 /// The illustration as a widget.
@@ -259,13 +304,12 @@ pub struct Art {
     st: Rc<RefCell<ArtState>>,
 }
 
-fn rgba(c: &gtk::gdk::RGBA, a: f64) -> (f64, f64, f64, f64) {
-    (f64::from(c.red()), f64::from(c.green()), f64::from(c.blue()), a)
-}
+const ACCENT_LIGHT: (f64, f64, f64) = (0.21, 0.52, 0.89);
+const ACCENT_DARK: (f64, f64, f64) = (0.38, 0.63, 0.92);
 
 impl Art {
     pub fn new(model: &str, interactive: bool) -> Art {
-        let area = gtk::DrawingArea::builder().hexpand(true).content_width(300).content_height(190).build();
+        let area = gtk::DrawingArea::builder().hexpand(true).content_width(300).content_height(230).build();
         let st = Rc::new(RefCell::new(ArtState {
             art: art_for(model),
             view: View::Front,
@@ -275,12 +319,14 @@ impl Art {
             changed: HashSet::new(),
             highlight: Vec::new(),
             on_select: None,
+            active_profile: None,
+            cache: None,
         }));
         let art = Art { area, st };
         art.area.update_property(&[gtk::accessible::Property::Label("Controller illustration")]);
         {
             let st = art.st.clone();
-            art.area.set_draw_func(move |area, cr, w, h| draw(area, cr, w, h, &st.borrow()));
+            art.area.set_draw_func(move |area, cr, w, h| draw(area, cr, w, h, &mut st.borrow_mut()));
         }
         if interactive {
             art.area.set_focusable(true);
@@ -335,7 +381,7 @@ impl Art {
                     let v = art_ref.view(view);
                     let next = match cur.filter(|c| v.spot(*c).is_some()) {
                         Some(c) => v.neighbour(c, dir),
-                        None => v.hotspots.first().map(|h| h.button),
+                        None => v.hotspots.iter().find(|h| h.visual).map(|h| h.button),
                     };
                     if let Some(n) = next {
                         art.select(n);
@@ -348,24 +394,22 @@ impl Art {
         art
     }
 
-    fn view_art(&self) -> (&'static ControllerArt, View) {
-        let s = self.st.borrow();
-        (s.art, s.view)
-    }
-
+    /// (scale, x offset, y offset) from view units to widget pixels.
     fn transform(&self) -> (f64, f64, f64) {
         let (w, h) = (f64::from(self.area.width()), f64::from(self.area.height()));
-        let s = (w / WIDTH).min(h / HEIGHT);
-        (s, (w - WIDTH * s) / 2.0, (h - HEIGHT * s) / 2.0)
+        let s = self.st.borrow();
+        let (vw, vh) = s.art.view(s.view).size;
+        let k = (w / vw).min(h / vh);
+        (k, (w - vw * k) / 2.0, (h - vh * k) / 2.0)
     }
 
     fn hit_at(&self, x: f64, y: f64) -> Option<Button> {
-        let (s, ox, oy) = self.transform();
-        if s <= 0.0 {
+        let (k, ox, oy) = self.transform();
+        if k <= 0.0 {
             return None;
         }
-        let (art, view) = self.view_art();
-        art.view(view).hit((x - ox) / s, (y - oy) / s)
+        let s = self.st.borrow();
+        s.art.view(s.view).hit((x - ox) / k, (y - oy) / k)
     }
 
     /// Selects an input and calls the selection callback.
@@ -375,6 +419,8 @@ impl Art {
             s.selected = Some(b);
             s.on_select.clone()
         };
+        // Show the input: a button that is not in this view switches to one that has it.
+        self.show(b);
         self.area.queue_draw();
         if let Some(cb) = cb {
             cb(b);
@@ -385,8 +431,31 @@ impl Art {
         self.st.borrow_mut().on_select = Some(Rc::new(f));
     }
 
+    pub fn view(&self) -> View {
+        self.st.borrow().view
+    }
+
     pub fn set_view(&self, v: View) {
         self.st.borrow_mut().view = v;
+        self.area.queue_draw();
+    }
+
+    /// Switches to the first view that has the button, unless the current one does.
+    pub fn show(&self, b: Button) {
+        let (cur, art) = {
+            let s = self.st.borrow();
+            (s.view, s.art)
+        };
+        if art.view(cur).spot(b).is_none()
+            && let Some(v) = [View::Front, View::Back, View::Top].into_iter().find(|v| art.view(*v).spot(b).is_some())
+        {
+            self.set_view(v);
+        }
+    }
+
+    /// Which profile is active on the controller (its LED lights up in the front view).
+    pub fn set_active_profile(&self, slot: Option<usize>) {
+        self.st.borrow_mut().active_profile = slot.filter(|s| *s < PROFILE_LEDS.len());
         self.area.queue_draw();
     }
 
@@ -402,133 +471,123 @@ impl Art {
         self.area.queue_draw();
     }
 
-    /// Inputs a page wants to point at (for example the sticks on the stick page).
+    /// Inputs a page wants to point at (for example the sticks on the stick page). On a picture
+    /// that cannot be clicked the view with most of them is shown.
     pub fn set_highlight(&self, list: &[Button]) {
+        let (cur, art, interactive) = {
+            let s = self.st.borrow();
+            (s.view, s.art, s.interactive)
+        };
         self.st.borrow_mut().highlight = list.to_vec();
+        if !interactive && !list.is_empty() {
+            let count = |v: View| list.iter().filter(|b| art.view(v).spot(**b).is_some()).count();
+            let best = [View::Front, View::Back].into_iter().max_by_key(|v| (count(*v), *v == cur)).unwrap_or(cur);
+            if count(best) > count(cur) {
+                self.set_view(best);
+            }
+        }
         self.area.queue_draw();
     }
 }
 
-fn draw(area: &gtk::DrawingArea, cr: &cairo::Context, w: i32, h: i32, st: &ArtState) {
-    let fg = area.color();
-    let dark = adw::StyleManager::default().is_dark();
-    let accent = if dark { (0.47, 0.68, 0.93) } else { (0.21, 0.52, 0.89) };
-    let (w, h) = (f64::from(w), f64::from(h));
-    let s = (w / WIDTH).min(h / HEIGHT);
-    cr.translate((w - WIDTH * s) / 2.0, (h - HEIGHT * s) / 2.0);
-    cr.scale(s, s);
-    let v = st.art.view(st.view);
-
-    // Body: outline pass, then fill, so overlapping parts form one silhouette.
-    let outline_w = 3.0;
-    let body_path = |cr: &cairo::Context, grow: f64| {
-        for b in &v.body {
-            match *b {
-                Body::Rect(sh) => {
-                    let (x, y, bw, bh) = sh.bbox();
-                    let r = if let Shape::Rect { r, .. } = sh { r } else { 0.0 };
-                    Shape::Rect { x: x - grow, y: y - grow, w: bw + 2.0 * grow, h: bh + 2.0 * grow, r: r + grow }.path(cr);
-                }
-                Body::Capsule { x1, y1, x2, y2, width } => {
-                    cr.new_sub_path();
-                    let r = width / 2.0 + grow;
-                    let (dx, dy) = (x2 - x1, y2 - y1);
-                    let a = dy.atan2(dx);
-                    cr.arc(x1, y1, r, a + std::f64::consts::FRAC_PI_2, a + 3.0 * std::f64::consts::FRAC_PI_2);
-                    cr.arc(x2, y2, r, a - std::f64::consts::FRAC_PI_2, a + std::f64::consts::FRAC_PI_2);
-                    cr.close_path();
-                }
-            }
-        }
-    };
-    let (r, g, b, a) = rgba(&fg, 0.45);
-    cr.set_source_rgba(r, g, b, a);
-    body_path(cr, outline_w / 2.0);
-    cr.set_fill_rule(cairo::FillRule::Winding);
-    let _ = cr.fill();
-    // Opaque base so the outline does not shine through, then the tinted body.
-    let bg = if dark { (0.2, 0.2, 0.21) } else { (0.97, 0.97, 0.97) };
-    cr.set_source_rgb(bg.0, bg.1, bg.2);
-    body_path(cr, -outline_w / 2.0);
-    let _ = cr.fill();
-    let (r, g, b, a) = rgba(&fg, 0.07);
-    cr.set_source_rgba(r, g, b, a);
-    body_path(cr, -outline_w / 2.0);
-    let _ = cr.fill();
-
-    for d in &v.decor {
-        match *d {
-            Decor::Well(sh) => {
-                let (r, g, b, a) = rgba(&fg, 0.25);
-                cr.set_source_rgba(r, g, b, a);
-                cr.set_line_width(2.0);
-                sh.path(cr);
-                let _ = cr.stroke();
-            }
-            Decor::Fill(sh) => {
-                let (r, g, b, a) = rgba(&fg, 0.25);
-                cr.set_source_rgba(r, g, b, a);
-                sh.path(cr);
-                let _ = cr.fill();
-            }
+fn raster(view: View, dark: bool, led: Option<usize>, w: i32, h: i32) -> Option<Pixbuf> {
+    let mut bytes = glib::Bytes::from_static(svg_bytes(view, dark));
+    if let (View::Front, Some(n)) = (view, led) {
+        // Light the LED of the active profile by recolouring its element.
+        let d = usize::from(dark);
+        let svg = String::from_utf8_lossy(&bytes).replace(
+            &format!("fill=\"{}\" id=\"led-{}\"", LED_OFF[d], n + 1),
+            &format!("fill=\"{}\" id=\"led-{}\"", LED_ON[d], n + 1),
+        );
+        bytes = glib::Bytes::from_owned(svg.into_bytes());
+    }
+    let stream = gio::MemoryInputStream::from_bytes(&bytes);
+    match Pixbuf::from_stream_at_scale(&stream, w, h, true, gio::Cancellable::NONE) {
+        Ok(p) => Some(p),
+        Err(e) => {
+            eprintln!("cannot render the controller illustration (is the SVG loader of gdk-pixbuf installed?): {e}");
+            None
         }
     }
+}
 
-    cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
-    for hsp in &v.hotspots {
-        let selected = st.selected == Some(hsp.button);
-        let hover = st.interactive && st.hover == Some(hsp.button);
-        let lit = st.highlight.contains(&hsp.button);
-        // Base
-        let base = if selected {
-            (accent.0, accent.1, accent.2, 1.0)
-        } else if lit {
-            (accent.0, accent.1, accent.2, 0.55)
-        } else if hover {
-            (accent.0, accent.1, accent.2, 0.4)
-        } else {
-            rgba(&fg, 0.16)
-        };
-        cr.set_source_rgba(base.0, base.1, base.2, base.3);
-        hsp.shape.path(cr);
-        let _ = cr.fill_preserve();
-        let edge = if selected || lit || hover { (accent.0, accent.1, accent.2, 1.0) } else { rgba(&fg, 0.5) };
-        cr.set_source_rgba(edge.0, edge.1, edge.2, edge.3);
-        cr.set_line_width(1.5);
-        let _ = cr.stroke();
+fn draw(area: &gtk::DrawingArea, cr: &cairo::Context, w: i32, h: i32, st: &mut ArtState) {
+    let dark = adw::StyleManager::default().is_dark();
+    let accent = if dark { ACCENT_DARK } else { ACCENT_LIGHT };
+    let (vw, vh) = st.art.view(st.view).size;
+    let k = (f64::from(w) / vw).min(f64::from(h) / vh);
+    if k <= 0.0 {
+        return;
+    }
+    let sf = area.scale_factor().max(1);
+    let (pw, ph) = (((vw * k) * f64::from(sf)).round() as i32, ((vh * k) * f64::from(sf)).round() as i32);
+    let led = if st.view == View::Front { st.active_profile } else { None };
+    let key = (st.view, dark, led, pw, ph);
+    if st.cache.as_ref().is_none_or(|(k, _)| *k != key) {
+        st.cache = Some((key, raster(st.view, dark, led, pw, ph)));
+    }
+    let (ox, oy) = ((f64::from(w) - vw * k) / 2.0, (f64::from(h) - vh * k) / 2.0);
+    cr.save().ok();
+    cr.translate(ox, oy);
+    if let Some((_, Some(pb))) = &st.cache {
+        cr.save().ok();
+        cr.scale(1.0 / f64::from(sf), 1.0 / f64::from(sf));
+        cr.set_source_pixbuf(pb, 0.0, 0.0);
+        let _ = cr.paint();
+        cr.restore().ok();
+    }
+    cr.scale(k, k);
+    let px = 1.0 / k;
+    if let (View::Front, Some(n)) = (st.view, st.active_profile)
+        && let Some((x, y)) = PROFILE_LEDS.get(n)
+    {
+        // A soft glow around the lit LED.
+        cr.arc(*x, *y, 11.0, 0.0, std::f64::consts::TAU);
+        cr.set_source_rgba(accent.0, accent.1, accent.2, 0.30);
+        let _ = cr.fill();
+    }
 
-        if !hsp.label.is_empty() {
-            let (bx, by, bw, bh) = hsp.shape.bbox();
-            let size = if hsp.label.len() > 1 { 9.0 } else { 11.0 };
-            cr.set_font_size(size);
-            if let Ok(ext) = cr.text_extents(hsp.label) {
-                if selected {
-                    cr.set_source_rgb(1.0, 1.0, 1.0);
-                } else {
-                    let (r, g, b, a) = rgba(&fg, 0.85);
-                    cr.set_source_rgba(r, g, b, a);
-                }
-                cr.move_to(bx + bw / 2.0 - ext.width() / 2.0 - ext.x_bearing(), by + bh / 2.0 - ext.height() / 2.0 - ext.y_bearing());
-                let _ = cr.show_text(hsp.label);
-            }
-        }
-        if st.changed.contains(&hsp.button) {
-            let (bx, by, bw, _) = hsp.shape.bbox();
-            cr.set_source_rgb(0.96, 0.62, 0.07);
-            cr.new_sub_path();
-            cr.arc(bx + bw - 1.0, by + 1.0, 4.0, 0.0, std::f64::consts::TAU);
+    let v = st.art.view(st.view);
+    let ring = |button: Button, alpha_fill: f64, cr: &cairo::Context| {
+        for hsp in v.hotspots.iter().filter(|h| h.button == button && h.visual) {
+            hsp.shape.path(cr);
+            cr.set_source_rgba(accent.0, accent.1, accent.2, alpha_fill);
             let _ = cr.fill_preserve();
-            cr.set_source_rgba(bg.0, bg.1, bg.2, 1.0);
-            cr.set_line_width(1.2);
+            cr.set_source_rgba(accent.0, accent.1, accent.2, 1.0);
+            cr.set_line_width(3.0 * px);
+            let _ = cr.stroke();
+        }
+    };
+    for b in &st.highlight {
+        ring(*b, 0.30, cr);
+    }
+    if let Some(b) = st.hover.filter(|b| st.interactive && st.selected != Some(*b)) {
+        ring(b, 0.18, cr);
+    }
+    if let Some(b) = st.selected {
+        ring(b, 0.38, cr);
+    }
+    for b in &st.changed {
+        if let Some(hsp) = v.spot(*b) {
+            let (bx, by, bw, _) = hsp.shape.bbox();
+            let (cx, cy) = (bx + bw - 2.0 * px * 3.0, by + 2.0 * px * 3.0);
+            cr.new_sub_path();
+            cr.arc(cx, cy, 6.0 * px, 0.0, std::f64::consts::TAU);
+            cr.set_source_rgb(0.96, 0.62, 0.07);
+            let _ = cr.fill_preserve();
+            let bg = if dark { 0.15 } else { 1.0 };
+            cr.set_source_rgb(bg, bg, bg);
+            cr.set_line_width(1.5 * px);
             let _ = cr.stroke();
         }
     }
+    cr.restore().ok();
 
     if st.interactive && area.has_focus() && st.selected.is_none() {
-        let (r, g, b, a) = rgba(&fg, 0.4);
-        cr.set_source_rgba(r, g, b, a);
+        let fg = area.color();
+        cr.set_source_rgba(f64::from(fg.red()), f64::from(fg.green()), f64::from(fg.blue()), 0.4);
         cr.set_line_width(2.0);
-        cr.rectangle(1.0, 1.0, WIDTH - 2.0, HEIGHT - 2.0);
+        cr.rectangle(1.0, 1.0, f64::from(w) - 2.0, f64::from(h) - 2.0);
         let _ = cr.stroke();
     }
 }
@@ -537,76 +596,97 @@ fn draw(area: &gtk::DrawingArea, cr: &cairo::Context, w: i32, h: i32, st: &ArtSt
 mod tests {
     use super::*;
 
+    const VIEWS: [View; 3] = [View::Front, View::Back, View::Top];
+
     #[test]
-    fn every_button_has_a_hotspot_in_some_view() {
+    fn every_button_has_a_key_in_some_view() {
         let art = art_for("ultimate2");
         for b in Button::ALL {
-            assert!(
-                art.front.spot(b).is_some() || art.back.spot(b).is_some(),
-                "{b:?} has no hotspot"
-            );
+            assert!(VIEWS.iter().any(|v| art.view(*v).spot(b).is_some()), "{b:?} has no hotspot");
         }
     }
 
     #[test]
-    fn hotspots_are_inside_the_canvas_and_do_not_overlap() {
+    fn hotspots_are_inside_their_view() {
         let art = art_for("ultimate2");
-        for v in [&art.front, &art.back] {
-            for (i, a) in v.hotspots.iter().enumerate() {
-                let (x, y, w, h) = a.shape.bbox();
-                assert!(x >= 0.0 && y >= 0.0 && x + w <= WIDTH && y + h <= HEIGHT, "{:?} outside", a.button);
-                let (cx, cy) = a.shape.centre();
-                for b in &v.hotspots[i + 1..] {
-                    assert!(!b.shape.contains(cx, cy), "{:?} covers the centre of {:?}", b.button, a.button);
-                    let (bx, by) = b.shape.centre();
-                    assert!(!a.shape.contains(bx, by), "{:?} covers the centre of {:?}", a.button, b.button);
-                }
+        for v in VIEWS {
+            let va = art.view(v);
+            assert!(!va.hotspots.is_empty());
+            for h in &va.hotspots {
+                let (x, y, w, hh) = h.shape.bbox();
+                assert!(x >= 0.0 && y >= 0.0 && x + w <= va.size.0 && y + hh <= va.size.1, "{:?} outside {}", h.button, v.name());
             }
         }
     }
 
     #[test]
-    fn clicking_the_centre_hits_the_button() {
+    fn clicking_the_centre_of_a_key_hits_it() {
+        // Keys are listed after the shapes that contain them (stick ring, trigger body), and hit
+        // testing runs backwards, so a key's centre belongs to the key, not to a container.
+        // The bumpers are the exception: a bumper polygon is partly hidden by its trigger in the
+        // back view, so only its own visible part counts.
         let art = art_for("ultimate2");
-        for v in [&art.front, &art.back] {
-            for h in &v.hotspots {
+        for v in VIEWS {
+            let va = art.view(v);
+            for h in va.hotspots.iter().filter(|h| h.visual && !matches!(h.shape, Shape::Polygon(_))) {
                 let (x, y) = h.shape.centre();
-                assert_eq!(v.hit(x, y), Some(h.button));
+                assert_eq!(va.hit(x, y), Some(h.button), "{:?} in {}", h.button, v.name());
             }
-            assert_eq!(v.hit(1.0, 1.0), None);
+            assert_eq!(va.hit(1.0, 1.0), None);
         }
     }
 
     #[test]
-    fn back_view_mirrors_the_shoulders_and_puts_right_paddle_on_the_left() {
-        let art = art_for("ultimate2");
-        let lb_front = art.front.spot(Button::Lb).unwrap().shape.centre().0;
-        let lb_back = art.back.spot(Button::Lb).unwrap().shape.centre().0;
-        assert!((lb_front + lb_back - WIDTH).abs() < 1e-9);
-        assert!(art.back.spot(Button::P1).unwrap().shape.centre().0 < WIDTH / 2.0);
-        assert!(art.back.spot(Button::P2).unwrap().shape.centre().0 > WIDTH / 2.0);
+    fn the_stick_ring_selects_its_stick() {
+        let front = &art_for("ultimate2").front;
+        let ring = front.hotspots.iter().find(|h| !h.visual && h.button == Button::L3).expect("ring");
+        let Shape::Circle { cx, cy, r } = ring.shape else { panic!("ring is a circle") };
+        assert_eq!(front.hit(cx + r * 0.9, cy), Some(Button::L3));
     }
 
     #[test]
-    fn arrow_navigation_follows_the_layout() {
-        let v = &art_for("ultimate2").front;
-        assert_eq!(v.neighbour(Button::A, Dir::Up), Some(Button::Y));
-        assert!(v.neighbour(Button::A, Dir::Left).is_some());
-        assert_eq!(v.neighbour(Button::Up, Dir::Down), Some(Button::Down));
-        assert_eq!(v.neighbour(Button::Lb, Dir::Up), Some(Button::Lt));
-        // Every hotspot can be reached from the first by arrows (no dead islands).
-        let mut seen = HashSet::from([v.hotspots[0].button]);
-        let mut todo = vec![v.hotspots[0].button];
-        while let Some(b) = todo.pop() {
-            for d in [Dir::Left, Dir::Right, Dir::Up, Dir::Down] {
-                if let Some(n) = v.neighbour(b, d)
-                    && seen.insert(n)
-                {
-                    todo.push(n);
+    fn extra_buttons_map_to_the_paddles_and_the_top_edge() {
+        // P1 = right paddle (PR), P2 = left (PL), P3 = L4, P4 = R4; the back is seen from behind,
+        // so the player's right paddle is on the left of the picture.
+        let art = art_for("ultimate2");
+        let x = |v: View, b: Button| art.view(v).spot(b).unwrap().shape.centre().0;
+        assert!(x(View::Back, Button::P1) < x(View::Back, Button::P2));
+        assert!(x(View::Top, Button::P3) < x(View::Top, Button::P4));
+        assert!(art.front.spot(Button::P1).is_none() && art.top.spot(Button::P3).is_some());
+        assert!(art.front.spot(Button::Lt).is_none() && art.back.spot(Button::Lt).is_some());
+    }
+
+    #[test]
+    fn decorative_elements_are_not_inputs() {
+        assert_eq!(button_for_id("btn-star"), None);
+        assert_eq!(button_for_id("btn-profile"), None);
+    }
+
+    #[test]
+    fn polygon_hit_test_is_even_odd() {
+        let sq = Shape::Polygon(vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
+        assert!(sq.contains(5.0, 5.0) && !sq.contains(11.0, 5.0) && !sq.contains(5.0, -1.0));
+    }
+
+    #[test]
+    fn arrow_navigation_reaches_every_key_of_the_front_and_top() {
+        let art = art_for("ultimate2");
+        assert_eq!(art.front.neighbour(Button::A, Dir::Up), Some(Button::Y));
+        for v in [&art.front, &art.top, &art.back] {
+            let first = v.hotspots.iter().find(|h| h.visual).unwrap().button;
+            let mut seen = HashSet::from([first]);
+            let mut todo = vec![first];
+            while let Some(b) = todo.pop() {
+                for d in [Dir::Left, Dir::Right, Dir::Up, Dir::Down] {
+                    if let Some(n) = v.neighbour(b, d)
+                        && seen.insert(n)
+                    {
+                        todo.push(n);
+                    }
                 }
             }
+            let missing: Vec<_> = v.hotspots.iter().filter(|h| h.visual && !seen.contains(&h.button)).map(|h| h.button).collect();
+            assert!(missing.is_empty(), "unreachable by arrows: {missing:?}");
         }
-        let missing: Vec<_> = v.hotspots.iter().filter(|h| !seen.contains(&h.button)).map(|h| h.button).collect();
-        assert!(missing.is_empty(), "unreachable by arrows: {missing:?}");
     }
 }

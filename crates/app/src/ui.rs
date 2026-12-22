@@ -33,7 +33,7 @@ struct OpenDevice {
 struct Shot {
     page: String,
     dark: bool,
-    back: bool,
+    view: Option<String>,
     select: Option<String>,
     dirty: bool,
     apply: bool,
@@ -48,7 +48,7 @@ fn parse_shot() -> Option<Shot> {
     Some(Shot {
         page: get("page").unwrap_or_else(|| "overview".into()),
         dark: get("scheme").as_deref() == Some("dark"),
-        back: get("view").as_deref() == Some("back"),
+        view: get("view"),
         select: get("select"),
         dirty: get("dirty").is_some() || get("apply").is_some(),
         apply: get("apply").is_some(),
@@ -214,6 +214,7 @@ impl Ui {
                 .activatable(true)
                 .build();
             let thumb = Art::new(&d.model, false);
+            thumb.set_active_profile(d.profiles.as_ref().and_then(|p| p.get("active")).and_then(Value::as_u64).map(|n| n as usize));
             thumb.area.set_content_width(104);
             thumb.area.set_content_height(68);
             thumb.area.set_hexpand(false);
@@ -265,7 +266,7 @@ impl Ui {
 
     fn schedule_shot(self: &Rc<Self>) {
         let Some(shot) = self.shot.as_ref() else { return };
-        let (page, back, select, dirty, apply) = (shot.page.clone(), shot.back, shot.select.clone(), shot.dirty, shot.apply);
+        let (page, view, select, dirty, apply) = (shot.page.clone(), shot.view.clone(), shot.select.clone(), shot.dirty, shot.apply);
         let wizard = shot.wizard.clone();
         let ui = self.clone();
         glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
@@ -277,8 +278,13 @@ impl Ui {
                         e.mark();
                     }
                 }
-                if let Some((art, back_btn)) = p.view.ctl.buttons_art.borrow().as_ref() {
-                    back_btn.set_active(back);
+                if let Some((art, toggles)) = p.view.ctl.buttons_art.borrow().as_ref() {
+                    let idx = match view.as_deref() {
+                        Some("back") => 1,
+                        Some("top") => 2,
+                        _ => 0,
+                    };
+                    toggles[idx].set_active(true);
                     let sel = select.as_deref().and_then(|n| {
                         eightbitdo_proto::profile::Button::ALL.iter().copied().find(|b| format!("{b:?}") == n)
                     });

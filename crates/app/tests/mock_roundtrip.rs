@@ -200,7 +200,7 @@ fn state_event_carries_the_profile_summary() {
     let s = Server::start();
     let st = s.ok(vec!["status".into()]);
     let d = &st["devices"][0];
-    assert!(d["profiles"]["valid"].is_array());
+    assert!(d["profiles"]["names"].is_array() && d["profiles"]["active"].is_number());
 }
 
 #[test]
@@ -238,4 +238,25 @@ fn reset_clears_everything_but_needs_the_confirm_flag() {
     let l = c::parse_profile_list(&s.ok(c::profile_list())).unwrap();
     assert!(l.slots.iter().all(|s| !s.valid));
     assert_eq!(c::parse_led(&s.ok(c::led_get())).unwrap(), LedEffect::Dynamic);
+}
+
+#[test]
+fn empty_slot_is_created_from_the_factory_default_with_the_edit_merged_in() {
+    // Why: a fresh controller has no profile. The app must not lock its pages; the first Apply
+    // creates "Profile N" from the default (the daemon refuses `settings set` on an empty slot).
+    let s = Server::start();
+    s.ok(c::profile_delete(1));
+    assert_eq!(s.code(c::settings_set(1, &model::rumble_patch(2, 3))), "bad_args");
+
+    let mut v = serde_json::to_value(model::default_slot(1)).unwrap();
+    model::merge_patch(&mut v, &model::rumble_patch(2, 3));
+    let slot: Slot = serde_json::from_value(v).unwrap();
+    s.ok(c::profile_set(1, &slot));
+
+    let l = c::parse_profile_list(&s.ok(c::profile_list())).unwrap();
+    assert!(l.slots[1].valid);
+    assert_eq!(l.slots[1].name.as_deref(), Some("Profile 2"));
+    let got = c::parse_profile_get(&s.ok(c::profile_get(1))).unwrap();
+    assert_eq!(got.map.get(eightbitdo_proto::profile::Button::A), Output::B, "factory mapping");
+    assert_eq!(eightbitdo_proto::profile::Rumble::value_to_level(got.rumble.right), 3);
 }

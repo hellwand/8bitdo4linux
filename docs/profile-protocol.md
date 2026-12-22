@@ -133,6 +133,11 @@ calibration lives on the second chip and is not touched. Result:
 ## Open points
 
 1. A/B and X/Y naming of the output masks (0x1000 "B", 0x2000 "A") is the app's naming; one evdev test settles it. [?]
+   The desktop app shows the vendor's factory table (button A sends code "B", and so on) as identity:
+   it displays code "B" as "A", "A" as "B", "Y" as "X" and "X" as "Y", so an untouched profile reads
+   "A acts as A". The raw names stay in the JSON of the socket commands. If the evdev test shows the
+   masks are named correctly, only `output_label` in `crates/app/src/model.rs` changes. Turbo targets and the
+   P1..P4 to paddle pairing (P1 = right back paddle, P2 = left, P3 = L4, P4 = R4) are untested.
 2. `07 00/01`, `14`: whether they only bracket/select or change device state. [H]
 3. Macro upload was never captured: erase/write wrapping, ack format of `03 01`, padding byte. [H]
 4. Feature bits other than 0x1, 0x8, 0x80 are unconfirmed; Turbo/Swap output values are untested. [H]
