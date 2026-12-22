@@ -1385,7 +1385,7 @@ fn profiles(ctl: &Rc<Ctl>) -> gtk::Widget {
                     n => format!("{n} macros"),
                 });
             } else {
-                parts.push("Factory defaults until you set it up".to_owned());
+                parts.push("Starts from the factory default when you set it up".to_owned());
             }
             r.row.set_subtitle(&parts.join(" \u{b7} "));
             r.check.set_opacity(if active { 1.0 } else { 0.0 });

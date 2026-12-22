@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-23
+
 ### Added
 
 - Overview shows the active profile (or "Factory default"); it follows the controller's own profile
@@ -73,7 +75,8 @@ All notable changes to this project are documented in this file. The format foll
 
 - `profile list` shows a slot with a profile but no name as "(no name)", not "(empty)".
 - The Lighting page follows the controller's star button: the daemon reads the LED effect with the
-  active profile every few seconds while the app is open. The controller's "off" (6, its colour
+  active profile every few seconds while the app is open. Not checked on the hardware yet: that
+  the extra read still lets the controller power off on its own (the profile read alone does). The controller's "off" (6, its colour
   variant's value) reads as Off instead of an unknown value.
 - Calibration needs the USB cable: over the 2.4 GHz dongle the controller's answer to "save" never
   arrives (seen on the hardware; over the cable the same calibration saved), so the wizard asks for
