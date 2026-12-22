@@ -202,3 +202,40 @@ fn state_event_carries_the_profile_summary() {
     let d = &st["devices"][0];
     assert!(d["profiles"]["valid"].is_array());
 }
+
+#[test]
+fn calibration_session_blocks_other_commands_and_ends_on_save_or_abort() {
+    let s = Server::start();
+    let mut stages = Vec::new();
+    let v = client::request(&s.path, 5, &c::calibrate_start(c::CalTarget::Both), &mut |p| stages.push(p.stage)).unwrap();
+    assert!(c::parse_calibrate_started(&v).is_ok());
+    assert_eq!(stages, [Some("centering".to_string())]);
+    let st = s.ok(vec!["status".into()]);
+    assert_eq!(st["devices"][0]["calibration"]["target"], "both");
+    assert!(st["devices"][0]["calibration"]["since"].is_number());
+    assert_eq!(s.code(c::profile_list()), "device_busy");
+    assert_eq!(s.code(c::calibrate_start(c::CalTarget::Sticks)), "device_busy");
+    assert!(c::parse_calibrate_saved(&s.ok(c::calibrate_save())));
+    assert!(s.call(c::profile_list()).is_ok());
+    assert!(s.ok(vec!["status".into()])["devices"][0]["calibration"].is_null());
+    // abort ends the session without saving; save afterwards is refused
+    s.ok(c::calibrate_start(c::CalTarget::Triggers));
+    s.ok(c::calibrate_abort());
+    assert_eq!(s.code(c::calibrate_save()), "bad_args");
+    assert_eq!(s.code(vec!["calibrate".into(), "start".into(), "everything".into()]), "bad_args");
+}
+
+#[test]
+fn reset_clears_everything_but_needs_the_confirm_flag() {
+    let s = Server::start();
+    s.ok(c::macro_upload(&c::upload_request(0, 0, "m", Output::P1, jump())));
+    assert_eq!(s.code(vec!["reset".into()]), "bad_args");
+    let mut events = 0;
+    let v = client::request(&s.path, 9, &c::reset(), &mut |_| events += 1).unwrap();
+    let r = c::parse_reset(&v).unwrap();
+    assert_eq!((r.slots_cleared, r.macros_erased, r.verified), (3, 1, true));
+    assert!(events >= 3);
+    let l = c::parse_profile_list(&s.ok(c::profile_list())).unwrap();
+    assert!(l.slots.iter().all(|s| !s.valid));
+    assert_eq!(c::parse_led(&s.ok(c::led_get())).unwrap(), LedEffect::Dynamic);
+}

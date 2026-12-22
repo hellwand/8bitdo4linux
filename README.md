@@ -83,6 +83,24 @@ triggers, press the combo again briefly.
 (details in docs/profile-protocol.md); it uses only normal profile writes, never the firmware's
 factory commands.
 
+## Desktop app
+
+`8bitdo4linux-app` (GTK4 + libadwaita) is a client of the daemon socket. It lists the connected
+controllers and, per controller, edits the three profiles: button mapping (click a button on the
+controller picture), sticks and triggers, vibration, lighting, motion control and macros (import of
+the vendor app's `.ini` files). It can also calibrate sticks and triggers, test vibration and reset
+the controller. Settings pages are edited locally and written with **Apply** (or dropped with
+**Revert**); a dot in the sidebar marks unsaved changes.
+
+To try it without hardware or root, run the mock daemon, which keeps a profile set in memory:
+
+```
+EIGHTBITDO4LINUX_SOCKET=/tmp/mock.sock cargo run -p eightbitdo4linux-app --example mock_daemon
+EIGHTBITDO4LINUX_SOCKET=/tmp/mock.sock cargo run -p eightbitdo4linux-app --bin 8bitdo4linux-app
+```
+
+![Buttons page](docs/screenshots/buttons.png)
+
 ## Install (Arch)
 
 ```
@@ -96,6 +114,7 @@ upower -e | grep -i hid; upower -i <that path>
 
 - `crates/proto`: pure protocol (framing, CRC-16/MODBUS, command builders, reply parsers), no I/O
 - `crates/daemon`: the `8bitdo4linux` binary (daemon, socket, CLI, uhid, hidraw, logind)
+- `crates/app`: the `8bitdo4linux-app` desktop app and a mock daemon (`examples/mock_daemon.rs`)
 - `packaging/`: systemd unit, udev rule, PKGBUILD
 
 ## Attribution

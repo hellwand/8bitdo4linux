@@ -515,6 +515,7 @@ fn draw(area: &gtk::DrawingArea, cr: &cairo::Context, w: i32, h: i32, st: &ArtSt
         if st.changed.contains(&hsp.button) {
             let (bx, by, bw, _) = hsp.shape.bbox();
             cr.set_source_rgb(0.96, 0.62, 0.07);
+            cr.new_sub_path();
             cr.arc(bx + bw - 1.0, by + 1.0, 4.0, 0.0, std::f64::consts::TAU);
             let _ = cr.fill_preserve();
             cr.set_source_rgba(bg.0, bg.1, bg.2, 1.0);

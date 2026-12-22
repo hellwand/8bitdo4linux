@@ -59,9 +59,8 @@ impl ScaleRow {
         let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, min, max, 1.0);
         scale.set_digits(0);
         scale.set_draw_value(false);
-        scale.set_hexpand(true);
         scale.set_valign(gtk::Align::Center);
-        scale.set_width_request(150);
+        scale.set_width_request(200);
         scale.update_property(&[gtk::accessible::Property::Label(title)]);
         let label = gtk::Label::builder().width_chars(5).xalign(1.0).css_classes(["numeric", "dim-label"]).build();
         let row = plain_row(title, subtitle);
@@ -222,7 +221,7 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
     bp.add_setter(&right, "width-request", Some(&(-1i32).to_value()));
     bin.add_breakpoint(bp);
     bin.set_child(Some(&scroll));
-    *ctl.buttons_art.borrow_mut() = Some(art.clone());
+    *ctl.buttons_art.borrow_mut() = Some((art.clone(), back.clone()));
 
     // Refresh everything that shows the mapping.
     let refresh_all: Rc<dyn Fn()> = {
@@ -372,6 +371,21 @@ fn sticks(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
     for g in [&gl, &gr, &gs, &gt] {
         pp.add(g);
     }
+    let gc = group("Calibration", "Fixes drifting sticks or triggers that do not reach 100 %. Replaces the factory calibration.");
+    let cal = plain_row("Calibrate sticks and triggers", "A guided procedure, takes about a minute.");
+    let cal_btn = gtk::Button::builder().label("Start\u{2026}").valign(gtk::Align::Center).build();
+    cal.add_suffix(&cal_btn);
+    cal.set_activatable_widget(Some(&cal_btn));
+    gc.add(&cal);
+    pp.add(&gc);
+    {
+        let c = Rc::downgrade(ctl);
+        cal_btn.connect_clicked(move |_| {
+            if let Some(c) = c.upgrade() {
+                crate::calibrate::open(&c);
+            }
+        });
+    }
 
     let w = Rc::new((ls_s, ls_e, rs_s, rs_e, lt_s, lt_e, rt_s, rt_e, lx, ly, rx, ry, swap_sticks, swap_trig));
     let w1 = w.clone();
@@ -446,6 +460,10 @@ fn sticks(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
 fn vibration(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
     let page = EditPage::new(ctl, "vibration");
     let pp = adw::PreferencesPage::new();
+    let (card, _art) = art_card(ctl, &[]);
+    let g0 = group("", "");
+    g0.add(&card);
+    pp.add(&g0);
     let g = group("Strength", "Per motor, from off to the strongest setting.");
     let left = ScaleRow::new(&page, "Left motor", "The larger motor: deep rumble.", 0.0, 5.0, level);
     let right = ScaleRow::new(&page, "Right motor", "The smaller motor: fine buzz.", 0.0, 5.0, level);
@@ -506,6 +524,10 @@ fn vibration(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
 fn lighting(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
     let page = EditPage::new(ctl, "lighting");
     let pp = adw::PreferencesPage::new();
+    let (card, _art) = art_card(ctl, &[]);
+    let g0 = group("", "");
+    g0.add(&card);
+    pp.add(&g0);
     let g = group("Effect", "");
     let names: Vec<&str> = model::LED_CHOICES.iter().map(|(_, n, _)| *n).collect();
     let effect = combo_row("Lighting effect", model::LED_CHOICES[0].2, &names);
@@ -653,6 +675,69 @@ fn motion(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
         },
     );
     pp
+}
+
+// ---------------------------------------------------------------------------------------------
+// Maintenance (on the overview): calibration and reset
+
+pub fn maintenance(ctl: &Rc<Ctl>) -> adw::PreferencesGroup {
+    let g = group("Maintenance", "");
+    let cal = plain_row("Calibrate sticks and triggers", "Fixes drift or triggers that do not reach 100 %.");
+    let cal_btn = gtk::Button::builder().label("Calibrate\u{2026}").valign(gtk::Align::Center).build();
+    cal.add_suffix(&cal_btn);
+    cal.set_activatable_widget(Some(&cal_btn));
+    let reset = plain_row("Reset to defaults", "Clears all profiles, macros, motion and lighting. Stick calibration is kept.");
+    let reset_btn = gtk::Button::builder().label("Reset\u{2026}").valign(gtk::Align::Center).css_classes(["destructive-action"]).build();
+    reset.add_suffix(&reset_btn);
+    reset.set_activatable_widget(Some(&reset_btn));
+    g.add(&cal);
+    g.add(&reset);
+    let c = Rc::downgrade(ctl);
+    cal_btn.connect_clicked(move |_| {
+        if let Some(c) = c.upgrade() {
+            crate::calibrate::open(&c);
+        }
+    });
+    let c = Rc::downgrade(ctl);
+    reset_btn.connect_clicked(move |_| {
+        if let Some(c) = c.upgrade() {
+            reset_dialog(&c);
+        }
+    });
+    g
+}
+
+fn reset_dialog(ctl: &Rc<Ctl>) {
+    if !guarded(ctl) {
+        return;
+    }
+    let c = ctl.clone();
+    confirm_dialog(
+        ctl,
+        "Reset to defaults?",
+        "Reset all profiles, macros, motion and lighting? Stick calibration is not changed. This cannot be undone.",
+        "Reset",
+        true,
+        move || {
+            c.run("Resetting the controller", vec![commands::reset()], true, |ctl, res| {
+                match res.into_iter().next() {
+                    Some(Ok(v)) => {
+                        let msg = match commands::parse_reset(&v) {
+                            Ok(r) if r.verified => {
+                                format!("Controller reset: {} profiles cleared, {} macros erased.", r.slots_cleared, r.macros_erased)
+                            }
+                            Ok(_) => "Controller reset, but reading it back did not confirm every value.".to_owned(),
+                            Err(_) => "Controller reset.".to_owned(),
+                        };
+                        ctl.toast(&msg);
+                        ctl.load(true);
+                    }
+                    Some(Err(e)) => ctl.toast_error(&e),
+                    None => {}
+                }
+            });
+        },
+    );
 }
 
 // ---------------------------------------------------------------------------------------------

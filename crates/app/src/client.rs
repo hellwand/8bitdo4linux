@@ -49,6 +49,16 @@ pub struct Device {
     /// notice changes, e.g. the active slot switched on the controller.
     #[serde(default)]
     pub profiles: Option<Value>,
+    /// Calibration session in progress (`null` when none).
+    #[serde(default)]
+    pub calibration: Option<Calibration>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Calibration {
+    pub target: String,
+    #[serde(default)]
+    pub since: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -92,6 +102,8 @@ pub enum Frame {
 pub struct Progress {
     pub id: Option<u64>,
     pub message: Option<String>,
+    /// Named stage of a multi-stage command (`calibrate start`: "centering").
+    pub stage: Option<String>,
     pub done: Option<u64>,
     pub total: Option<u64>,
 }
@@ -119,6 +131,7 @@ pub fn parse_line(line: &str) -> Result<Frame, String> {
             return Ok(Frame::Progress(Progress {
                 id: obj.get("id").and_then(Value::as_u64),
                 message: obj.get("message").and_then(Value::as_str).map(str::to_owned),
+                stage: obj.get("stage").and_then(Value::as_str).map(str::to_owned),
                 done: obj.get("done").and_then(Value::as_u64),
                 total: obj.get("total").and_then(Value::as_u64),
             }));
@@ -419,9 +432,15 @@ mod tests {
         assert_eq!(parse_line(r#"{"event":"future","id":3}"#).unwrap(), Frame::OtherEvent("future".into()));
         assert_eq!(
             parse_line(r#"{"event":"progress","id":3,"message":"Writing","done":2,"total":8}"#).unwrap(),
-            Frame::Progress(Progress { id: Some(3), message: Some("Writing".into()), done: Some(2), total: Some(8) })
+            Frame::Progress(Progress { id: Some(3), message: Some("Writing".into()), done: Some(2), total: Some(8), ..Default::default() })
         );
         assert_eq!(parse_line(r#"{"event":"progress","id":3}"#).unwrap(), Frame::Progress(Progress { id: Some(3), ..Default::default() }));
+    }
+
+    #[test]
+    fn stage_progress_is_parsed() {
+        let f = parse_line(r#"{"event":"progress","id":9,"stage":"centering"}"#).unwrap();
+        assert_eq!(f, Frame::Progress(Progress { id: Some(9), stage: Some("centering".into()), ..Default::default() }));
     }
 
     #[test]

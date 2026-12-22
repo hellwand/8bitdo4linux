@@ -67,6 +67,73 @@ pub fn rumble_test(left: u8, right: u8, ms: u32) -> Args {
     vec!["rumble".into(), "test".into(), left.to_string(), right.to_string(), ms.to_string()]
 }
 
+/// Factory reset of profiles, macros, motion and lighting (not the stick calibration).
+pub fn reset() -> Args {
+    args(["reset", "--confirm"])
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ResetResult {
+    pub slots_cleared: u32,
+    #[serde(default)]
+    pub led: Option<String>,
+    #[serde(default)]
+    pub macros_erased: u32,
+    #[serde(default)]
+    pub motion: Option<String>,
+    #[serde(default)]
+    pub verified: bool,
+}
+
+pub fn parse_reset(v: &Value) -> Result<ResetResult, String> {
+    ResetResult::deserialize(v).map_err(|e| format!("unexpected reset reply: {e}"))
+}
+
+/// What a calibration session covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CalTarget {
+    Both,
+    Sticks,
+    Triggers,
+}
+
+impl CalTarget {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CalTarget::Both => "both",
+            CalTarget::Sticks => "sticks",
+            CalTarget::Triggers => "triggers",
+        }
+    }
+}
+
+/// May take several seconds; progress events carry `stage` ("centering").
+pub fn calibrate_start(t: CalTarget) -> Args {
+    args(["calibrate", "start", t.as_str()])
+}
+
+pub fn calibrate_save() -> Args {
+    args(["calibrate", "save"])
+}
+
+/// Ends the session without saving.
+pub fn calibrate_abort() -> Args {
+    args(["calibrate", "abort"])
+}
+
+/// `{"stage":"moving","target":"both"}`: true when the session is ready for movement.
+pub fn parse_calibrate_started(v: &Value) -> Result<(), String> {
+    match v.get("stage").and_then(Value::as_str) {
+        Some("moving") => Ok(()),
+        other => Err(format!("unexpected calibration stage {other:?}")),
+    }
+}
+
+/// `{"saved":true,"target":"both"}`
+pub fn parse_calibrate_saved(v: &Value) -> bool {
+    v.get("saved").and_then(Value::as_bool).unwrap_or(false)
+}
+
 /// The optional `--device <id>` pair. The contract omits where it goes; assumption: appended.
 /// Only used when more than one controller is connected.
 pub fn with_device(mut a: Args, device: Option<&str>) -> Args {
@@ -186,6 +253,28 @@ mod tests {
         assert_eq!(led_get(), ["settings", "led", "get"]);
         assert_eq!(macro_read(0, 3), ["macro", "read", "0", "3"]);
         assert_eq!(rumble_test(128, 128, 500), ["rumble", "test", "128", "128", "500"]);
+    }
+
+    #[test]
+    fn reset_request_and_reply() {
+        assert_eq!(reset(), ["reset", "--confirm"]);
+        let r = parse_reset(&json!({"slots_cleared":3,"led":"Dynamic","macros_erased":2,"motion":"off","verified":true})).unwrap();
+        assert_eq!((r.slots_cleared, r.macros_erased, r.verified), (3, 2, true));
+        assert_eq!(r.led.as_deref(), Some("Dynamic"));
+        assert!(parse_reset(&json!({})).is_err());
+    }
+
+    #[test]
+    fn calibration_requests_and_replies() {
+        assert_eq!(calibrate_start(CalTarget::Both), ["calibrate", "start", "both"]);
+        assert_eq!(calibrate_start(CalTarget::Sticks), ["calibrate", "start", "sticks"]);
+        assert_eq!(calibrate_start(CalTarget::Triggers), ["calibrate", "start", "triggers"]);
+        assert_eq!(calibrate_save(), ["calibrate", "save"]);
+        assert_eq!(calibrate_abort(), ["calibrate", "abort"]);
+        assert!(parse_calibrate_started(&json!({"stage":"moving","target":"both"})).is_ok());
+        assert!(parse_calibrate_started(&json!({"stage":"centering"})).is_err());
+        assert!(parse_calibrate_saved(&json!({"saved":true,"target":"both"})));
+        assert!(!parse_calibrate_saved(&json!({"saved":false})));
     }
 
     #[test]

@@ -10,7 +10,7 @@
 //! addressed to it answer `no_device`.
 //! Environment: MOCK_NO_DEVICES=1 empty state, MOCK_DENY=1 access_denied for every client,
 //! MOCK_FAIL_WRITES=1 every write fails with `device_error`, MOCK_NO_PROFILES=1 answers the profile
-//! commands with `unknown_command` (an old daemon), MOCK_SLOW_MS=n pause per progress step.
+//! commands with `unknown_command` (an old daemon), MOCK_SLOW_MS=n pause per progress step, MOCK_CAL_MS=n centering time, MOCK_CAL_LIMIT=s session limit.
 
 use eightbitdo_proto::macros::{MAX_STEPS, MacroUpload};
 use eightbitdo_proto::plan::{self, Diff};
@@ -36,6 +36,8 @@ pub struct Mock {
     pub led: LedEffect,
     /// Step counts per (slot, index) of uploaded macros.
     pub macro_steps: HashMap<(usize, usize), Value>,
+    /// Calibration session: target and start (unix seconds).
+    pub calibration: Option<(String, u64)>,
 }
 
 const DEVICE_ID: &str = "410F57A651";
@@ -73,7 +75,7 @@ impl Default for Mock {
 
 impl Mock {
     pub fn new() -> Mock {
-        Mock { config: fixture(), led: LedEffect::Hotwheel, macro_steps: HashMap::new() }
+        Mock { config: fixture(), led: LedEffect::Hotwheel, macro_steps: HashMap::new(), calibration: None }
     }
 
     fn slot_index(s: &str) -> Result<usize, Fail> {
@@ -86,6 +88,25 @@ impl Mock {
             return 0;
         }
         slot.macros.records.iter().filter(|r| r.max_steps > 0 && r.max_steps != 0xFFFF).count()
+    }
+
+    fn now() -> u64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    }
+
+    /// The daemon ends a session after 120 s without save (MOCK_CAL_LIMIT overrides, for tests).
+    pub fn tick(&mut self) {
+        let limit: u64 = std::env::var("MOCK_CAL_LIMIT").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
+        if self.calibration.as_ref().is_some_and(|(_, since)| Self::now() >= since + limit) {
+            self.calibration = None;
+        }
+    }
+
+    pub fn calibration_json(&self) -> Value {
+        match &self.calibration {
+            Some((t, since)) => json!({"target": t, "since": since}),
+            None => Value::Null,
+        }
     }
 
     pub fn profiles_summary(&self) -> Value {
@@ -149,6 +170,10 @@ impl Mock {
             }
         }
         let a: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.tick();
+        if self.calibration.is_some() && a.first() != Some(&"calibrate") {
+            return Err(("device_busy", "the controller is being calibrated; save or cancel the calibration first".into()));
+        }
         if std::env::var_os("MOCK_NO_PROFILES").is_some() && matches!(a.first(), Some(&("profile" | "settings" | "macro" | "rumble"))) {
             return Err(("unknown_command", format!("unknown command {:?}", a[0])));
         }
@@ -274,6 +299,64 @@ impl Mock {
                     None => Err(bad(format!("no macro {j} in slot {i}"))),
                 }
             }
+            ["reset", "--confirm"] => {
+                if std::env::var_os("MOCK_FAIL_WRITES").is_some() {
+                    return Err(("device_error", "the controller did not acknowledge the write (mock)".into()));
+                }
+                let erased = self.macro_steps.len() as u32;
+                let pause: u64 = std::env::var("MOCK_SLOW_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
+                let steps = ["Clearing profile 1", "Clearing profile 2", "Clearing profile 3", "Erasing macros", "Resetting lighting and motion"];
+                for (i, what) in steps.iter().enumerate() {
+                    progress(json!({"message": what, "done": i, "total": steps.len()}));
+                    std::thread::sleep(Duration::from_millis(pause));
+                }
+                let mut new = self.config.clone();
+                for slot_ref in &mut new.slots {
+                    let mut slot = slot_ref.clone();
+                    slot.marker = Marker::DELETED;
+                    slot.name = Name::BLANK;
+                    slot.map.marker = Marker::DELETED;
+                    for b in Button::ALL {
+                        slot.map.set(b, Output::Disabled);
+                    }
+                    slot.macros.marker = Marker::DELETED;
+                    slot.macros.total_cnt = 0;
+                    for r in &mut slot.macros.records {
+                        r.max_steps = 0;
+                    }
+                    slot.motion.marker = Marker::NOT_ENABLED;
+                    *slot_ref = slot;
+                }
+                new.cur_slot = 3;
+                self.config = new.rebased_on(&self.config);
+                self.macro_steps.clear();
+                self.led = LedEffect::Dynamic;
+                Ok(json!({"slots_cleared": SLOT_COUNT, "led": "Dynamic", "macros_erased": erased, "motion": "off", "verified": true}))
+            }
+            ["calibrate", "start", t] => {
+                if !["both", "sticks", "triggers"].contains(t) {
+                    return Err(bad(format!("unknown calibration target {t:?}; use both, sticks or triggers")));
+                }
+                if self.calibration.is_some() {
+                    return Err(("device_busy", "a calibration is already running".into()));
+                }
+                if std::env::var_os("MOCK_FAIL_WRITES").is_some() {
+                    return Err(("device_error", "the controller did not answer the calibration request (mock)".into()));
+                }
+                progress(json!({"stage": "centering"}));
+                let ms: u64 = std::env::var("MOCK_CAL_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(1500);
+                std::thread::sleep(Duration::from_millis(ms));
+                self.calibration = Some(((*t).to_owned(), Self::now()));
+                Ok(json!({"stage": "moving", "target": t}))
+            }
+            ["calibrate", "save"] => match self.calibration.take() {
+                Some((t, _)) => Ok(json!({"saved": true, "target": t})),
+                None => Err(bad("no calibration in progress")),
+            },
+            ["calibrate", "abort"] => {
+                self.calibration = None;
+                Ok(json!({"aborted": true}))
+            }
             ["rumble", "test", l, r, ms] => {
                 let l: u8 = l.parse().map_err(|_| bad("left strength must be 0..255"))?;
                 let r: u8 = r.parse().map_err(|_| bad("right strength must be 0..255"))?;
@@ -281,7 +364,7 @@ impl Mock {
                 std::thread::sleep(Duration::from_millis(u64::from(ms.min(600))));
                 Ok(json!({"left": l, "right": r, "ms": ms}))
             }
-            ["profile" | "settings" | "macro" | "rumble", ..] => Err(bad(format!("bad arguments for {:?}", a))),
+            ["profile" | "settings" | "macro" | "rumble" | "calibrate" | "reset", ..] => Err(bad(format!("bad arguments for {:?}", a))),
             _ => Err(("unknown_command", format!("unknown command {:?}", a.first().copied().unwrap_or("")))),
         }
     }
@@ -356,7 +439,8 @@ fn state(sh: &Shared) -> Value {
         "id": DEVICE_ID, "model": "ultimate2", "name": "8BitDo Ultimate 2 Wireless",
         "connection": "dongle", "battery_percent": 100u64.saturating_sub(t / 5).max(1),
         "charging": null, "firmware": "1.10", "colour": 1, "hidraw": "/dev/hidraw13",
-        "profiles": sh.mock.profiles_summary()
+        "profiles": sh.mock.profiles_summary(),
+        "calibration": sh.mock.calibration_json()
     })];
     if std::env::var_os("MOCK_SECOND_DEVICE").is_some() || (t / 15) % 2 == 1 && std::env::var_os("MOCK_STABLE").is_none() {
         devices.push(json!({
@@ -430,6 +514,7 @@ pub fn run(listener: UnixListener) {
         loop {
             std::thread::sleep(Duration::from_millis(500));
             let mut sh = bg.lock().unwrap();
+            sh.mock.tick();
             let st = state(&sh);
             if st == last {
                 continue;

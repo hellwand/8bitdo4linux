@@ -117,10 +117,12 @@ pub struct Ctl {
     pub profile: RefCell<Option<Slot>>,
     pub led: RefCell<Option<LedEffect>>,
     /// The interactive illustration of the Buttons page (used by the screenshot helper).
-    pub buttons_art: RefCell<Option<Art>>,
+    pub buttons_art: RefCell<Option<(Art, gtk::ToggleButton)>>,
     pub edit_pages: RefCell<Vec<Rc<EditPage>>>,
     /// Called after every (re)load of the profile data.
     pub listeners: RefCell<Vec<Hook>>,
+    /// The controller disappeared from the state (set by the window).
+    pub gone: Cell<bool>,
     busy: Cell<bool>,
     slot_chosen: Cell<bool>,
     syncing: Cell<bool>,
@@ -160,7 +162,7 @@ impl Ctl {
         self.list.borrow().as_ref().and_then(|l| l.slots.get(self.slot.get())).is_some_and(|s| s.valid)
     }
 
-    fn device_arg(&self) -> Option<String> {
+    pub fn device_arg(&self) -> Option<String> {
         self.multi.get().then(|| self.dev_id.borrow().clone())
     }
 
@@ -344,7 +346,8 @@ impl Ctl {
         self.update_empty_state();
     }
 
-    fn apply(self: &Rc<Self>) {
+    /// Writes the visible page's edits (the Apply button).
+    pub fn apply(self: &Rc<Self>) {
         let key = *self.current.borrow();
         let Some(page) = self.edit_pages.borrow().iter().find(|p| p.key == key).cloned() else { return };
         let cmds = match page.build_commands(self) {
@@ -557,6 +560,7 @@ impl DeviceView {
             buttons_art: RefCell::new(None),
             edit_pages: RefCell::new(Vec::new()),
             listeners: RefCell::new(Vec::new()),
+            gone: Cell::new(false),
             busy: Cell::new(false),
             slot_chosen: Cell::new(false),
             syncing: Cell::new(false),
@@ -577,6 +581,7 @@ impl DeviceView {
 
         // Overview
         let overview = build_overview(dev);
+        overview.page.add(&pages::maintenance(&ctl));
         stack.add_named(&overview.page, Some("overview"));
         for (key, w) in pages::build(&ctl) {
             stack.add_named(&w, Some(key));
@@ -720,14 +725,7 @@ fn build_overview(dev: &Device) -> Overview {
     let art = Art::new(&dev.model, false);
     art.area.set_content_height(260);
     art.area.set_content_width(400);
-    let badge = gtk::Label::builder().css_classes(["osd", "heading"]).margin_start(12).margin_top(12).build();
-    badge.set_halign(gtk::Align::Start);
-    badge.set_valign(gtk::Align::Start);
-    badge.add_css_class("pill");
-    let overlay = gtk::Overlay::new();
-    overlay.set_child(Some(&art.area));
-    overlay.add_overlay(&badge);
-
+    let badge = gtk::Label::builder().css_classes(["heading"]).margin_bottom(8).halign(gtk::Align::Center).build();
     let toggle_front = gtk::ToggleButton::builder().label("Front").active(true).build();
     let toggle_back = gtk::ToggleButton::builder().label("Back").group(&toggle_front).build();
     let toggles = gtk::Box::builder().css_classes(["linked"]).halign(gtk::Align::Center).margin_bottom(12).build();
@@ -748,11 +746,11 @@ fn build_overview(dev: &Device) -> Overview {
         });
     }
     let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["card"]).build();
-    overlay.set_margin_top(12);
-    overlay.set_margin_bottom(4);
-    overlay.set_margin_start(12);
-    overlay.set_margin_end(12);
-    card.append(&overlay);
+    art.area.set_margin_top(12);
+    art.area.set_margin_start(12);
+    art.area.set_margin_end(12);
+    card.append(&art.area);
+    card.append(&badge);
     card.append(&toggles);
 
     let page = adw::PreferencesPage::new();

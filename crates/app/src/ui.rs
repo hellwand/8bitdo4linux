@@ -18,6 +18,8 @@ struct Ui {
     page: RefCell<Option<OpenDevice>>,
     state: RefCell<Option<State>>,
     shot: Option<Shot>,
+    shot_scheduled: std::cell::Cell<bool>,
+    shot_target: RefCell<Option<gtk::Window>>,
 }
 
 struct OpenDevice {
@@ -34,6 +36,8 @@ struct Shot {
     back: bool,
     select: Option<String>,
     dirty: bool,
+    apply: bool,
+    wizard: Option<String>,
     size: Option<(i32, i32)>,
     out: String,
 }
@@ -46,7 +50,9 @@ fn parse_shot() -> Option<Shot> {
         dark: get("scheme").as_deref() == Some("dark"),
         back: get("view").as_deref() == Some("back"),
         select: get("select"),
-        dirty: get("dirty").is_some(),
+        dirty: get("dirty").is_some() || get("apply").is_some(),
+        apply: get("apply").is_some(),
+        wizard: get("wizard"),
         size: get("size").and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))),
         out: get("out")?,
     })
@@ -75,7 +81,7 @@ pub fn activate(app: &adw::Application) {
 
 fn build(app: &adw::Application) -> Ui {
     let status = adw::StatusPage::new();
-    let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
+    let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).valign(gtk::Align::Start).build();
     let clamp = adw::Clamp::builder()
         .maximum_size(640)
         .margin_top(24)
@@ -108,7 +114,7 @@ fn build(app: &adw::Application) -> Ui {
         .build();
     window.present();
 
-    let ui = Ui { window, nav, stack, status, list, page: RefCell::new(None), state: RefCell::new(None), shot: parse_shot() };
+    let ui = Ui { window, nav, stack, status, list, page: RefCell::new(None), state: RefCell::new(None), shot: parse_shot(), shot_scheduled: Default::default(), shot_target: RefCell::new(None) };
     ui.show_problem_text("Connecting", "Waiting for the 8bitdo4linux daemon.", true);
     ui
 }
@@ -179,17 +185,21 @@ impl Ui {
                     }
                 }
                 None => {
-                    if self.page.borrow_mut().take().is_some() {
+                    if let Some(p) = self.page.borrow_mut().take() {
+                        p.view.ctl.gone.set(true);
                         self.nav.pop_to_page(&self.nav.find_page("devices").expect("root page"));
                     }
                 }
             }
         }
-        if self.shot.is_some()
-            && self.page.borrow().is_none()
+        if let Some(shot) = &self.shot
+            && !self.shot_scheduled.get()
             && let Some(d) = devices.first()
         {
-            self.open_device(&d.id.clone());
+            self.shot_scheduled.set(true);
+            if shot.page != "list" {
+                self.open_device(&d.id.clone());
+            }
             self.schedule_shot();
         }
     }
@@ -255,7 +265,8 @@ impl Ui {
 
     fn schedule_shot(self: &Rc<Self>) {
         let Some(shot) = self.shot.as_ref() else { return };
-        let (page, back, select, dirty) = (shot.page.clone(), shot.back, shot.select.clone(), shot.dirty);
+        let (page, back, select, dirty, apply) = (shot.page.clone(), shot.back, shot.select.clone(), shot.dirty, shot.apply);
+        let wizard = shot.wizard.clone();
         let ui = self.clone();
         glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
             if let Some(p) = ui.page.borrow().as_ref() {
@@ -266,8 +277,8 @@ impl Ui {
                         e.mark();
                     }
                 }
-                if let Some(art) = p.view.ctl.buttons_art.borrow().as_ref() {
-                    art.set_view(if back { crate::art::View::Back } else { crate::art::View::Front });
+                if let Some((art, back_btn)) = p.view.ctl.buttons_art.borrow().as_ref() {
+                    back_btn.set_active(back);
                     let sel = select.as_deref().and_then(|n| {
                         eightbitdo_proto::profile::Button::ALL.iter().copied().find(|b| format!("{b:?}") == n)
                     });
@@ -276,20 +287,29 @@ impl Ui {
                     }
                 }
             }
+            if let Some(step) = wizard.as_deref()
+                && let Some(p) = ui.page.borrow().as_ref()
+            {
+                *ui.shot_target.borrow_mut() = Some(crate::calibrate::open_at(&p.view.ctl, Some(step)).upcast());
+            }
+            if apply && let Some(p) = ui.page.borrow().as_ref() {
+                p.view.ctl.apply();
+            }
             let ui2 = ui.clone();
-            glib::timeout_add_local_once(std::time::Duration::from_millis(900), move || ui2.take_shot());
+            glib::timeout_add_local_once(std::time::Duration::from_millis(if wizard.is_some() { 2600 } else { 900 }), move || ui2.take_shot());
         });
     }
 
     fn take_shot(&self) {
         let Some(shot) = self.shot.as_ref() else { return };
-        let (w, h) = (self.window.width(), self.window.height());
-        let paintable = gtk::WidgetPaintable::new(Some(&self.window));
+        let target: gtk::Window = self.shot_target.borrow().clone().unwrap_or_else(|| self.window.clone().upcast());
+        let (w, h) = (target.width(), target.height());
+        let paintable = gtk::WidgetPaintable::new(Some(&target));
         let snapshot = gtk::Snapshot::new();
         gtk::gdk::Paintable::snapshot(paintable.upcast_ref::<gtk::gdk::Paintable>(), &snapshot, f64::from(w), f64::from(h));
         let ok = snapshot
             .to_node()
-            .zip(self.window.native().and_then(|n| n.renderer()))
+            .zip(target.native().and_then(|n| n.renderer()))
             .map(|(node, r)| r.render_texture(&node, None).save_to_png(&shot.out).is_ok())
             .unwrap_or(false);
         eprintln!("screenshot {}: {}", shot.out, if ok { "ok" } else { "failed" });
