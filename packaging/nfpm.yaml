@@ -1,0 +1,33 @@
+# deb and rpm, one config: nfpm -f packaging/nfpm.yaml package -p deb|rpm (see package.sh).
+# Env: VERSION (1.2.3 or 1.2.3-rc.1), NFPM_ARCH (amd64|arm64); @STAGE@ (the unpacked tarball) is filled in by package.sh (nfpm does not expand env in src).
+name: 8bitdo4linux
+arch: ${NFPM_ARCH}
+version: ${VERSION}
+section: utils
+maintainer: Thomas Kroll <t.kroll@outlook.com>
+description: Tools for 8BitDo controllers on Linux (daemon, CLI and GTK4 app)
+homepage: https://github.com/hellwand/8bitdo4linux
+license: GPL-3.0-or-later
+# no libudev: not a dependency of the binaries
+depends:
+  - libgtk-4-1
+  - libadwaita-1-0 (>= 1.10)
+overrides:
+  rpm:
+    depends:
+      - gtk4
+      - libadwaita >= 1.10
+contents:
+  - { src: "@STAGE@/8bitdo4linux", dst: /usr/bin/8bitdo4linux, file_info: { mode: 0755 } }
+  - { src: "@STAGE@/8bitdo4linux-app", dst: /usr/bin/8bitdo4linux-app, file_info: { mode: 0755 } }
+  - { src: "@STAGE@/systemd/8bitdo4linux.service", dst: /usr/lib/systemd/system/8bitdo4linux.service }
+  - { src: "@STAGE@/udev/*.rules", dst: /usr/lib/udev/rules.d/ }
+  - { src: "@STAGE@/desktop/*.desktop", dst: /usr/share/applications/ }
+  - { src: "@STAGE@/desktop/*.metainfo.xml", dst: /usr/share/metainfo/ }
+  - { src: "@STAGE@/desktop/*.svg", dst: /usr/share/icons/hicolor/scalable/apps/ }
+  - { src: "@STAGE@/README.md", dst: /usr/share/doc/8bitdo4linux/README.md }
+  - { src: "@STAGE@/CHANGELOG.md", dst: /usr/share/doc/8bitdo4linux/CHANGELOG.md }
+  - { src: "@STAGE@/LICENSE", dst: /usr/share/licenses/8bitdo4linux/LICENSE }
+scripts:
+  postinstall: packaging/scripts/postinst.sh
+  postremove: packaging/scripts/postinst.sh

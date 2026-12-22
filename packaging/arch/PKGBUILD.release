@@ -1,0 +1,28 @@
+# Arch package from the release tarball (binaries built by release.yml); package.sh runs it with
+#   VER=1.2.3[-rc.1]  TARBALL=/path/8bitdo4linux-$VER-$CARCH-linux.tar.gz  makepkg
+# Not the rolling PKGBUILD of packaging/arch/PKGBUILD, which builds from source.
+# Does not enable the service: systemctl enable --now 8bitdo4linux
+pkgname=8bitdo4linux
+# "-" is not allowed in a pkgver: 1.0.0-rc.1 becomes 1.0.0rc.1, which vercmp sorts before 1.0.0
+pkgver=${VER//-/}
+pkgrel=1
+pkgdesc='Tools for 8BitDo controllers on Linux (daemon, CLI and GTK4 app)'
+arch=('x86_64' 'aarch64')
+url='https://github.com/hellwand/8bitdo4linux'
+license=('GPL-3.0-or-later')
+depends=('gtk4' 'libadwaita>=1.10')
+options=('!debug')
+source=("$pkgname-$VER.tar.gz::file://$TARBALL")
+sha256sums=('SKIP') # the tarball was just made by package.sh; SHA256SUMS covers it for users
+
+package() {
+  cd "$pkgname-$VER-$CARCH-linux"
+  install -Dm755 8bitdo4linux 8bitdo4linux-app -t "$pkgdir/usr/bin"
+  install -Dm644 systemd/8bitdo4linux.service -t "$pkgdir/usr/lib/systemd/system"
+  install -Dm644 udev/*.rules -t "$pkgdir/usr/lib/udev/rules.d"
+  install -Dm644 desktop/*.desktop -t "$pkgdir/usr/share/applications"
+  install -Dm644 desktop/*.metainfo.xml -t "$pkgdir/usr/share/metainfo"
+  install -Dm644 desktop/*.svg -t "$pkgdir/usr/share/icons/hicolor/scalable/apps"
+  install -Dm644 README.md CHANGELOG.md -t "$pkgdir/usr/share/doc/$pkgname"
+  install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname"
+}
