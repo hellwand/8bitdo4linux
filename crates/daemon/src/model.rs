@@ -2,7 +2,8 @@
 //! ask for the battery and how to read the answer; the daemon core is model-agnostic.
 
 use crate::hidraw::HidrawInfo;
-use eightbitdo_proto::ultimate2;
+use crate::state::Connection;
+use eightbitdo_proto::{commands, ultimate2};
 
 /// One decoded battery/status answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +25,9 @@ pub trait Model: Sync {
     fn parse_battery(&self, report: &[u8]) -> Option<Reading>;
     /// USB product id of the virtual battery device (distinct from the real ones).
     fn virtual_product_id(&self) -> u16;
+    /// Read-only request telling dongle from cable.
+    fn connection_request(&self) -> Vec<u8>;
+    fn parse_connection(&self, report: &[u8]) -> Option<Connection>;
 }
 
 pub fn all() -> &'static [&'static dyn Model] {
@@ -57,6 +61,22 @@ impl Model for Ultimate2 {
     fn virtual_product_id(&self) -> u16 {
         0xbd01
     }
+    fn connection_request(&self) -> Vec<u8> {
+        commands::attached_pid().report.to_vec()
+    }
+    fn parse_connection(&self, report: &[u8]) -> Option<Connection> {
+        Some(connection_from_pid(commands::parse_attached_pid(report)?))
+    }
+}
+
+/// `81 05 08` names the directly attached device: the dongle (6013) or the controller itself
+/// on the cable (6012).
+fn connection_from_pid(pid: u16) -> Connection {
+    match pid {
+        0x6013 => Connection::Dongle,
+        0x6012 => Connection::Cable,
+        _ => Connection::Unknown,
+    }
 }
 
 #[cfg(test)]
@@ -67,6 +87,7 @@ mod tests {
     fn info(pid: u16, head: [u8; 3]) -> HidrawInfo {
         HidrawInfo {
             node: PathBuf::from("/dev/hidraw0"),
+            sysdev: PathBuf::new(),
             bus: 3,
             vid: 0x2dc8,
             pid,

@@ -43,6 +43,8 @@ SystemCallFilter=@system-service
 DevicePolicy=closed
 DeviceAllow=/dev/uhid rw
 DeviceAllow=char-hidraw rw
+# The controller's own input nodes are held open and drained (see crates/daemon/src/evdev.rs).
+DeviceAllow=char-input r
 
 [Install]
 WantedBy=multi-user.target

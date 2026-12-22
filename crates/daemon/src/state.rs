@@ -7,7 +7,6 @@ pub const PROTOCOL: u32 = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Connection {
-    #[expect(dead_code, reason = "needs a way to tell them apart without extra device commands")]
     Dongle,
     Cable,
     /// Not determinable without sending more than the battery query.

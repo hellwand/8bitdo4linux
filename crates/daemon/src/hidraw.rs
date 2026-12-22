@@ -12,6 +12,8 @@ use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HidrawInfo {
     pub node: PathBuf,
+    /// Canonical sysfs path of the hid device (`…/<usb>:<cfg>.<if>/0003:VID:PID.N`).
+    pub sysdev: PathBuf,
     pub bus: u16,
     pub vid: u16,
     pub pid: u16,
@@ -53,7 +55,8 @@ pub fn scan_in(root: &Path) -> Vec<HidrawInfo> {
         if f.read_exact(&mut rdesc_head).is_err() {
             continue;
         }
-        out.push(HidrawInfo { node: Path::new("/dev").join(name), bus, vid, pid, uniq, rdesc_head });
+        let sysdev = fs::canonicalize(&dev).unwrap_or(dev);
+        out.push(HidrawInfo { node: Path::new("/dev").join(name), sysdev, bus, vid, pid, uniq, rdesc_head });
     }
     out.sort_by(|a, b| a.node.cmp(&b.node));
     out

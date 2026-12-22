@@ -1,5 +1,6 @@
 mod access;
 mod client;
+mod evdev;
 mod hidraw;
 mod hub;
 mod model;

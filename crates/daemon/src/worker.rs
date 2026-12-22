@@ -34,10 +34,9 @@ const REPLY_TIMEOUT: Duration = Duration::from_millis(1000);
 const RESCAN_DELAY: Duration = Duration::from_millis(300);
 /// Safety net in case a uevent was missed.
 const FULL_RESCAN: Duration = Duration::from_secs(30);
-/// Quiet time after a controller links before the first query. Measured on the Ultimate 2
-/// (dongle V1.06, controller V1.10): a query within the first seconds after power-on makes the
-/// controller switch itself off, one 30 s later is answered normally.
-const SETTLE: Duration = Duration::from_secs(60);
+/// Quiet time after a controller links before the first query: the dongle re-enumerates once
+/// right after linking, and the evdev nodes held by `evdev::hold` must be open first.
+const SETTLE: Duration = Duration::from_millis(500);
 /// If the link drops this soon after a query, the query is assumed to have caused it and the
 /// settle time for that device is doubled (up to SETTLE_MAX), so a power-on/off loop cannot form.
 const BLAME_WINDOW: Duration = Duration::from_secs(10);
@@ -308,6 +307,12 @@ impl Worker {
                 Some(d) => d.node = info.node, // the node changes when the device hot-switches
                 None => {
                     eprintln!("8bitdo4linux: {} {id} at {}", m.name(), info.node.display());
+                    // Before any vendor command: keep the controller's input endpoints drained,
+                    // or the dongle hangs on its reply (see evdev.rs).
+                    let held = crate::evdev::hold(&info.sysdev);
+                    if held == 0 {
+                        eprintln!("8bitdo4linux: {id}: no input nodes held; queries may hang the dongle");
+                    }
                     let settle = settle_for(&self.settle, &id);
                     self.devs.insert(id.clone(), Dev::new(id, m, &info, settle));
                 }
@@ -387,10 +392,19 @@ fn blamed_settle(last_query: Option<Instant>, dropped: Instant, current: Duratio
 fn read_battery(d: &mut Dev) -> Option<Reading> {
     d.last_query = Some(Instant::now());
     let mut f = hidraw::open(&d.node).map_err(|e| eprintln!("8bitdo4linux: open {}: {e}", d.node.display())).ok()?;
-    hidraw::query(&mut f, &d.model.battery_request(), REPLY_TIMEOUT, |r| d.model.parse_battery(r))
+    let reading = hidraw::query(&mut f, &d.model.battery_request(), REPLY_TIMEOUT, |r| d.model.parse_battery(r))
         .map_err(|e| eprintln!("8bitdo4linux: read {}: {e}", d.node.display()))
         .ok()
-        .flatten()
+        .flatten()?;
+    if d.connection == Connection::Unknown {
+        let model = d.model;
+        if let Ok(Some(c)) =
+            hidraw::query(&mut f, &model.connection_request(), REPLY_TIMEOUT, |r| model.parse_connection(r))
+        {
+            d.connection = c;
+        }
+    }
+    Some(reading)
 }
 
 fn update_uhid(d: &mut Dev, percent: u8) {
