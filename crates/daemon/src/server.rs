@@ -108,9 +108,13 @@ fn connection(stream: UnixStream, ctx: &Arc<Ctx>) -> io::Result<()> {
                     let w = writer.clone();
                     let id = req.id;
                     let progress = Box::new(move |phase: &str, done: usize, total: usize| {
-                        let _ = w.line(
-                            &json!({"event": "progress", "id": id, "phase": phase, "done": done, "total": total}),
-                        );
+                        // total 0 = a stage without a count (calibration `centering`)
+                        let ev = if total == 0 {
+                            json!({"event": "progress", "id": id, "stage": phase})
+                        } else {
+                            json!({"event": "progress", "id": id, "phase": phase, "done": done, "total": total})
+                        };
+                        let _ = w.line(&ev);
                     });
                     dispatch(&req.args, ctx, progress)
                 };

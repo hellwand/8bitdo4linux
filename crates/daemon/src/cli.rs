@@ -100,6 +100,35 @@ pub enum RumbleCmd {
     },
 }
 
+#[derive(Subcommand)]
+pub enum CalibrateCmd {
+    /// Start calibrating: both | sticks | triggers (the controller then ignores the sticks)
+    Start {
+        target: String,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Save the calibration of the running session
+    Save(#[command(flatten)] Common),
+    /// End the session in the daemon without saving
+    Abort(#[command(flatten)] Common),
+    /// Guided: start, wait for Enter while you move sticks and triggers, save
+    Run {
+        target: String,
+        #[command(flatten)]
+        common: Common,
+    },
+}
+
+#[derive(Args)]
+pub struct ResetArgs {
+    /// Do not ask
+    #[arg(long)]
+    yes: bool,
+    #[command(flatten)]
+    common: Common,
+}
+
 fn s(v: &str) -> String {
     v.to_string()
 }
@@ -162,6 +191,61 @@ pub fn rumble(socket: &Path, cmd: RumbleCmd) -> Result<(), String> {
     })
 }
 
+pub fn calibrate(socket: &Path, cmd: CalibrateCmd) -> Result<(), String> {
+    match cmd {
+        CalibrateCmd::Start { target, common } => run(socket, vec![s("calibrate"), s("start"), target], &common, |v| {
+            println!("calibration started ({}): move the sticks and triggers, then `calibrate save`", t(&v["target"]));
+        }),
+        CalibrateCmd::Save(c) => run(socket, vec![s("calibrate"), s("save")], &c, render_saved),
+        CalibrateCmd::Abort(c) => run(socket, vec![s("calibrate"), s("abort")], &c, |v| {
+            if v["aborted"] == true {
+                println!(
+                    "session ended, nothing saved (the controller may stay in calibration mode until it is saved or power-cycled)"
+                );
+            } else {
+                println!("no calibration session was open");
+            }
+        }),
+        CalibrateCmd::Run { target, common } => {
+            run(socket, vec![s("calibrate"), s("start"), target], &common, |_| {})?;
+            println!(
+                "Calibration running. Rotate both sticks fully several times, press both triggers fully, then press Enter."
+            );
+            let mut line = String::new();
+            if !matches!(std::io::stdin().read_line(&mut line), Ok(n) if n > 0) {
+                let _ = run(socket, vec![s("calibrate"), s("abort")], &common, |_| {});
+                return Err("no input; session ended without saving".into());
+            }
+            run(socket, vec![s("calibrate"), s("save")], &common, render_saved)
+        }
+    }
+}
+
+fn render_saved(v: &Value) {
+    println!("calibration saved ({})", t(&v["target"]));
+}
+
+pub fn reset(socket: &Path, a: ResetArgs) -> Result<(), String> {
+    if !a.yes {
+        eprint!("Type yes to reset all profiles, macros, motion and lighting (stick calibration is not touched): ");
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
+        if line.trim() != "yes" {
+            return Err("cancelled, nothing changed".into());
+        }
+    }
+    run(socket, vec![s("reset"), s("--confirm")], &a.common, |v| {
+        println!(
+            "reset: {} slots cleared, motion {}, LED {}, {} macro(s) erased, verified: {}",
+            v["slots_cleared"],
+            t(&v["motion"]),
+            t(&v["led"]),
+            v["macros_erased"],
+            yes_no(&v["verified"])
+        );
+    })
+}
+
 fn parse_output(text: &str) -> Result<Output, String> {
     if let Ok(n) = text.parse::<u32>() {
         return Ok(Output::from_raw(n));
@@ -182,7 +266,13 @@ fn run(socket: &Path, mut args: Vec<String>, c: &Common, render: impl FnOnce(&Va
             cl.call_with(&refs, &mut |p| {
                 if show {
                     shown = true;
-                    eprint!("\r{} {}/{}   ", p["phase"].as_str().unwrap_or("working"), p["done"], p["total"]);
+                    match p["stage"].as_str() {
+                        Some("centering") => eprint!("\rcentring: keep the sticks still ...  "),
+                        Some(st) => eprint!("\r{st} ...  "),
+                        None => {
+                            eprint!("\r{} {}/{}   ", p["phase"].as_str().unwrap_or("working"), p["done"], p["total"])
+                        }
+                    }
                 }
             })
         })

@@ -5,7 +5,8 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use super::*;
-use eightbitdo_proto::macros::MacroFile;
+use eightbitdo_proto::commands::CalTarget;
+use eightbitdo_proto::macros::{MacroFile, MacroUpload};
 use eightbitdo_proto::profile::Output;
 
 const IMG_02: &[u8] = include_bytes!("../../../proto/tests/fixtures/img_02_W_379.bin");
@@ -24,6 +25,8 @@ struct Fake {
     drop_writes: bool,
     /// Reports that arrive before the next ack (stale input).
     noise: Vec<Vec<u8>>,
+    /// The first this many `recv` calls find nothing, even if an ack is queued (a slow chip).
+    silent_polls: usize,
 }
 
 impl Fake {
@@ -37,6 +40,7 @@ impl Fake {
             answers_left: None,
             drop_writes: false,
             noise: Vec::new(),
+            silent_polls: 0,
         }
     }
 
@@ -58,6 +62,7 @@ impl Fake {
                     self.obj[off..off + len].copy_from_slice(&r[18..18 + len]);
                 }
             }
+            (0x60 | 0x61, 0) => a[2] = 0x05, // the chip's status in the length byte; 05 = done
             (0x40, 0) => self.led = r[4],
             (0x41, 0) => a[18] = self.led,
             (0x04, 1) => {
@@ -94,6 +99,10 @@ impl Transport for Fake {
         Ok(())
     }
     fn recv(&mut self, _timeout: Duration) -> io::Result<Option<Vec<u8>>> {
+        if self.silent_polls > 0 && !self.queue.is_empty() {
+            self.silent_polls -= 1;
+            return Ok(None);
+        }
         Ok(self.queue.pop_front())
     }
 }
@@ -321,4 +330,144 @@ fn parse_accepts_the_contract_shapes_and_rejects_bad_ones() {
     ] {
         assert_eq!(parse(&args(&bad)).unwrap_err().code, "bad_args", "{bad:?}");
     }
+}
+
+// ---- calibration -------------------------------------------------------------------------
+
+fn frame(prefix: &[u8]) -> [u8; 64] {
+    let mut r = [0u8; 64];
+    r[..prefix.len()].copy_from_slice(prefix);
+    r
+}
+
+/// The chip samples 32 rest positions before it acks: the wait must survive that, say so to the
+/// client while it lasts, and send the start command exactly once (no resend while waiting).
+#[test]
+fn calibrate_start_waits_for_a_slow_ack_and_reports_centering() {
+    let mut f = Fake::new(IMG_17);
+    f.silent_polls = 4;
+    let mut stages = Vec::new();
+    let out = run(&Op::CalibrateStart(CalTarget::Both), &mut f, &mut |p, _, total| stages.push((p.to_string(), total)))
+        .unwrap();
+    assert_eq!(out.result, json!({"stage": "moving", "target": "both"}));
+    assert_eq!(f.sent, vec![frame(&[0x81, 0x04, 0x60, 0, 0, 0, 0, 0, 0xFF, 0xFF])]);
+    assert!(stages.len() >= 2 && stages.iter().all(|s| *s == ("centering".to_string(), 0)), "{stages:?}");
+}
+
+#[test]
+fn calibrate_start_arguments_select_the_target_byte() {
+    for (t, arg, name) in [(CalTarget::Sticks, 1, "sticks"), (CalTarget::Triggers, 2, "triggers")] {
+        let mut f = Fake::new(IMG_17);
+        let out = run_op(&Op::CalibrateStart(t), &mut f).unwrap();
+        assert_eq!((f.sent[0][2], f.sent[0][4]), (0x60, arg));
+        assert_eq!(out.result["target"], name);
+    }
+}
+
+/// No ack: stop, say the controller may still be calibrating, never resend.
+#[test]
+fn calibrate_start_without_ack_fails_loudly_and_does_not_retry() {
+    let mut f = Fake::new(IMG_17);
+    f.answers_left = Some(0);
+    let e = calibrate::start(
+        &mut f,
+        CalTarget::Both,
+        &mut |_, _, _| {},
+        Duration::from_millis(30),
+        Duration::from_millis(5),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, "device_error");
+    assert!(e.msg.contains("calibration mode"), "{}", e.msg);
+    assert_eq!(f.sent.len(), 1);
+}
+
+#[test]
+fn calibrate_save_sends_61_with_the_sessions_target_and_accepts_status_05() {
+    let mut f = Fake::new(IMG_17);
+    let out = run_op(&Op::CalibrateSave(Some(CalTarget::Triggers)), &mut f).unwrap();
+    assert_eq!(f.sent, vec![frame(&[0x81, 0x04, 0x61, 0, 2, 0, 0, 0, 0xFF, 0xFF])]);
+    assert_eq!(out.result, json!({"saved": true, "target": "triggers"}));
+}
+
+#[test]
+fn calibrate_abort_sends_nothing() {
+    let mut f = Fake::new(IMG_17);
+    run_op(&Op::CalibrateAbort, &mut f).unwrap();
+    assert!(f.sent.is_empty(), "abort must not touch the controller");
+}
+
+#[test]
+fn calibrate_parse_shapes() {
+    assert_eq!(parse(&args(&["calibrate", "start", "sticks"])).unwrap(), Some(Op::CalibrateStart(CalTarget::Sticks)));
+    assert_eq!(parse(&args(&["calibrate", "save"])).unwrap(), Some(Op::CalibrateSave(None)));
+    assert_eq!(parse(&args(&["calibrate", "abort"])).unwrap(), Some(Op::CalibrateAbort));
+    for bad in [
+        vec!["calibrate", "start", "left"],
+        vec!["calibrate", "start"],
+        vec!["calibrate", "save", "x"],
+        vec!["calibrate"],
+    ] {
+        assert_eq!(parse(&args(&bad)).unwrap_err().code, "bad_args", "{bad:?}");
+    }
+}
+
+// ---- reset -------------------------------------------------------------------------------
+
+#[test]
+fn reset_parse_requires_the_literal_confirmation() {
+    assert_eq!(parse(&args(&["reset", "--confirm"])).unwrap(), Some(Op::Reset));
+    for bad in [vec!["reset"], vec!["reset", "yes"], vec!["reset", "--confirm", "x"]] {
+        assert_eq!(parse(&args(&bad)).unwrap_err().code, "bad_args", "{bad:?}");
+    }
+}
+
+/// After a reset the object holds what a factory-fresh controller holds (img_00: 0xFF) for
+/// lighting, motion and macro-bound records; slots are cleared like `profile delete`; the
+/// stick calibration frames (60/61) and the firmware's factory commands are never sent.
+#[test]
+fn reset_restores_the_factory_records_and_sends_only_known_writes() {
+    const IMG_00: &[u8] = include_bytes!("../../../proto/tests/fixtures/img_00_R_341.bin");
+    let mut f = Fake::new(IMG_17);
+    let file = MacroFile::parse_ini(JUMP_INI).unwrap();
+    let up = MacroUpload { slot: 0, index: 1, name: "jump".into(), trigger: Output::P1, file };
+    run_op(&Op::MacroUpload(Box::new(up)), &mut f).unwrap();
+    f.sent.clear();
+    let before = f.obj;
+
+    let out = run_op(&Op::Reset, &mut f).unwrap();
+
+    assert_eq!(
+        out.result,
+        json!({"slots_cleared": 3, "led": "Dynamic", "macros_erased": 1, "motion": "off", "verified": true})
+    );
+    let after = f.obj;
+    for s in 0..3 {
+        let fe = |o: usize, n: usize| after[o..o + n].iter().all(|&b| b == IMG_00[o]);
+        for (o, n) in [(1172 + 12 * s, 12), (1208 + 12 * s, 12), (1244 + 16 * s, 16), (1292 + 100 * s, 100)] {
+            assert!(fe(o, n), "record at {o}: {:02x?}", &after[o..o + n]);
+        }
+        assert_eq!(IMG_00[1172 + 12 * s], 0xFF, "the template is the never-written 0xFF");
+        for (o, n) in [(4 * s, 4), (116 + 12 * s, 4), (152 + 8 * s, 4), (176 + 8 * s, 4), (200 + 8 * s, 4)] {
+            assert_eq!(after[o..o + n], [0; 4], "marker at {o}");
+        }
+        assert_eq!(after[500 + 216 * s..504 + 216 * s], [0; 4]);
+        assert_eq!(after[1148 + 8 * s..1152 + 8 * s], [0; 4]);
+        assert_eq!(after[20 + 32 * s..52 + 32 * s], before[20 + 32 * s..52 + 32 * s], "names are left alone");
+    }
+    assert_eq!(f.led, 2);
+    assert_eq!(f.sent.iter().filter(|r| r[2] == 0x04 && r[3] == 0x01).count(), 1, "one bound macro block erased");
+    for r in &f.sent {
+        assert_eq!(r[0..2], [0x81, 0x04], "only channel 4: no dongle/provisioning commands");
+        assert!(matches!(r[2], 0x01 | 0x02 | 0x04 | 0x06 | 0x07 | 0x40 | 0x41), "command {:02x}", r[2]);
+        assert!(!matches!(r[2], 0x60 | 0x61), "calibration is not part of a reset");
+    }
+}
+
+#[test]
+fn reset_without_bound_macros_erases_nothing() {
+    let mut f = Fake::new(IMG_17);
+    let out = run_op(&Op::Reset, &mut f).unwrap();
+    assert_eq!(out.result["macros_erased"], 0);
+    assert!(f.sent.iter().all(|r| !(r[2] == 0x04 && r[3] == 0x01)));
 }

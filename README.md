@@ -61,9 +61,27 @@ Everyone else gets one `access_denied` error line.
 8bitdo4linux settings led get|dynamic|hotwheel|custom|off
 8bitdo4linux macro upload 0 1 jump P1 jump.ini   # slot index name trigger file; `macro read 0 1`
 8bitdo4linux rumble test 128 128 500   # left, right (0-255), ms
+8bitdo4linux calibrate run both    # guided: start, rotate sticks + press triggers, Enter, save
+8bitdo4linux calibrate start sticks|triggers|both; ... calibrate save; ... calibrate abort
+8bitdo4linux reset [--yes]         # all profiles, macros, motion and lighting; NOT the stick calibration
 # the device commands take --json (raw result) and --device <id> (several controllers)
 8bitdo4linux daemon [--group G] [--no-uhid] [--socket PATH]
 ```
+
+## Calibration
+
+`calibrate run both` starts the controller's calibration (keep the sticks released for a few
+seconds), asks you to rotate both sticks fully several times and press both triggers fully, then
+saves on Enter. While it runs the daemon refuses other commands for that controller; a session
+without save ends after 120 s. **Calibration replaces the factory centres and nothing restores
+them; a bad calibration is fixed by calibrating again.** `calibrate abort` only ends the daemon's
+session: the controller may stay in calibration mode until saved or power-cycled. Alternative on
+the controller itself: hold LB+RB+View+Menu for more than 7 s, rotate the sticks, press the
+triggers, press the combo again briefly.
+
+`reset` returns slots, macros, motion and lighting to the never-written state of a new controller
+(details in docs/profile-protocol.md); it uses only normal profile writes, never the firmware's
+factory commands.
 
 ## Install (Arch)
 

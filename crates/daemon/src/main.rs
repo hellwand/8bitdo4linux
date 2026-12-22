@@ -67,6 +67,11 @@ enum Cmd {
     /// Rumble motor test (via the daemon)
     #[command(subcommand)]
     Rumble(cli::RumbleCmd),
+    /// Stick and trigger calibration (via the daemon)
+    #[command(subcommand)]
+    Calibrate(cli::CalibrateCmd),
+    /// Reset all profiles, macros, motion and lighting (not the stick calibration)
+    Reset(cli::ResetArgs),
 }
 
 fn main() -> ExitCode {
@@ -81,6 +86,8 @@ fn main() -> ExitCode {
         Cmd::Settings(c) => cli::settings(&cli.socket, c),
         Cmd::Macro(c) => cli::macros(&cli.socket, c),
         Cmd::Rumble(c) => cli::rumble(&cli.socket, c),
+        Cmd::Calibrate(c) => cli::calibrate(&cli.socket, c),
+        Cmd::Reset(a) => cli::reset(&cli.socket, a),
     };
     match r {
         Ok(()) => ExitCode::SUCCESS,
@@ -154,7 +161,7 @@ fn direct(json: bool) -> Result<(), String> {
             "id": id, "model": m.key(), "name": m.name(), "connection": "unknown",
             "battery_percent": r.as_ref().map(|r| r.percent), "charging": null,
             "firmware": r.as_ref().map(|r| r.firmware.clone()), "colour": r.as_ref().map(|r| r.colour),
-            "hidraw": info.node.display().to_string(), "profiles": null,
+            "hidraw": info.node.display().to_string(), "profiles": null, "calibration": null,
         }));
     }
     print_state(&serde_json::json!({"protocol": state::PROTOCOL, "devices": devices}), json);

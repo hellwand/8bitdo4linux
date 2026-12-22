@@ -24,8 +24,9 @@ use crate::hub::Hub;
 use crate::model::{self, Model, Reading};
 use crate::ops::{self, HidrawTransport, Op, OpError, Outcome, Transport};
 use crate::smooth::median;
-use crate::state::{Connection, DeviceState, PROTOCOL, ProfilesSummary, State};
+use crate::state::{CalibrationState, Connection, DeviceState, PROTOCOL, ProfilesSummary, State};
 use crate::uhid::UhidBattery;
+use eightbitdo_proto::commands::CalTarget;
 
 /// Reads per sample, spacing between them, and spacing between samples.
 const READS_PER_SAMPLE: usize = 3;
@@ -45,6 +46,16 @@ const BLAME_WINDOW: Duration = Duration::from_secs(10);
 const SETTLE_MAX: Duration = Duration::from_secs(300);
 /// No battery query this soon after a device operation.
 const OP_QUIET: Duration = Duration::from_secs(2);
+/// A calibration session ends without saving if no `calibrate save` arrives within this time.
+const CALIBRATION_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// An open calibration session of one controller (the chip itself has no notion of it).
+#[derive(Debug, Clone, Copy)]
+struct Calibration {
+    target: CalTarget,
+    since: u64,
+    deadline: Instant,
+}
 
 pub enum Job {
     /// Sample all devices now; the sender is signalled when every sample finished.
@@ -103,6 +114,8 @@ struct Dev {
     /// A device operation is running: no sampling.
     busy: bool,
     profiles: Option<ProfilesSummary>,
+    /// Open calibration session: no battery queries, other commands refused.
+    calibration: Option<Calibration>,
 }
 
 impl Dev {
@@ -128,12 +141,13 @@ impl Dev {
             uhid_failed: false,
             busy: false,
             profiles: None,
+            calibration: None,
         }
     }
 
     /// May a battery query go out now?
     fn due(&self, now: Instant) -> bool {
-        !self.busy && self.next <= now && self.ready_at <= now
+        !self.busy && self.calibration.is_none() && self.next <= now && self.ready_at <= now
     }
 
     /// Runs a device operation exclusively: no sampling while `f` runs, and none for
@@ -178,6 +192,36 @@ impl Dev {
         })
     }
 
+    /// During a calibration session only `save` and `abort` are allowed.
+    fn gate(&self, op: &Op) -> Result<(), OpError> {
+        match (&self.calibration, op) {
+            (Some(_), Op::CalibrateSave(_) | Op::CalibrateAbort) | (None, _) => Ok(()),
+            (Some(c), _) => Err(OpError {
+                code: "device_busy",
+                msg: format!(
+                    "calibration ({}) is in progress: finish it with calibrate save or calibrate abort",
+                    c.target.name()
+                ),
+            }),
+        }
+    }
+
+    fn begin_calibration(&mut self, target: CalTarget) {
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        self.calibration = Some(Calibration { target, since, deadline: Instant::now() + CALIBRATION_TIMEOUT });
+    }
+
+    /// Ends a session whose time is up (nothing is saved or sent); true if one ended.
+    fn expire_calibration(&mut self, now: Instant) -> bool {
+        if self.calibration.is_some_and(|c| c.deadline <= now) {
+            eprintln!("8bitdo4linux: {}: calibration timed out after 120 s, session ended without saving", self.id);
+            self.calibration = None;
+            self.next = self.next.max(now + OP_QUIET);
+            return true;
+        }
+        false
+    }
+
     fn restart_sampling(&mut self) {
         self.reads.clear();
         self.attempts = 0;
@@ -201,6 +245,7 @@ impl Dev {
             colour: self.last.as_ref().map(|r| r.colour),
             hidraw: self.node.display().to_string(),
             profiles: self.profiles.clone(),
+            calibration: self.calibration.map(|c| CalibrationState { target: c.target.name(), since: c.since }),
         }
     }
 }
@@ -266,6 +311,7 @@ impl Worker {
             self.drain_wake();
             self.drain_netlink();
             self.rescan_if_due();
+            self.expire_calibrations();
             self.sample_due();
             self.finish_refreshes();
             self.publish();
@@ -273,7 +319,13 @@ impl Worker {
     }
 
     fn next_deadline(&self) -> Option<Instant> {
-        self.devs.values().map(|d| d.next).chain(self.rescan_at).chain(std::iter::once(self.next_full_rescan)).min()
+        self.devs
+            .values()
+            .map(|d| d.next)
+            .chain(self.devs.values().filter_map(|d| d.calibration.map(|c| c.deadline)))
+            .chain(self.rescan_at)
+            .chain(std::iter::once(self.next_full_rescan))
+            .min()
     }
 
     fn wait_for_events(&mut self) {
@@ -317,7 +369,8 @@ impl Worker {
         while let Ok(job) = self.rx.try_recv() {
             match job {
                 Job::Refresh(done) => {
-                    self.devs.values_mut().for_each(Dev::restart_sampling);
+                    // A device in a calibration session is not queried; do not wait for it.
+                    self.devs.values_mut().filter(|d| d.calibration.is_none()).for_each(Dev::restart_sampling);
                     self.waiting.push(done);
                 }
                 Job::Op(job) => self.run_job(*job),
@@ -339,6 +392,14 @@ impl Worker {
         };
         let d =
             self.devs.get_mut(&id).ok_or_else(|| OpError { code: "no_device", msg: format!("no controller {id}") })?;
+        d.gate(&job.op)?;
+        if job.op == Op::CalibrateAbort {
+            let was = d.calibration.take();
+            if let Some(c) = was {
+                eprintln!("8bitdo4linux: {id}: calibration ({}) aborted, nothing saved", c.target.name());
+            }
+            return Ok(serde_json::json!({"aborted": was.is_some()}));
+        }
         let wait = d.ready_at.saturating_duration_since(Instant::now());
         if !wait.is_zero() {
             return Err(OpError {
@@ -348,7 +409,23 @@ impl Worker {
         }
         let file = hidraw::open(&d.node).map_err(|e| OpError::device(format!("open {}: {e}", d.node.display())))?;
         let mut t = HidrawTransport(file);
-        let op = job.op.clone();
+        let mut op = job.op.clone();
+        if let Op::CalibrateSave(target) = &mut op {
+            let c =
+                d.calibration.ok_or_else(|| OpError::bad_args("no calibration in progress; use calibrate start"))?;
+            *target = Some(c.target);
+        }
+        if matches!(op, Op::CalibrateStart(_) | Op::CalibrateSave(_)) {
+            // Not a profile operation: no profile revision bump, session handling afterwards.
+            let r = d.exec(|_| ops::run(&op, &mut t, &mut *job.progress)).map(|o| o.result);
+            if r.is_ok() {
+                match op {
+                    Op::CalibrateStart(target) => d.begin_calibration(target),
+                    _ => d.calibration = None,
+                }
+            }
+            return r;
+        }
         d.run_op(&op, &mut t, &mut *job.progress)
     }
 
@@ -381,22 +458,7 @@ impl Worker {
                 found.insert(id, (m, info));
             }
         }
-        // Gone: dropping the Dev closes its uhid fd, which destroys the virtual device.
-        let settle = &mut self.settle;
-        self.devs.retain(|id, d| {
-            let keep = found.contains_key(id);
-            if !keep {
-                eprintln!("8bitdo4linux: {id} disappeared");
-                if let Some(next) = blamed_settle(d.last_query, now, settle_for(settle, id)) {
-                    eprintln!(
-                        "8bitdo4linux: {id} dropped right after a query; waiting {}s after the next link",
-                        next.as_secs()
-                    );
-                    settle.insert(id.clone(), next);
-                }
-            }
-            keep
-        });
+        self.forget_missing(&found, now);
         for (id, (m, info)) in found {
             match self.devs.get_mut(&id) {
                 Some(d) => d.node = info.node, // the node changes when the device hot-switches
@@ -413,6 +475,36 @@ impl Worker {
                 }
             }
         }
+    }
+
+    /// Gone: dropping the Dev closes its uhid fd, which destroys the virtual device, and ends
+    /// a calibration session.
+    fn forget_missing<V>(&mut self, found: &BTreeMap<String, V>, now: Instant) {
+        let settle = &mut self.settle;
+        self.devs.retain(|id, d| {
+            let keep = found.contains_key(id);
+            if !keep {
+                eprintln!("8bitdo4linux: {id} disappeared");
+                if d.calibration.is_some() {
+                    eprintln!("8bitdo4linux: {id}: calibration session ended (device gone), nothing saved");
+                }
+                if let Some(next) = blamed_settle(d.last_query, now, settle_for(settle, id)) {
+                    eprintln!(
+                        "8bitdo4linux: {id} dropped right after a query; waiting {}s after the next link",
+                        next.as_secs()
+                    );
+                    settle.insert(id.clone(), next);
+                }
+            }
+            keep
+        });
+    }
+
+    fn expire_calibrations(&mut self) {
+        let now = Instant::now();
+        self.devs.values_mut().for_each(|d| {
+            d.expire_calibration(now);
+        });
     }
 
     fn sample_due(&mut self) {
@@ -599,5 +691,63 @@ mod tests {
         d.note(&Outcome { active: Some(2), ..Outcome::default() });
         assert_eq!(d.profiles.as_ref().unwrap().active, Some(2));
         assert_eq!(d.profiles.as_ref().unwrap().rev, 1);
+    }
+
+    fn calibrating_dev() -> Dev {
+        let mut d = test_dev();
+        d.begin_calibration(CalTarget::Both);
+        d
+    }
+
+    /// While the chip holds the sticks neutral, any other command (and a battery query, which
+    /// could upset the dongle) would work against the calibration; only save and abort pass.
+    #[test]
+    fn calibration_session_refuses_everything_but_save_and_abort() {
+        let d = calibrating_dev();
+        for op in [Op::ProfileList, Op::LedGet, Op::CalibrateStart(CalTarget::Sticks), Op::Reset] {
+            assert_eq!(d.gate(&op).unwrap_err().code, "device_busy", "{op:?}");
+        }
+        assert!(d.gate(&Op::CalibrateSave(None)).is_ok() && d.gate(&Op::CalibrateAbort).is_ok());
+        assert!(test_dev().gate(&Op::ProfileList).is_ok());
+        assert!(!d.due(Instant::now() + Duration::from_secs(3600)), "no battery polling during a session");
+        let st = d.state().calibration.unwrap();
+        assert_eq!(st.target, "both");
+        assert!(test_dev().state().calibration.is_none());
+    }
+
+    /// A forgotten session must not block the controller for good.
+    #[test]
+    fn calibration_session_times_out_after_120_s_without_saving() {
+        let mut d = calibrating_dev();
+        let now = Instant::now();
+        assert!(!d.expire_calibration(now + Duration::from_secs(119)));
+        assert!(d.calibration.is_some());
+        assert!(d.expire_calibration(now + CALIBRATION_TIMEOUT + Duration::from_secs(1)));
+        assert!(d.calibration.is_none() && d.gate(&Op::ProfileList).is_ok());
+    }
+
+    #[test]
+    fn calibration_session_ends_when_the_device_disappears() {
+        let (tx, rx) = channel();
+        drop(tx);
+        let (wake, _w) = UnixStream::pair().unwrap();
+        let mut w = Worker {
+            hub: Arc::new(Hub::new()),
+            rx,
+            wake,
+            netlink: None,
+            devs: BTreeMap::new(),
+            settle: BTreeMap::new(),
+            opts: Options { uhid: false },
+            rescan_at: None,
+            next_full_rescan: Instant::now() + FULL_RESCAN,
+            waiting: Vec::new(),
+        };
+        w.devs.insert("X".into(), calibrating_dev());
+        w.publish();
+        assert!(w.hub.get().1.devices[0].calibration.is_some());
+        w.forget_missing::<()>(&BTreeMap::new(), Instant::now());
+        w.publish();
+        assert!(w.hub.get().1.devices.is_empty(), "the session left with the device");
     }
 }

@@ -51,6 +51,24 @@ Slots are 0-based. Complex values travel as one JSON string argument. A trailing
 | `["macro","read","<slot>","<index>"]` | `{"slot","index","name","trigger","cycles","interval_ms","steps":[…]}` |
 | `["rumble","test","<left 0-255>","<right 0-255>","<ms 1-5000>"]` | `{"left":128,"right":128,"ms":500}`; motors on, wait, then an explicit stop (command `08`, no ack exists) |
 
+Calibration (stick and trigger centre/range on the controller's second chip) and reset:
+
+| args | result |
+|---|---|
+| `["calibrate","start","<both\|sticks\|triggers>"]` | `{"stage":"moving","target":"both"}`. Sends `81 04 60 00 <0\|1\|2> 00 00 00 FF FF`; the ack comes only after the chip sampled 32 rest positions, so it is awaited up to 15 s, with `{"event":"progress","id":N,"stage":"centering"}` once at the start and then every second. Opens a calibration session |
+| `["calibrate","save"]` | `{"saved":true,"target":"both"}`. Sends `81 04 61 00 <arg> 00 00 00 FF FF` for the session's target (ack status 05 = success); closes the session. `bad_args` without a session |
+| `["calibrate","abort"]` | `{"aborted":true}` (`false` if no session was open). Ends the session in the daemon only and sends nothing: the firmware has no abort command. The controller may stay in calibration mode (sticks held neutral) until it is saved, calibrated again or power-cycled |
+| `["reset","--confirm"]` | `{"slots_cleared":3,"led":"Dynamic","macros_erased":1,"motion":"off","verified":true}`, see [profile-protocol.md](profile-protocol.md). The literal `--confirm` is required (`bad_args` otherwise). Does not touch the stick calibration |
+
+While a calibration session is open (state field `calibration`), every other device command,
+including `reset` and a second `calibrate start`, is refused with `device_busy`, and battery
+polling stops for that controller. A session ends on `save`, `abort`, after 120 s without a save
+(logged, nothing saved, a `state` event follows) or when the controller disappears. Calibration
+replaces the factory centres; no command restores them, a bad calibration is fixed by calibrating
+again. A failed `start` (no ack) opens no session, but the controller may already be in calibration
+mode. The same calibration can be started on the controller with LB+RB+View+Menu held for more than
+7 s. `progress` events with a `stage` instead of `phase`/`done`/`total` are stage notices without a count.
+
 Rules for every device command:
 
 - They run in the daemon's single device worker, one at a time; battery polling pauses while one
@@ -81,7 +99,8 @@ Rules for every device command:
       "charging": null,
       "firmware": "1.10",
       "colour": 1,
-      "hidraw": "/dev/hidraw13"
+      "hidraw": "/dev/hidraw13",
+      "calibration": null
     }
   ]
 }
@@ -99,6 +118,8 @@ Rules for every device command:
   slot, `null` for a slot without a valid profile; `rev` increases after every write operation (also
   a failed one, which may have changed something), so a `state` event follows each change even when
   active slot and names stay the same. The daemon never reads the configuration on its own.
+- `calibration`: `null`, or `{"target":"both","since":1766400000}` (`since` = unix seconds) while a
+  calibration session is open for this controller.
 - Fields may be added; clients ignore unknown fields. A breaking change raises `protocol`.
 
 ## Events (after `watch`)

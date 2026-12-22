@@ -114,6 +114,21 @@ untested), so a long `ms` may buzz only briefly. [H]
 Errors: `bad_args` for index/name/step-count violations, `device_error` for missing acks (timeout)
 or a read-back that differs from what was written.
 
+## Reset (`["reset","--confirm"]`)
+
+Built only from the writes above, no factory command of the firmware (`81 05 00 61 01`, `66 AA 64`,
+`81 05 00 51 00` have no builder). Steps: read the object; clear all three slots like `profile delete`
+(markers of slot, rumble, sticks, triggers, special, map, macro bindings and X-input range set to 0,
+names and the rest stay); overwrite the motion, dynamic, hotwheel and single-LED records of all
+slots (bytes 1172..1592) with the bytes of `img_00_R_341.bin`, the first read of a factory-fresh
+controller. That image is 0xFF everywhere except the header (`gamepad_mode` 3, `cur_slot` 3), so
+the template is "never written": motion is off, no LED theme set. Write with the normal plan (and
+commit), set LED effect `40 00 02` (Dynamic) and read it back, erase the 4 KiB blocks of every
+bound macro (`04 01`, then commit), re-read and compare. The LED effect default of the app is not
+recorded in any image: Dynamic (2, the first theme) is a choice, not a finding. Stick/trigger
+calibration lives on the second chip and is not touched. Result:
+`{"slots_cleared":3,"led":"Dynamic","macros_erased":N,"motion":"off","verified":true}`.
+
 ## Open points
 
 1. A/B and X/Y naming of the output masks (0x1000 "B", 0x2000 "A") is the app's naming; one evdev test settles it. [?]

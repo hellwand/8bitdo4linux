@@ -10,7 +10,7 @@ use std::io;
 use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
 
-use eightbitdo_proto::commands::{self, ObjectReader, Request};
+use eightbitdo_proto::commands::{self, CalTarget, ObjectReader, Request};
 use eightbitdo_proto::macros::{self, MacroUpload, steps_from_wire};
 use eightbitdo_proto::plan::{self, Diff, PlanKind};
 use eightbitdo_proto::profile::{
@@ -105,7 +105,20 @@ pub enum Op {
     LedSet(LedEffect),
     MacroUpload(Box<MacroUpload>),
     MacroRead(u8, u8),
-    RumbleTest { left: u8, right: u8, ms: u64 },
+    RumbleTest {
+        left: u8,
+        right: u8,
+        ms: u64,
+    },
+    /// Starts a calibration session (the worker keeps it, see `worker::Dev::calibration`).
+    CalibrateStart(CalTarget),
+    /// Saves the session's calibration. The target is not on the wire of the request: the
+    /// worker fills in the session's (`None` = no session, refused).
+    CalibrateSave(Option<CalTarget>),
+    /// Ends the session in the daemon; sends nothing to the controller (handled by the worker).
+    CalibrateAbort,
+    /// Clears all slots, motion and lighting, erases bound macros (never touches calibration).
+    Reset,
 }
 
 fn slot_arg(s: &str) -> Result<usize, OpError> {
@@ -195,7 +208,28 @@ pub fn parse(args: &[String]) -> Result<Option<Op>, OpError> {
             }
             Op::RumbleTest { left: num_arg("left (0-255)", a[2])?, right: num_arg("right (0-255)", a[3])?, ms }
         }
-        ["profile" | "settings" | "macro" | "rumble", ..] => {
+        ["calibrate", "start", ..] => {
+            arity(3)?;
+            Op::CalibrateStart(
+                CalTarget::from_name(a[2])
+                    .ok_or_else(|| OpError::bad_args("calibration target must be both, sticks or triggers"))?,
+            )
+        }
+        ["calibrate", "save", ..] => {
+            arity(2)?;
+            Op::CalibrateSave(None)
+        }
+        ["calibrate", "abort", ..] => {
+            arity(2)?;
+            Op::CalibrateAbort
+        }
+        ["reset", ..] => {
+            if a != ["reset", "--confirm"] {
+                return Err(OpError::bad_args("reset needs exactly the argument --confirm"));
+            }
+            Op::Reset
+        }
+        ["profile" | "settings" | "macro" | "rumble" | "calibrate", ..] => {
             return Err(OpError::bad_args(format!("{}: unknown subcommand", a[0])));
         }
         _ => return Ok(None),
@@ -431,7 +465,76 @@ pub fn run(op: &Op, t: &mut dyn Transport, sink: &mut Sink) -> Result<Outcome, O
             t.send(&commands::rumble_report(0, 0))?;
             Ok(Outcome { result: json!({"left": left, "right": right, "ms": ms}), ..Outcome::default() })
         }
+        Op::CalibrateStart(target) => {
+            calibrate::start(t, *target, sink, calibrate::START_WAIT, calibrate::PROGRESS_EVERY)
+        }
+        Op::CalibrateSave(Some(target)) => calibrate::save(t, *target, sink),
+        Op::CalibrateSave(None) => Err(OpError { code: "internal", msg: "calibrate save without a target".into() }),
+        Op::CalibrateAbort => Ok(Outcome::default()),
+        Op::Reset => reset(t, sink),
     }
+}
+
+/// The never-written state of the lighting, motion and macro-binding records: what the first
+/// image read from a factory-fresh controller (fixture `img_00_R_341.bin`) holds, which is 0xFF
+/// everywhere but the header. `Config::default()` is that image.
+fn reset_config(old: &Config) -> Config {
+    let mut new = old.clone();
+    new.slots.iter_mut().for_each(delete_slot);
+    // Motion, dynamic, hotwheel and single-LED records of all slots are one contiguous range
+    // (1172..1592, including their padding bytes): copy it from the never-written image.
+    let mut bytes = new.to_bytes();
+    bytes[MOTION_LED_RANGE].copy_from_slice(&Config::default().to_bytes()[MOTION_LED_RANGE]);
+    Config::parse(&bytes)
+}
+
+/// Offsets of the motion records of slot 0 up to the end of the object (the LED records follow).
+const MOTION_LED_RANGE: std::ops::RangeFrom<usize> = 1172..;
+
+/// Macro blocks that hold data: `(slot, index)` of every enabled binding with steps.
+fn bound_macros(c: &Config) -> Vec<(u8, u8)> {
+    let mut v = Vec::new();
+    for (s, slot) in c.slots.iter().enumerate() {
+        if !slot.macros.marker.is_enabled() {
+            continue;
+        }
+        for (j, r) in slot.macros.records.iter().enumerate() {
+            if r.max_steps > 0 && usize::from(r.max_steps) <= macros::MAX_STEPS {
+                v.push((s as u8, j as u8));
+            }
+        }
+    }
+    v
+}
+
+/// Safe reset from known writes only: profile object (slots cleared like `profile delete`,
+/// motion/LED records back to the never-written bytes), LED effect command, erase of bound macro
+/// blocks. Calibration and the firmware's factory commands are not involved.
+fn reset(t: &mut dyn Transport, sink: &mut Sink) -> Result<Outcome, OpError> {
+    let old = read_config(t, "read", sink)?;
+    let new = reset_config(&old);
+    let bound = bound_macros(&old);
+    let w = write_verified(t, &old, &new, sink)?;
+    let led = LedEffect::Dynamic; // the app's default effect is not recorded anywhere; Dynamic is the first theme
+    execute(t, &[commands::led_effect_set(led)], "write", sink)?;
+    let effect = read_led(t, sink)?;
+    if !bound.is_empty() {
+        let mut steps = vec![commands::enter_config()];
+        steps.extend(bound.iter().map(|&(s, j)| commands::macro_erase(old.gamepad_mode, s, j)));
+        steps.push(commands::commit());
+        steps.push(commands::leave_config());
+        execute(t, &steps, "erase macros", sink)?;
+    }
+    let verified = w.result["verified"] == true && effect == led;
+    Ok(Outcome {
+        result: json!({
+            "slots_cleared": SLOT_COUNT, "led": effect, "macros_erased": bound.len(),
+            "motion": "off", "verified": verified,
+        }),
+        config: Some(w.after),
+        changed: true,
+        ..Outcome::default()
+    })
 }
 
 fn read_led(t: &mut dyn Transport, sink: &mut Sink) -> Result<LedEffect, OpError> {
@@ -480,5 +583,6 @@ fn upload_macro(t: &mut dyn Transport, up: &MacroUpload, sink: &mut Sink) -> Res
     })
 }
 
+mod calibrate;
 #[cfg(test)]
 mod tests;

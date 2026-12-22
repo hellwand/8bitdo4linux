@@ -26,6 +26,17 @@ pub struct DeviceState {
     pub hidraw: String,
     /// Null until a profile operation has read the controller's configuration.
     pub profiles: Option<ProfilesSummary>,
+    /// Open calibration session, else null.
+    pub calibration: Option<CalibrationState>,
+}
+
+/// A calibration session of the daemon (the controller is in calibration mode meanwhile).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CalibrationState {
+    /// `both`, `sticks` or `triggers`.
+    pub target: &'static str,
+    /// Unix time in seconds when the session started.
+    pub since: u64,
 }
 
 /// Active slot and slot names, as of the last profile read or write.
