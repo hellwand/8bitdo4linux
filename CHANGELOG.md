@@ -6,6 +6,12 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Fixed
+
+- Deleting the active profile now switches the controller to "No profile" in the same flash commit,
+  so a profile created later in that slot does not silently become active; `reset` ends with
+  "No profile" too. The app shows it right after the delete (#3).
+
 ## [0.1.0] - 2026-12-22
 
 First release, early. Tested on a real Ultimate 2 Wireless through its 2.4 GHz dongle: battery in

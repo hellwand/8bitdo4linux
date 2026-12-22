@@ -1188,20 +1188,19 @@ fn delete_dialog(ctl: &Rc<Ctl>, slot: usize) {
         return;
     }
     let c = ctl.clone();
-    confirm_dialog(
-        ctl,
-        &format!("Delete profile {}?", slot + 1),
-        "The profile and its settings are erased from the controller. This cannot be undone.",
-        "Delete",
-        true,
-        move || {
-            c.run("Deleting", vec![commands::profile_delete(slot)], true, |ctl, res| {
-                if report(ctl, &res, "Profile deleted.") {
-                    ctl.load(true);
-                }
-            });
-        },
-    );
+    let is_active = ctl.list.borrow().as_ref().is_some_and(|l| usize::from(l.cur_slot) == slot);
+    let body = if is_active {
+        "The profile and its settings are erased from the controller. It is the active profile, so the controller switches to \"No profile\" (default mapping). This cannot be undone."
+    } else {
+        "The profile and its settings are erased from the controller. This cannot be undone."
+    };
+    confirm_dialog(ctl, &format!("Delete profile {}?", slot + 1), body, "Delete", true, move || {
+        c.run("Deleting", vec![commands::profile_delete(slot)], true, |ctl, res| {
+            if report(ctl, &res, "Profile deleted.") {
+                ctl.load(true);
+            }
+        });
+    });
 }
 
 fn copy_dialog(ctl: &Rc<Ctl>, src: usize) {

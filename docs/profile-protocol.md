@@ -97,7 +97,7 @@ markers and colours are plain numbers.
 | `["profile","activate","<0\|1\|2\|none>"[,"--persist"]]` | `{"active":1,"persisted":false,"verified":true}`; firmware analysis: one `01` write of offset 0x12 / length 2 (`proto::commands::set_active_slot`, the only write builder without caller-supplied offset: the firmware does not bounds-check `01`), CRC `01 B0` / `00 20` / `00 D0` (slots 0..2), `01 40` (none = 3); read back with `0D` (reply byte 18: 0/1/2 = that slot, 6 = no valid slot active, which is also what "none" reads as; verified live 2026-12-22). Refused for a slot without profile. Persisting needs bank select `14` matching `05 01` (1 -> bank 3, 0 -> bank 1) and the `06` commit, i.e. a whole-object flash write: only on `--persist` |
 | `["profile","get","<slot>"]` | `{"slot":0,"profile":{<Slot JSON>}}` (also `["profile","get","all"]` for the whole `Config`) |
 | `["profile","set","<slot>","<Slot JSON>"]` | `{"plan":"partial","writes":[{"offset":228,"len":4}],"verified":true}`; daemon: read, rebase (`Config::rebased_on`), `write_plan`, execute, re-read and compare |
-| `["profile","delete","<slot>"]` | same shape; clears the slot markers like the app (`clearConfigWith`) |
+| `["profile","delete","<slot>"]` | same shape; clears the slot markers like the app (`clearConfigWith`). If the slot is the active one (`cur_slot` from the object just read), the one safe 2-byte `cur_slot` = 3 write (`set_active_slot(None)`) goes in before the plan's commit, so a single flash commit persists both; `0D` must then read 6, and the result gains `"active":null`. Otherwise `cur_slot` is left alone |
 | `["settings","set","<slot>","<merge patch>"]` | RFC 7386 merge patch applied to the slot, e.g. `{"sticks":{"left_start":38},"special":{"features":9}}`; result as `profile set` |
 | `["settings","led","get"]` / `["settings","led","<dynamic\|hotwheel\|custom\|off>"]` | `{"effect":"Hotwheel"}` |
 | `["macro","upload","<MacroUpload JSON>"]` | `{"slot":0,"index":1,"steps":39,"verified":true}`; JSON `{"slot":0,"index":1,"name":"jump","trigger":"P1","file":{"cycles":1,"interval_ms":0,"steps":[{"ms":469,"keys":0,"trigger":0,"left_joy":32639,"right_joy":65407},...]}}`; an `.ini` file can be converted client-side with `MacroFile::parse_ini` |
@@ -123,7 +123,7 @@ Built only from the writes above, no factory command of the firmware (`81 05 00 
 names and the rest stay); overwrite the motion, dynamic, hotwheel and single-LED records of all
 slots (bytes 1172..1592) with the bytes of `img_00_R_341.bin`, the first read of a factory-fresh
 controller. That image is 0xFF everywhere except the header (`gamepad_mode` 3, `cur_slot` 3), so
-the template is "never written": motion is off, no LED theme set. Write with the normal plan (and
+the template is "never written": motion is off, no LED theme set. Unless `cur_slot` is already 3, the same 2-byte write sets it to 3 (result `"active":null`, `0D` checked for 6; otherwise a re-created slot would silently become active). Write with the normal plan (and
 commit), set LED effect `40 00 02` (Dynamic) and read it back, erase the 4 KiB blocks of every
 bound macro (`04 01`, then commit), re-read and compare. The LED effect default of the app is not
 recorded in any image: Dynamic (2, the first theme) is a choice, not a finding. Stick/trigger

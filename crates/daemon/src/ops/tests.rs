@@ -450,7 +450,7 @@ fn reset_restores_the_factory_records_and_sends_only_known_writes() {
 
     assert_eq!(
         out.result,
-        json!({"slots_cleared": 3, "led": "Dynamic", "macros_erased": 1, "motion": "off", "verified": true})
+        json!({"slots_cleared": 3, "led": "Dynamic", "macros_erased": 1, "motion": "off", "active": null, "verified": true})
     );
     let after = f.obj;
     for s in 0..3 {
@@ -470,7 +470,7 @@ fn reset_restores_the_factory_records_and_sends_only_known_writes() {
     assert_eq!(f.sent.iter().filter(|r| r[2] == 0x04 && r[3] == 0x01).count(), 1, "one bound macro block erased");
     for r in &f.sent {
         assert_eq!(r[0..2], [0x81, 0x04], "only channel 4: no dongle/provisioning commands");
-        assert!(matches!(r[2], 0x01 | 0x02 | 0x04 | 0x06 | 0x07 | 0x40 | 0x41), "command {:02x}", r[2]);
+        assert!(matches!(r[2], 0x01 | 0x02 | 0x04 | 0x06 | 0x07 | 0x0D | 0x40 | 0x41), "command {:02x}", r[2]);
         assert!(!matches!(r[2], 0x60 | 0x61), "calibration is not part of a reset");
     }
 }
@@ -572,4 +572,52 @@ fn activate_arguments() {
     for bad in [&["profile", "activate"][..], &["profile", "activate", "3"], &["profile", "activate", "1", "x"]] {
         assert_eq!(p(bad).unwrap_err().code, "bad_args");
     }
+}
+
+fn commits(f: &Fake) -> usize {
+    f.sent.iter().filter(|r| r[2] == 0x06).count()
+}
+
+/// Deleting the active profile must not leave cur_slot pointing at it: a slot created there later
+/// would silently become active. One commit persists the delete and the switch to "No profile".
+#[test]
+fn deleting_the_active_slot_switches_to_none_in_the_same_commit() {
+    let mut f = Fake::new(IMG_17);
+    f.obj[18..20].copy_from_slice(&0u16.to_le_bytes());
+    assert!(f.config().slots[0].marker.is_enabled());
+    f.sent.clear();
+    let out = run_op(&Op::ProfileDelete(0), &mut f).unwrap();
+    assert_eq!(out.result["active"], Value::Null);
+    assert_eq!(out.result["verified"], true);
+    assert_eq!(f.config().cur_slot, 3);
+    assert_eq!(out.active, Some(6), "0D answers 6 for none");
+    assert_eq!(out.config.unwrap().cur_slot, 3);
+    assert_eq!(commits(&f), 1);
+    let set = commands::set_active_slot(None).report;
+    assert_eq!(f.sent.iter().filter(|r| **r == set).count(), 1);
+}
+
+#[test]
+fn deleting_an_inactive_slot_leaves_cur_slot_alone() {
+    let mut f = Fake::new(IMG_17);
+    second_valid_slot(&mut f);
+    f.obj[18..20].copy_from_slice(&1u16.to_le_bytes());
+    f.sent.clear();
+    let out = run_op(&Op::ProfileDelete(0), &mut f).unwrap();
+    assert_eq!(f.config().cur_slot, 1);
+    assert!(out.result.get("active").is_none());
+    assert_eq!(out.active, None);
+    let set = commands::set_active_slot(None).report;
+    assert!(f.sent.iter().all(|r| *r != set));
+    assert_eq!(commits(&f), 1);
+}
+
+#[test]
+fn reset_ends_with_no_active_profile() {
+    let mut f = Fake::new(IMG_17);
+    f.obj[18..20].copy_from_slice(&0u16.to_le_bytes());
+    let out = run_op(&Op::Reset, &mut f).unwrap();
+    assert_eq!(f.config().cur_slot, 3);
+    assert_eq!(out.active, Some(6));
+    assert_eq!(out.result["verified"], true);
 }

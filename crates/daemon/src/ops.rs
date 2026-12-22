@@ -391,23 +391,58 @@ fn list_json(c: &Config) -> Value {
 struct Written {
     result: Value,
     after: Config,
+    /// Raw `0D` answer, when `cur_slot` was cleared.
+    active: Option<u16>,
 }
 
-/// Writes `new` over `old` (the object just read): plan, execute, read back, compare.
-fn write_verified(t: &mut dyn Transport, old: &Config, new: &Config, sink: &mut Sink) -> Result<Written, OpError> {
-    let p = plan::write_plan(old, new);
+/// Writes `new` over `old` (the object just read): plan, execute, read back, compare. With
+/// `deactivate` the one safe 2-byte `cur_slot` write (3 = none) goes in before the commit the plan
+/// already ends with, so that one flash commit persists both; it is then checked with `0D`
+/// (`active` in the result: the raw answer, 6 = no valid slot).
+fn write_verified(
+    t: &mut dyn Transport,
+    old: &Config,
+    new: &Config,
+    deactivate: bool,
+    sink: &mut Sink,
+) -> Result<Written, OpError> {
+    let mut p = plan::write_plan(old, new);
+    if deactivate {
+        let set = commands::set_active_slot(None);
+        if p.kind == PlanKind::Empty {
+            p.steps = vec![commands::enter_config(), set, commands::commit(), commands::leave_config()];
+        } else {
+            // The plan ends with commit, leave.
+            p.steps.insert(p.steps.len() - 2, set);
+        }
+    }
     let (kind, writes) = match plan::diff(&old.to_bytes(), &new.to_bytes()) {
         Diff::Unchanged => ("empty", vec![]),
         Diff::Full => ("full", vec![json!({"offset": 0, "len": OBJECT_LEN})]),
         Diff::Partial(ws) => ("partial", ws.iter().map(|w| json!({"offset": w.offset, "len": w.len})).collect()),
     };
-    if p.kind == PlanKind::Empty {
-        return Ok(Written { result: json!({"plan": kind, "writes": writes, "verified": true}), after: old.clone() });
+    if p.kind == PlanKind::Empty && !deactivate {
+        return Ok(Written {
+            result: json!({"plan": kind, "writes": writes, "verified": true}),
+            after: old.clone(),
+            active: None,
+        });
     }
     execute(t, &p.steps, "write", sink)?;
     let after = read_config(t, "verify", sink)?;
-    let verified = same_on_device(&after, new);
-    Ok(Written { result: json!({"plan": kind, "writes": writes, "verified": verified}), after })
+    let mut verified = same_on_device(&after, new);
+    let mut result = json!({"plan": kind, "writes": writes, "verified": verified});
+    let mut active = None;
+    if deactivate {
+        let acks = execute(t, &[commands::active_slot_get()], "verify", sink)?;
+        let got =
+            commands::parse_active_slot(&acks[0]).ok_or_else(|| OpError::device("unreadable active slot reply"))?;
+        verified &= got == 6 || got == 3;
+        result["verified"] = json!(verified);
+        result["active"] = Value::Null;
+        active = Some(got);
+    }
+    Ok(Written { result, after, active })
 }
 
 /// RFC 7386 JSON merge patch.
@@ -434,13 +469,18 @@ fn set_slot(
     old: Config,
     slot: usize,
     new_slot: Slot,
+    deactivate: bool,
     sink: &mut Sink,
 ) -> Result<Outcome, OpError> {
     let mut new = old.clone();
     new.slots[slot] = new_slot;
-    let w = write_verified(t, &old, &new, sink)?;
-    let changed = w.result["plan"] != "empty";
-    Ok(Outcome { result: w.result, config: Some(w.after), changed, ..Outcome::default() })
+    let w = write_verified(t, &old, &new, deactivate, sink)?;
+    let changed = w.result["plan"] != "empty" || deactivate;
+    let mut config = w.after;
+    if deactivate {
+        config.cur_slot = 3;
+    }
+    Ok(Outcome { result: w.result, config: Some(config), changed, active: w.active })
 }
 
 fn delete_slot(s: &mut Slot) {
@@ -479,13 +519,16 @@ pub fn run(op: &Op, t: &mut dyn Transport, sink: &mut Sink) -> Result<Outcome, O
         }
         Op::ProfileSet(n, slot) => {
             let old = read_config(t, "read", sink)?;
-            set_slot(t, old, *n, (**slot).clone(), sink)
+            set_slot(t, old, *n, (**slot).clone(), false, sink)
         }
         Op::ProfileDelete(n) => {
             let old = read_config(t, "read", sink)?;
             let mut s = old.slots[*n].clone();
             delete_slot(&mut s);
-            set_slot(t, old, *n, s, sink)
+            // The active profile goes away: the controller falls back to "No profile" (cur_slot 3)
+            // in the same transaction, else a re-created slot would silently become active again.
+            let deactivate = usize::from(old.cur_slot) == *n;
+            set_slot(t, old, *n, s, deactivate, sink)
         }
         Op::SettingsSet(n, patch) => {
             let old = read_config(t, "read", sink)?;
@@ -497,7 +540,7 @@ pub fn run(op: &Op, t: &mut dyn Transport, sink: &mut Sink) -> Result<Outcome, O
             merge_patch(&mut v, patch);
             let s: Slot = serde_json::from_value(v)
                 .map_err(|e| OpError::bad_args(format!("the patch does not give a valid slot: {e}")))?;
-            set_slot(t, old, *n, s, sink)
+            set_slot(t, old, *n, s, false, sink)
         }
         Op::LedGet => {
             let effect = read_led(t, sink)?;
@@ -583,7 +626,8 @@ fn reset(t: &mut dyn Transport, sink: &mut Sink) -> Result<Outcome, OpError> {
     let old = read_config(t, "read", sink)?;
     let new = reset_config(&old);
     let bound = bound_macros(&old);
-    let w = write_verified(t, &old, &new, sink)?;
+    let deactivate = old.cur_slot != 3;
+    let w = write_verified(t, &old, &new, deactivate, sink)?;
     let led = LedEffect::Dynamic; // the app's default effect is not recorded anywhere; Dynamic is the first theme
     execute(t, &[commands::led_effect_set(led)], "write", sink)?;
     let effect = read_led(t, sink)?;
@@ -595,14 +639,16 @@ fn reset(t: &mut dyn Transport, sink: &mut Sink) -> Result<Outcome, OpError> {
         execute(t, &steps, "erase macros", sink)?;
     }
     let verified = w.result["verified"] == true && effect == led;
+    let mut config = w.after;
+    config.cur_slot = 3;
     Ok(Outcome {
         result: json!({
             "slots_cleared": SLOT_COUNT, "led": effect, "macros_erased": bound.len(),
-            "motion": "off", "verified": verified,
+            "motion": "off", "active": null, "verified": verified,
         }),
-        config: Some(w.after),
+        config: Some(config),
         changed: true,
-        ..Outcome::default()
+        active: w.active,
     })
 }
 

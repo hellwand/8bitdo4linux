@@ -249,7 +249,14 @@ impl Mock {
                 }
                 new.slots[i] = slot;
                 self.macro_steps.retain(|(sl, _), _| *sl != i);
-                self.commit(new, progress)
+                // Like the daemon: deleting the active profile switches to "No profile" (cur_slot 3).
+                let was_active = usize::from(self.config.cur_slot) == i;
+                let mut res = self.commit(new, progress)?;
+                if was_active {
+                    self.config.cur_slot = 3;
+                    res["active"] = Value::Null;
+                }
+                Ok(res)
             }
             ["settings", "set", s, patch] => {
                 let i = Self::slot_index(s)?;
