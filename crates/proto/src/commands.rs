@@ -201,6 +201,24 @@ pub fn parse_write_ack(reply: &[u8]) -> Option<u16> {
     (reply.len() >= 8 && is_reply(reply, 0x01, 0)).then(|| u16::from_le_bytes([reply[6], reply[7]]))
 }
 
+// ---- rumble ----------------------------------------------------------------------------
+
+/// `08`: rumble motors, left strength in the length low byte, right in the high byte (0..255).
+/// The firmware answers nothing and runs the motors for its own fixed time, so there is no
+/// [`Request`] (no ack to wait for); send `rumble_report(0, 0)` to stop early. Reaches the
+/// controller through the dongle's allow-list. [H from firmware analysis, never captured]
+pub fn rumble_report(left: u8, right: u8) -> [u8; REPORT_LEN] {
+    build_out(
+        Header {
+            channel: CH_CONTROLLER,
+            cmd: 0x08,
+            len: u16::from(left) | (u16::from(right) << 8),
+            ..Header::default()
+        },
+        &[],
+    )
+}
+
 // ---- LED effect ------------------------------------------------------------------------
 
 /// `40 00 <effect> 00`: set the LED effect. [V]

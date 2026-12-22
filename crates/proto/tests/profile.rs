@@ -625,3 +625,12 @@ fn macro_upload_binds_then_erases_then_writes() {
     let empty = MacroUpload { file: MacroFile { steps: vec![], ..up.file.clone() }, ..up };
     assert!(macros::upload_plan(&current, &empty).is_err());
 }
+
+/// Firmware analysis: command 08 takes left in the length low byte and right in the high byte.
+/// Swapped motors would make "test left" shake the wrong side, so the byte order is pinned.
+#[test]
+fn rumble_report_puts_left_then_right_into_the_length_field() {
+    let r = commands::rumble_report(0x12, 0xAB);
+    assert_eq!(&r[..8], &[0x81, 0x04, 0x08, 0x00, 0, 0, 0x12, 0xAB]);
+    assert!(r[8..].iter().all(|&b| b == 0));
+}
