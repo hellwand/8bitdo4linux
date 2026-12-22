@@ -57,6 +57,11 @@ switch, window close), the status bar, one-click Back, and `reset` (clears all p
 
 ### Fixed
 
+- The Sticks & Triggers sliders stop where the other one is (dead zone at the outer limit, limit at
+  the dead zone) instead of failing on Apply. Motion: "Steers" no longer offers "Off" while motion
+  control is on (the switch covers it; a profile with motion off still shows "Off"). The macro upload
+  dialog keeps Upload disabled until the name is valid and marks the entry, so the chosen file is not
+  lost (#31).
 - Going back from a controller to the list takes one click again, and there is only one Back button.
   Both header bars showed one; each click first went to the sidebar's split view, which only hid
   its content (not visible while side by side), so the second click went back. The content header
@@ -90,6 +95,12 @@ switch, window close), the status bar, one-click Back, and `reset` (clears all p
 
 ### Changed
 
+- Calibration wizard: the covered range of both sticks and the pressed trigger bars are drawn live
+  while moving, and Save is enabled only after both sticks and the calibrated triggers reached the
+  edge. Closing the window while the resting position is measured ends the session. The intro uses a
+  controller icon, no duplicate title, fits without scrolling and has Cancel in the header (#32).
+- Live view: the active profile's saved dead zone and outer limit are drawn solid, the values of the
+  sliders (unsaved, or another profile) dashed, only where they differ (#33).
 - Sticks & Triggers fits a 1200x800 window without scrolling: left stick, right stick and triggers in
   three columns from about 1100 px wide, with the stick swap under the sticks; two columns (triggers
   below) on medium windows, one column on narrow ones. The live views replace the controller picture

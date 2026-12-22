@@ -1,6 +1,8 @@
 //! Live view of the Sticks & Triggers page (#17): per stick a circle with the current position as
-//! a dot and the page's dead zone and outer limit as rings, per trigger a bar with its start and end
-//! marks. Positions come from the daemon's `input watch`, subscribed only while one of these
+//! a dot and the dead zone and outer limit as rings, per trigger a bar with its start and end
+//! marks. The solid rings and marks are the ACTIVE profile's saved values (what the dot follows);
+//! the sliders' values are drawn dashed as "pending" only where they differ (unsaved or another
+//! profile). Positions come from the daemon's `input watch`, subscribed only while one of these
 //! widgets is mapped (page visible, window shown). They are what games see: the controller applies
 //! the ACTIVE profile's dead zone and outer limit in firmware, so the caption names that profile and
 //! says so when another one is being edited.
@@ -10,6 +12,7 @@ use crate::client::{self, InputSample, InputWatch};
 use crate::device::Ctl;
 use crate::model;
 use adw::prelude::*;
+use eightbitdo_proto::profile::Slot;
 use gtk::{cairo, glib};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -75,6 +78,31 @@ fn frac(s: &gtk::Scale) -> f64 {
     if a.upper() > a.lower() { (s.value() - a.lower()) / (a.upper() - a.lower()) } else { 0.0 }
 }
 
+/// The value pairs (dead zone, outer limit; 0..1 of the range) a ring or a trigger bar shows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Rings {
+    /// The active profile's saved values; `None` when the controller's values are not known
+    /// (no profile active, list not read).
+    saved: Option<(f64, f64)>,
+    /// The sliders' values, drawn dashed; `None` when they equal `saved`.
+    pending: Option<(f64, f64)>,
+}
+
+/// Why: the dot is what the controller does NOW (saved values of the active profile); a ring that
+/// follows the sliders would promise a range the dot does not obey. Pending is drawn only when it
+/// differs, so an untouched page shows one ring, not two on top of each other.
+/// Of a pending pair only the values that differ from the saved ones are drawn.
+fn differing(saved: Option<(f64, f64)>, pending: (f64, f64)) -> [Option<f64>; 2] {
+    let d = |s: Option<f64>, p: f64| if s.is_some_and(|s| (s - p).abs() < 1e-6) { None } else { Some(p) };
+    [d(saved.map(|s| s.0), pending.0), d(saved.map(|s| s.1), pending.1)]
+}
+
+fn ring_plan(saved: Option<(f64, f64)>, edited: (f64, f64)) -> Rings {
+    const SAME: f64 = 1e-6;
+    let same = |s: (f64, f64)| (s.0 - edited.0).abs() < SAME && (s.1 - edited.1).abs() < SAME;
+    Rings { saved, pending: if saved.is_some_and(same) { None } else { Some(edited) } }
+}
+
 impl Live {
     pub fn new(ctl: &Rc<Ctl>) -> Live {
         let st = Rc::new(State {
@@ -88,7 +116,10 @@ impl Live {
         });
         // The device page owns the state through this listener; the widgets only hold weak refs.
         let keep = st.clone();
-        ctl.listeners.borrow_mut().push(Box::new(move |_| keep.update_captions()));
+        ctl.listeners.borrow_mut().push(Box::new(move |_| {
+            keep.areas.borrow().iter().for_each(|a| a.queue_draw());
+            keep.update_captions();
+        }));
         let w = Rc::downgrade(&st);
         ctl.chrome_listeners.borrow_mut().push(Box::new(move || {
             if let Some(st) = w.upgrade() {
@@ -114,7 +145,17 @@ impl Live {
         let (d, l, w) = (dead.clone(), limit.clone(), Rc::downgrade(&self.0));
         area.set_draw_func(move |a, cr, wd, ht| {
             let pos = w.upgrade().and_then(|st| st.sample.get()).map(|s| if right { s.right } else { s.left });
-            draw_stick(a, cr, f64::from(wd), f64::from(ht), pos, frac(&d), frac(&l));
+            let saved = w.upgrade().and_then(|st| {
+                st.saved_ranges(|p| {
+                    if right {
+                        (p.sticks.right_start, p.sticks.right_end)
+                    } else {
+                        (p.sticks.left_start, p.sticks.left_end)
+                    }
+                })
+            });
+            let saved = saved.map(|(s, e)| (s / d.adjustment().upper(), e / l.adjustment().upper()));
+            draw_stick(a, cr, f64::from(wd), f64::from(ht), pos, ring_plan(saved, (frac(&d), frac(&l))));
         });
         self.follow(&[dead, limit], &area);
         self.row(&area, if right { "Live position of the right stick" } else { "Live position of the left stick" })
@@ -128,7 +169,17 @@ impl Live {
             let (s, e, w) = (scales[2 * i].clone(), scales[2 * i + 1].clone(), Rc::downgrade(&self.0));
             area.set_draw_func(move |a, cr, wd, ht| {
                 let v = w.upgrade().and_then(|st| st.sample.get()).map(|x| if i == 0 { x.lt } else { x.rt });
-                draw_bar(a, cr, f64::from(wd), f64::from(ht), v, frac(&s), frac(&e));
+                let saved = w.upgrade().and_then(|st| {
+                    st.saved_ranges(|p| {
+                        if i == 0 {
+                            (p.triggers.lt_start, p.triggers.lt_end)
+                        } else {
+                            (p.triggers.rt_start, p.triggers.rt_end)
+                        }
+                    })
+                });
+                let saved = saved.map(|(a, b)| (a / s.adjustment().upper(), b / e.adjustment().upper()));
+                draw_bar(a, cr, f64::from(wd), f64::from(ht), v, ring_plan(saved, (frac(&s), frac(&e))));
             });
             self.follow(&[scales[2 * i], scales[2 * i + 1]], &area);
             grid.attach(&gtk::Label::builder().label(name).css_classes(["caption-heading"]).build(), 0, i as i32, 1, 1);
@@ -216,6 +267,16 @@ impl State {
         });
     }
 
+    /// (dead zone, outer limit) as the controller has them now: the active profile's saved values
+    /// (`ctl.global` is the active slot's data). `None` with no profile or before the list is read.
+    fn saved_ranges(&self, pick: impl Fn(&Slot) -> (u8, u8)) -> Option<(f64, f64)> {
+        let ctl = self.ctl.upgrade()?;
+        let active = usize::from(ctl.list.borrow().as_ref().filter(|l| l.cur_slot < 3)?.cur_slot);
+        let valid = ctl.list.borrow().as_ref().and_then(|l| l.slots.get(active)).is_some_and(|s| s.valid);
+        let (s, e) = pick(ctl.global.borrow().as_ref().filter(|_| valid)?);
+        Some((f64::from(s), f64::from(e)))
+    }
+
     fn unsubscribe(&self) {
         self.generation.set(self.generation.get() + 1);
         self.watch.borrow_mut().take();
@@ -270,65 +331,96 @@ fn colours(area: &gtk::DrawingArea) -> ((f64, f64, f64), (f64, f64, f64)) {
     ((f64::from(fg.red()), f64::from(fg.green()), f64::from(fg.blue())), if dark { ACCENT_DARK } else { ACCENT_LIGHT })
 }
 
-/// Gate circle, crosshair, outer-limit ring (dashed), dead-zone disc, position dot.
-fn draw_stick(
-    area: &gtk::DrawingArea,
-    cr: &cairo::Context,
-    w: f64,
-    h: f64,
-    pos: Option<[f64; 2]>,
-    dead: f64,
-    limit: f64,
-) {
+/// Where a stick circle is drawn: centre, radius and the two colours.
+#[derive(Clone, Copy)]
+pub(crate) struct Disc {
+    pub cx: f64,
+    pub cy: f64,
+    pub r: f64,
+    pub fg: (f64, f64, f64),
+    pub accent: (f64, f64, f64),
+}
+
+/// Gate circle and crosshair; `None` if the area is too small to draw.
+pub(crate) fn stick_frame(area: &gtk::DrawingArea, cr: &cairo::Context, w: f64, h: f64) -> Option<Disc> {
     let (fg, accent) = colours(area);
     let r = w.min(h) / 2.0 - 8.0;
     if r <= 0.0 {
-        return;
+        return None;
     }
-    let (cx, cy) = (w / 2.0, h / 2.0);
-    let circle = |rad: f64| {
-        cr.new_sub_path();
-        cr.arc(cx, cy, rad, 0.0, std::f64::consts::TAU);
-    };
-    circle(r);
+    let d = Disc { cx: w / 2.0, cy: h / 2.0, r, fg, accent };
+    circle(cr, &d, r);
     rgba(cr, fg, 0.05);
     let _ = cr.fill_preserve();
     rgba(cr, fg, 0.35);
     cr.set_line_width(1.0);
     let _ = cr.stroke();
-    cr.move_to(cx - r, cy);
-    cr.line_to(cx + r, cy);
-    cr.move_to(cx, cy - r);
-    cr.line_to(cx, cy + r);
+    cr.move_to(d.cx - r, d.cy);
+    cr.line_to(d.cx + r, d.cy);
+    cr.move_to(d.cx, d.cy - r);
+    cr.line_to(d.cx, d.cy + r);
     rgba(cr, fg, 0.12);
     let _ = cr.stroke();
+    Some(d)
+}
 
-    circle(r * limit);
-    cr.set_dash(&[4.0, 3.0], 0.0);
-    rgba(cr, fg, 0.55);
+pub(crate) fn circle(cr: &cairo::Context, d: &Disc, rad: f64) {
+    cr.new_sub_path();
+    cr.arc(d.cx, d.cy, rad, 0.0, std::f64::consts::TAU);
+}
+
+/// The position dot (`x`, `y` in -1..1 of the radius).
+pub(crate) fn stick_dot(cr: &cairo::Context, d: &Disc, [x, y]: [f64; 2]) {
+    cr.new_sub_path();
+    cr.arc(d.cx + x * d.r, d.cy + y * d.r, 6.0, 0.0, std::f64::consts::TAU);
+    rgba(cr, d.accent, 1.0);
+    let _ = cr.fill_preserve();
+    let bg = if adw::StyleManager::default().is_dark() { 0.15 } else { 1.0 };
+    cr.set_source_rgb(bg, bg, bg);
     cr.set_line_width(1.5);
     let _ = cr.stroke();
-    cr.set_dash(&[], 0.0);
-    circle(r * dead);
-    rgba(cr, fg, 0.10);
-    let _ = cr.fill_preserve();
-    rgba(cr, fg, 0.55);
-    let _ = cr.stroke();
+}
 
-    if let Some([x, y]) = pos {
-        cr.new_sub_path();
-        cr.arc(cx + x * r, cy + y * r, 6.0, 0.0, std::f64::consts::TAU);
-        rgba(cr, accent, 1.0);
-        let _ = cr.fill_preserve();
-        let bg = if adw::StyleManager::default().is_dark() { 0.15 } else { 1.0 };
-        cr.set_source_rgb(bg, bg, bg);
+/// Saved rings solid (outer limit as a line, dead zone as a disc), pending rings dashed in the
+/// accent colour on top, then the position dot.
+fn draw_stick(area: &gtk::DrawingArea, cr: &cairo::Context, w: f64, h: f64, pos: Option<[f64; 2]>, rings: Rings) {
+    let Some(d) = stick_frame(area, cr, w, h) else { return };
+    if let Some((dead, limit)) = rings.saved {
+        circle(cr, &d, d.r * limit);
+        rgba(cr, d.fg, 0.55);
         cr.set_line_width(1.5);
         let _ = cr.stroke();
+        circle(cr, &d, d.r * dead);
+        rgba(cr, d.fg, 0.10);
+        let _ = cr.fill_preserve();
+        rgba(cr, d.fg, 0.55);
+        let _ = cr.stroke();
+    }
+    if let Some((dead, limit)) = rings.pending {
+        cr.set_dash(&[4.0, 3.0], 0.0);
+        cr.set_line_width(1.5);
+        rgba(cr, d.accent, 0.9);
+        for rad in differing(rings.saved, (dead, limit)).into_iter().flatten() {
+            circle(cr, &d, d.r * rad);
+            let _ = cr.stroke();
+        }
+        cr.set_dash(&[], 0.0);
+    }
+    if let Some(p) = pos {
+        stick_dot(cr, &d, p);
     }
 }
 
-/// Track, fill up to the value, marks at start and end.
-fn draw_bar(area: &gtk::DrawingArea, cr: &cairo::Context, w: f64, h: f64, v: Option<f64>, start: f64, end: f64) {
+/// Track, fill up to the value, saved marks solid, pending marks dashed in the accent colour.
+pub(crate) fn draw_bar_marks(
+    area: &gtk::DrawingArea,
+    cr: &cairo::Context,
+    w: f64,
+    h: f64,
+    v: Option<f64>,
+    saved: Option<(f64, f64)>,
+    pending: Option<(f64, f64)>,
+) {
     let (fg, accent) = colours(area);
     let rad = h / 2.0;
     let pill = |x1: f64| {
@@ -345,14 +437,34 @@ fn draw_bar(area: &gtk::DrawingArea, cr: &cairo::Context, w: f64, h: f64, v: Opt
         rgba(cr, accent, 1.0);
         let _ = cr.fill();
     }
-    for m in [start, end] {
-        let x = (w * m).clamp(1.0, w - 1.0);
-        cr.move_to(x, 0.0);
-        cr.line_to(x, h);
-    }
-    rgba(cr, fg, 0.7);
+    let lines = |m: (f64, f64)| {
+        for m in [m.0, m.1] {
+            let x = (w * m).clamp(1.0, w - 1.0);
+            cr.move_to(x, 0.0);
+            cr.line_to(x, h);
+        }
+    };
     cr.set_line_width(2.0);
-    let _ = cr.stroke();
+    if let Some(m) = saved {
+        lines(m);
+        rgba(cr, fg, 0.7);
+        let _ = cr.stroke();
+    }
+    if let Some(m) = pending {
+        for v in differing(saved, m).into_iter().flatten() {
+            let x = (w * v).clamp(1.0, w - 1.0);
+            cr.move_to(x, 0.0);
+            cr.line_to(x, h);
+        }
+        cr.set_dash(&[3.0, 2.0], 0.0);
+        rgba(cr, accent, 0.9);
+        let _ = cr.stroke();
+        cr.set_dash(&[], 0.0);
+    }
+}
+
+fn draw_bar(area: &gtk::DrawingArea, cr: &cairo::Context, w: f64, h: f64, v: Option<f64>, rings: Rings) {
+    draw_bar_marks(area, cr, w, h, v, rings.saved, rings.pending);
 }
 
 #[cfg(test)]
@@ -384,5 +496,26 @@ mod tests {
         assert!(t.contains("saved settings until you apply"));
         // Editing another profile: the dot never shows it, saved or not; no extra sentence.
         assert!(!caption(true, Active::Slot("Profile 1"), false, true).contains("apply"));
+    }
+
+    /// The dot follows the saved values; a ring that follows the sliders would promise a range the
+    /// dot does not obey. Pending rings appear only where the sliders differ from what is saved.
+    #[test]
+    fn pending_ring_only_where_edit_differs_from_saved() {
+        let r = ring_plan(Some((0.1, 0.9)), (0.1, 0.9));
+        assert_eq!((r.saved, r.pending), (Some((0.1, 0.9)), None));
+        let r = ring_plan(Some((0.1, 0.9)), (0.2, 0.9));
+        assert_eq!((r.saved, r.pending), (Some((0.1, 0.9)), Some((0.2, 0.9))));
+        // No profile active: nothing is known to be saved, the edit is only a pending value.
+        let r = ring_plan(None, (0.1, 0.9));
+        assert_eq!((r.saved, r.pending), (None, Some((0.1, 0.9))));
+    }
+
+    /// A pair differing in one value must not draw the other one dashed on top of its solid ring.
+    #[test]
+    fn only_the_differing_value_is_drawn_pending() {
+        assert_eq!(differing(Some((0.1, 0.9)), (0.1, 0.8)), [None, Some(0.8)]);
+        assert_eq!(differing(Some((0.1, 0.9)), (0.2, 0.8)), [Some(0.2), Some(0.8)]);
+        assert_eq!(differing(None, (0.1, 0.9)), [Some(0.1), Some(0.9)]);
     }
 }

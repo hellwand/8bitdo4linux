@@ -351,6 +351,33 @@ pub const LED_CHOICES: &[(LedEffect, &str, &str)] = &[
 pub const TARGET_CHOICES: &[(MotionTarget, &str)] =
     &[(MotionTarget::Off, "Off"), (MotionTarget::RightStick, "Right stick"), (MotionTarget::LeftStick, "Left stick")];
 
+/// What "Steers" offers. "Off" (target 0) is a real stored value, but only meaningful while motion
+/// control is off (the switch then covers it); with the switch on it would steer nothing.
+pub fn target_choices(motion_on: bool) -> &'static [(MotionTarget, &'static str)] {
+    if motion_on { &TARGET_CHOICES[1..] } else { TARGET_CHOICES }
+}
+
+/// Why a macro name cannot be used (the upload button stays disabled, the entry shows it), `None` if valid.
+pub fn macro_name_error(text: &str) -> Option<&'static str> {
+    if text.trim().is_empty() {
+        Some("Give the macro a name.")
+    } else if Name::new(text).is_err() {
+        Some("The name is too long: at most 16 characters.")
+    } else {
+        None
+    }
+}
+
+/// A dead zone cannot go above its outer limit and the limit not below the dead zone: the slider
+/// stops there, so the state that Apply would reject cannot be entered.
+pub fn clamp_dead_zone(v: f64, limit: f64) -> f64 {
+    v.min(limit)
+}
+
+pub fn clamp_outer_limit(v: f64, dead_zone: f64) -> f64 {
+    v.max(dead_zone)
+}
+
 pub const METHOD_CHOICES: &[(MotionMethod, &str)] = &[
     (MotionMethod::None, "Not set"),
     (MotionMethod::Hold, "Hold the button"),
@@ -685,5 +712,34 @@ mod tests {
         merge_patch(&mut s, &rumble_patch(2, 3));
         let s: Slot = serde_json::from_value(s).unwrap();
         assert_eq!(eightbitdo_proto::profile::Rumble::value_to_level(s.rumble.left), 2);
+    }
+
+    /// Why: both sliders stop at each other, or Apply could only complain afterwards.
+    #[test]
+    fn dead_zone_and_outer_limit_stop_at_each_other() {
+        assert_eq!(clamp_dead_zone(80.0, 60.0), 60.0);
+        assert_eq!(clamp_dead_zone(20.0, 60.0), 20.0);
+        assert_eq!(clamp_outer_limit(10.0, 30.0), 30.0);
+        assert_eq!(clamp_outer_limit(90.0, 30.0), 90.0);
+        // Equal is valid (check_ranges accepts it).
+        assert!(check_ranges("x", clamp_dead_zone(60.0, 60.0) as u8, 60).is_ok());
+    }
+
+    /// "Off" stays a stored value (a profile with motion off keeps target 0 and must show it), but
+    /// with the switch on it is not offered: motion control on with nothing to steer is invalid.
+    #[test]
+    fn steers_offers_off_only_while_motion_is_off() {
+        assert_eq!(target_choices(false).first().map(|c| c.0), Some(MotionTarget::Off));
+        assert!(target_choices(true).iter().all(|c| c.0 != MotionTarget::Off));
+        assert_eq!(target_choices(true).len(), 2);
+    }
+
+    /// Why: an empty or too long name used to close the dialog on Upload and lose the chosen file.
+    #[test]
+    fn macro_name_is_checked_before_upload() {
+        assert!(macro_name_error("Combo").is_none());
+        assert!(macro_name_error("  ").is_some());
+        assert!(macro_name_error(&"x".repeat(17)).is_some());
+        assert!(macro_name_error(&"x".repeat(16)).is_none());
     }
 }

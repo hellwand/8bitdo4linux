@@ -55,6 +55,8 @@ struct Shot {
     /// "menu", "about", "shortcuts", or the app action "quit", "apply", "revert": open/run that before the shot.
     open: Option<String>,
     wizard: Option<String>,
+    /// Render the macro upload dialog with this file name.
+    macro_stem: Option<String>,
     slot: Option<usize>,
     size: Option<(i32, i32)>,
     out: String,
@@ -75,6 +77,7 @@ fn parse_shot() -> Option<Shot> {
         poke: get("poke").is_some(),
         open: get("open"),
         wizard: get("wizard"),
+        macro_stem: get("macro"),
         slot: get("slot").and_then(|s| s.parse().ok()),
         size: get("size").and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))),
         out: get("out")?,
@@ -428,6 +431,7 @@ impl Ui {
             (shot.page.clone(), shot.view.clone(), shot.select.clone(), shot.dirty, shot.apply);
         let (wizard, poke, slot, guard) = (shot.wizard.clone(), shot.poke, shot.slot, shot.guard);
         let (busy, open) = (shot.busy, shot.open.clone());
+        let macro_stem = shot.macro_stem.clone();
         let ui = self.clone();
         glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
             if let Some(p) = ui.page.borrow().as_ref() {
@@ -466,6 +470,15 @@ impl Ui {
             {
                 *ui.shot_target.borrow_mut() =
                     Some(crate::calibrate::open_at(&p.view.ctl, Some(step)).upcast::<gtk::Widget>());
+            }
+            if let Some(stem) = macro_stem.as_deref()
+                && let Some(p) = ui.page.borrow().as_ref()
+            {
+                crate::pages::upload_dialog_demo(&p.view.ctl, stem);
+                *ui.shot_target.borrow_mut() = gtk::Window::list_toplevels()
+                    .into_iter()
+                    .find_map(|w| w.downcast::<adw::MessageDialog>().ok())
+                    .map(|d| d.upcast());
             }
             if apply && let Some(p) = ui.page.borrow().as_ref() {
                 p.view.ctl.apply();

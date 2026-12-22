@@ -151,6 +151,21 @@ impl ScaleRow {
     }
 }
 
+/// The dead zone slider stops at the outer limit and the limit at the dead zone.
+fn link_range(dead: &gtk::Scale, limit: &gtk::Scale) {
+    let veto = |s: &gtk::Scale, v: f64, allowed: f64| {
+        if (allowed - v).abs() < f64::EPSILON {
+            return glib::Propagation::Proceed;
+        }
+        s.set_value(allowed);
+        glib::Propagation::Stop
+    };
+    let l = limit.clone();
+    dead.connect_change_value(move |s, _, v| veto(s, v, model::clamp_dead_zone(v, l.value())));
+    let d = dead.clone();
+    limit.connect_change_value(move |s, _, v| veto(s, v, model::clamp_outer_limit(v, d.value())));
+}
+
 fn pct_stick(v: f64) -> String {
     format!("{:.0}%", model::stick_percent(v))
 }
@@ -607,6 +622,9 @@ fn sticks(ctl: &Rc<Ctl>) -> gtk::Widget {
     for r in [&ls_s, &ls_e, &rs_s, &rs_e, &lt_s, &lt_e, &rt_s, &rt_e] {
         r.scale.set_width_request(100);
     }
+    for (d, l) in [(&ls_s, &ls_e), (&rs_s, &rs_e), (&lt_s, &lt_e), (&rt_s, &rt_e)] {
+        link_range(&d.scale, &l.scale);
+    }
     let live = crate::live::Live::new(ctl);
     // What the two sliders mean is said once per group, so the rows stay one line high.
     let ranges = "Dead zone: ignored movement. Outer limit: full deflection.";
@@ -896,6 +914,18 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
 // ---------------------------------------------------------------------------------------------
 // Motion
 
+/// The target chosen in the "Steers" combo, whose list depends on the switch ([`model::target_choices`]).
+fn motion_target(row: &adw::ComboRow, on: bool) -> MotionTarget {
+    model::target_choices(on).get(row.selected() as usize).map_or(MotionTarget::Off, |c| c.0)
+}
+
+/// Rebuilds the "Steers" list for the switch state and selects `t` (the first entry if it is not offered).
+fn show_motion_target(row: &adw::ComboRow, on: bool, t: MotionTarget) {
+    let names: Vec<&str> = model::target_choices(on).iter().map(|(_, n)| *n).collect();
+    row.set_model(Some(&gtk::StringList::new(&names)));
+    set_combo_by_value(row, model::target_choices(on), t);
+}
+
 fn motion(ctl: &Rc<Ctl>) -> gtk::Widget {
     let page = EditPage::new(ctl, "motion");
     // The picture marks the stick that follows the tilt.
@@ -906,7 +936,7 @@ fn motion(ctl: &Rc<Ctl>) -> gtk::Widget {
     let target = combo_row(
         "Steers",
         "The stick that follows the tilt.",
-        &model::TARGET_CHOICES.iter().map(|(_, n)| *n).collect::<Vec<_>>(),
+        &model::target_choices(false).iter().map(|(_, n)| *n).collect::<Vec<_>>(),
     );
     let method = combo_row(
         "Activation mode",
@@ -928,17 +958,23 @@ fn motion(ctl: &Rc<Ctl>) -> gtk::Widget {
         move || p.mark()
     };
     {
-        let m = mark(&page);
-        on.connect_active_notify(move |_| m());
+        let (m, t) = (mark(&page), target.clone());
+        // "Off" is offered only while the switch is off; turning it on keeps the target or picks
+        // the first real one.
+        on.connect_active_notify(move |on| {
+            let (now, was) = (on.is_active(), motion_target(&t, !on.is_active()));
+            show_motion_target(&t, now, was);
+            m();
+        });
         let m = mark(&page);
         method.connect_selected_notify(move |_| m());
         let m = mark(&page);
         button.connect_selected_notify(move |_| m());
-        let (m, art) = (mark(&page), art);
+        let (m, art, on2) = (mark(&page), art, on.clone());
         target.connect_selected_notify(move |t| {
-            let sticks: &[Button] = match model::TARGET_CHOICES.get(t.selected() as usize).map(|c| c.0) {
-                Some(MotionTarget::RightStick) => &[Button::R3],
-                Some(MotionTarget::LeftStick) => &[Button::L3],
+            let sticks: &[Button] = match motion_target(t, on2.is_active()) {
+                MotionTarget::RightStick => &[Button::R3],
+                MotionTarget::LeftStick => &[Button::L3],
                 _ => &[],
             };
             art.set_highlight(sticks);
@@ -954,7 +990,7 @@ fn motion(ctl: &Rc<Ctl>) -> gtk::Widget {
             let Some(p) = ctl.global.borrow().clone() else { return };
             let m = &p.motion;
             w1.0.set_active(m.enabled());
-            set_combo_by_value(&w1.1, model::TARGET_CHOICES, m.target);
+            show_motion_target(&w1.1, m.enabled(), m.target);
             w1.1.notify("selected");
             set_combo_by_value(&w1.2, model::METHOD_CHOICES, m.method);
             w1.3.set_selected(model::TRIGGER_CHOICES.iter().position(|c| *c == m.button).unwrap_or(0) as u32);
@@ -963,7 +999,7 @@ fn motion(ctl: &Rc<Ctl>) -> gtk::Widget {
         },
         move |_| {
             let w = &w2;
-            let target = model::TARGET_CHOICES.get(w.1.selected() as usize).map_or(MotionTarget::Off, |c| c.0);
+            let target = motion_target(&w.1, w.0.is_active());
             let method = model::METHOD_CHOICES.get(w.2.selected() as usize).map_or(MotionMethod::None, |c| c.0);
             let button = model::TRIGGER_CHOICES.get(w.3.selected() as usize).copied().unwrap_or(Output::Disabled);
             if w.0.is_active() && target == MotionTarget::Off {
@@ -1476,6 +1512,12 @@ fn choose_macro_file(ctl: &Rc<Ctl>) {
     });
 }
 
+/// Screenshot helper: the upload dialog for a one-step macro, with `stem` as the file name.
+pub fn upload_dialog_demo(ctl: &Rc<Ctl>, stem: &str) {
+    let step = eightbitdo_proto::macros::MacroStep { ms: 50, keys: 0, trigger: 0, left_joy: 0x7F7F, right_joy: 0x7F7F };
+    upload_dialog(ctl, stem, MacroFile { cycles: 1, interval_ms: 0, steps: vec![step] });
+}
+
 fn upload_dialog(ctl: &Rc<Ctl>, stem: &str, file: MacroFile) {
     let slot = ctl.slot.get();
     let slots: Vec<String> = {
@@ -1510,8 +1552,9 @@ fn upload_dialog(ctl: &Rc<Ctl>, stem: &str, file: MacroFile) {
         list.append(r);
     }
     let body = format!(
-        "{} steps, repeats {}\u{d7}. It is stored in profile {}.",
+        "{} {}, repeats {}\u{d7}. It is stored in profile {}.",
         file.steps.len(),
+        if file.steps.len() == 1 { "step" } else { "steps" },
         file.cycles.max(1),
         slot + 1
     );
@@ -1522,18 +1565,29 @@ fn upload_dialog(ctl: &Rc<Ctl>, stem: &str, file: MacroFile) {
     d.set_response_appearance("upload", adw::ResponseAppearance::Suggested);
     d.set_default_response(Some("upload"));
     d.set_close_response("cancel");
+    // The dialog closes on any response, which would lose the chosen file: Upload stays disabled
+    // until the name is valid, and the entry says why.
+    let check = {
+        let (d, name) = (d.clone(), name.clone());
+        move || {
+            let err = model::macro_name_error(&name.text());
+            d.set_response_enabled("upload", err.is_none());
+            if err.is_some() {
+                name.add_css_class("error");
+            } else {
+                name.remove_css_class("error");
+            }
+            name.set_tooltip_text(err);
+        }
+    };
+    check();
+    name.connect_changed(move |_| check());
     let c = ctl.clone();
     d.connect_response(None, move |_, r| {
         if r != "upload" {
             return;
         }
         let text = name.text().to_string();
-        if text.trim().is_empty() {
-            return c.toast("Give the macro a name.");
-        }
-        if Name::new(&text).is_err() {
-            return c.toast("The name is too long: at most 16 characters.");
-        }
         let trig = model::TRIGGER_CHOICES.get(trigger.selected() as usize).copied().unwrap_or(Output::P1);
         let up = commands::upload_request(slot as u8, which.selected() as u8, &text, trig, file.clone());
         // A macro lives in a profile: an empty slot gets its factory-default profile first.
