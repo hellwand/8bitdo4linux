@@ -58,12 +58,17 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
+- Switching the controller on while the app is open loads it instead of showing "The controller is
+  busy". The daemon lets requests wait out the short quiet time after a controller links, and the
+  idle auto-off no longer counts as a drop caused by a query (with the active-profile poll every
+  auto-off did, so the quiet time after the next power-on grew each time). Until the profiles are
+  read, the Profiles page shows no rows instead of every check mark and button at once.
 - The About and Keyboard Shortcuts windows, dialogs and the calibration window carry the app's id
   (`io.github.hellwand.EightBitDo4Linux`) and name instead of the binary name, so window-manager
   rules for the app apply to them too. The main window opens at 1200x800, the size the pages are
   laid out for.
 - The controller picture lights the profile LEDs as the controller does: profile 2 is LEDs 1 and 2,
-  presumably profile 3 all three, not checked yet (it lit only the profile's own LED).
+  profile 3 all three (checked on the hardware; it lit only the profile's own LED).
 - The Sticks & Triggers sliders stop where the other one is (dead zone at the outer limit, limit at
   the dead zone) instead of failing on Apply. Motion: "Steers" no longer offers "Off" while motion
   control is on (the switch covers it; a profile with motion off still shows "Off"). The macro upload

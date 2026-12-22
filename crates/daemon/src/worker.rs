@@ -46,6 +46,13 @@ const SETTLE: Duration = Duration::from_millis(500);
 /// settle time for that device is doubled (up to SETTLE_MAX), so a power-on/off loop cannot form.
 const BLAME_WINDOW: Duration = Duration::from_secs(10);
 const SETTLE_MAX: Duration = Duration::from_secs(300);
+/// Only a link that drops this soon after it came up can be the power-on/off loop the settle
+/// backoff guards against. Later drops are the idle auto-off or the user (with the active-slot
+/// poll every few seconds, every such drop comes "right after a query").
+const LOOP_WINDOW: Duration = Duration::from_secs(60);
+/// A client request during the settle time waits for its end when that is this close, instead of
+/// failing with `device_busy` (a client loads right when the controller appears).
+const SETTLE_WAIT_MAX: Duration = Duration::from_secs(3);
 /// No battery query this soon after a device operation.
 const OP_QUIET: Duration = Duration::from_secs(2);
 /// Spacing of the active-slot reads while a client watches (the header read of `profile active`),
@@ -116,6 +123,8 @@ struct Dev {
     ready_at: Instant,
     /// When the last query was sent, to blame a link drop on it.
     last_query: Option<Instant>,
+    /// When this link came up.
+    linked_at: Instant,
     /// Completed samples on this link; a second one proves the settle time was enough.
     samples: u32,
     battery: Option<u8>,
@@ -147,6 +156,7 @@ impl Dev {
             next: ready_at,
             ready_at,
             last_query: None,
+            linked_at: Instant::now(),
             samples: 0,
             battery: None,
             last: None,
@@ -461,7 +471,11 @@ impl Worker {
             }
             return Ok(serde_json::json!({"aborted": was.is_some()}));
         }
-        let wait = d.ready_at.saturating_duration_since(Instant::now());
+        let mut wait = d.ready_at.saturating_duration_since(Instant::now());
+        if !wait.is_zero() && wait <= SETTLE_WAIT_MAX {
+            std::thread::sleep(wait);
+            wait = Duration::ZERO;
+        }
         if !wait.is_zero() {
             return Err(OpError {
                 code: "device_busy",
@@ -549,7 +563,7 @@ impl Worker {
                 if d.calibration.is_some() {
                     eprintln!("8bitdo4linux: {id}: calibration session ended (device gone), nothing saved");
                 }
-                if let Some(next) = blamed_settle(d.last_query, now, settle_for(settle, id)) {
+                if let Some(next) = blamed_settle(d.last_query, d.linked_at, now, settle_for(settle, id)) {
                     eprintln!(
                         "8bitdo4linux: {id} dropped right after a query; waiting {}s after the next link",
                         next.as_secs()
@@ -641,10 +655,17 @@ fn settle_for(settle: &BTreeMap<String, Duration>, id: &str) -> Duration {
     settle.get(id).copied().unwrap_or(SETTLE)
 }
 
-/// The settle time to use after a link drop, if the drop came within BLAME_WINDOW of a query.
-fn blamed_settle(last_query: Option<Instant>, dropped: Instant, current: Duration) -> Option<Duration> {
+/// The settle time to use after a link drop, if the drop came within BLAME_WINDOW of a query and
+/// within LOOP_WINDOW of the link coming up.
+fn blamed_settle(
+    last_query: Option<Instant>,
+    linked_at: Instant,
+    dropped: Instant,
+    current: Duration,
+) -> Option<Duration> {
     let q = last_query?;
-    (dropped.saturating_duration_since(q) <= BLAME_WINDOW).then(|| (current * 2).min(SETTLE_MAX))
+    let short_link = dropped.saturating_duration_since(linked_at) <= LOOP_WINDOW;
+    (short_link && dropped.saturating_duration_since(q) <= BLAME_WINDOW).then(|| (current * 2).min(SETTLE_MAX))
 }
 
 fn read_battery(d: &mut Dev) -> Option<Reading> {
@@ -696,16 +717,26 @@ mod tests {
     #[test]
     fn drop_after_query_doubles_settle_up_to_max() {
         let q = Instant::now();
-        assert_eq!(blamed_settle(Some(q), q + Duration::from_secs(3), SETTLE), Some(SETTLE * 2));
-        assert_eq!(blamed_settle(Some(q), q + Duration::from_secs(3), SETTLE_MAX), Some(SETTLE_MAX));
+        assert_eq!(blamed_settle(Some(q), q, q + Duration::from_secs(3), SETTLE), Some(SETTLE * 2));
+        assert_eq!(blamed_settle(Some(q), q, q + Duration::from_secs(3), SETTLE_MAX), Some(SETTLE_MAX));
     }
 
     /// Ordinary power-offs (auto-off after idle, user) are not our fault: no backoff.
     #[test]
     fn drop_long_after_query_is_not_blamed() {
         let q = Instant::now();
-        assert_eq!(blamed_settle(Some(q), q + Duration::from_secs(45), SETTLE), None);
-        assert_eq!(blamed_settle(None, q, SETTLE), None);
+        assert_eq!(blamed_settle(Some(q), q, q + Duration::from_secs(45), SETTLE), None);
+        assert_eq!(blamed_settle(None, q, q, SETTLE), None);
+    }
+
+    /// With the active-slot poll every 3 s, the idle auto-off after 15 minutes always comes
+    /// "right after a query". Blaming it would make every later power-on wait longer (seen on the
+    /// hardware: the app's first load hit `device_busy`). Only a short-lived link is the loop.
+    #[test]
+    fn auto_off_after_a_long_link_is_not_blamed_even_right_after_a_poll() {
+        let linked = Instant::now();
+        let poll = linked + Duration::from_secs(900);
+        assert_eq!(blamed_settle(Some(poll), linked, poll + Duration::from_secs(2), SETTLE), None);
     }
 
     #[test]

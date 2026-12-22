@@ -1257,10 +1257,14 @@ fn profiles(ctl: &Rc<Ctl>) -> gtk::Widget {
         });
     }
 
-    let rows2 = rows;
+    // Hidden until the controller's list arrived: the rows' default state (every check, Set up and
+    // Activate at once) is no state of any controller.
+    g.set_visible(false);
+    let (rows2, g2) = (rows, g.clone());
     ctl.listeners.borrow_mut().push(Box::new(move |ctl| {
         let list = ctl.list.borrow();
         let Some(l) = list.as_ref() else { return };
+        g2.set_visible(true);
         let none_active = l.cur_slot >= 3;
         none_check.set_opacity(if none_active { 1.0 } else { 0.0 });
         // Opacity hides the check only visually; a screen reader must not announce it on inactive rows.

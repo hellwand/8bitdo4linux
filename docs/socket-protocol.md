@@ -79,8 +79,10 @@ Rules for every device command:
   `verified: false` means the controller accepted the writes but holds something else.
 - One request at a time, each waits for its ack (1 s, 4 s for commit/erase). A missing ack stops the
   operation with `device_error`; nothing is retried, the dongle may be stuck.
-- `device_busy` is returned during the settle time after a controller linked (the first
-  seconds after linking are left alone, see README); try again shortly.
+- The first moments after a controller links are left alone (see README). A request in that time
+  waits for its end when that is at most 3 s away; otherwise it gets `device_busy` (try again
+  shortly). The settle time grows only when a link drops within a minute of coming up, right after
+  a query; a later drop (idle auto-off, the user) does not count.
 - `bad_args` for slot/index/JSON/range violations, also for `settings set` on a slot without a profile.
 - Long operations send `{"event":"progress","id":N,"phase":"write","done":12,"total":40}` before the
   response (`id` is the request's; phases: `read`, `write`, `write profile`, `write macro`,
