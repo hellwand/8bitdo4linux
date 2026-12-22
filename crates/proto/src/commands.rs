@@ -31,6 +31,9 @@ pub const SLOW_TIMEOUT_MS: u32 = 4000;
 pub enum Ack {
     /// Channel-4 reply `02 04 04 00 <cmd> <sub>` (also for reads and writes).
     Controller { cmd: u8, sub: u8 },
+    /// Channel-4 reply to the calibration commands: like `Controller`, but the length byte [2] is
+    /// 04 or 05, because the dongle's ack carries the co-processor's status there (findings.md 7.3).
+    ControllerStatus { cmd: u8, sub: u8 },
     /// Channel-5 reply `02 05 .. .. <cmd>` (dongle-local).
     Dongle { cmd: u8 },
     /// The odd answer to `81 05 00 21 01`: `02 22 <fw> ..`.
@@ -43,6 +46,9 @@ impl Ack {
         match *self {
             Ack::Controller { cmd, sub } => {
                 reply.len() >= 6 && reply[2] == 0x04 && reply[3] == 0 && is_reply(reply, cmd, sub)
+            }
+            Ack::ControllerStatus { cmd, sub } => {
+                reply.len() >= 6 && matches!(reply[2], 0x04 | 0x05) && reply[3] == 0 && is_reply(reply, cmd, sub)
             }
             Ack::Dongle { cmd } => reply.len() >= 5 && reply[0] == IN_ID && reply[1] == CH_DONGLE && reply[4] == cmd,
             Ack::ColourVersion => reply.len() >= 2 && reply[0] == IN_ID && reply[1] == 0x22,
@@ -217,6 +223,58 @@ pub fn rumble_report(left: u8, right: u8) -> [u8; REPORT_LEN] {
         },
         &[],
     )
+}
+
+// ---- calibration -------------------------------------------------------------------------
+
+/// What a calibration covers (the argument byte of `60`/`61`). [V code, findings.md 7.3]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CalTarget {
+    Both,
+    Sticks,
+    Triggers,
+}
+
+impl CalTarget {
+    pub fn arg(self) -> u8 {
+        match self {
+            CalTarget::Both => 0,
+            CalTarget::Sticks => 1,
+            CalTarget::Triggers => 2,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            CalTarget::Both => "both",
+            CalTarget::Sticks => "sticks",
+            CalTarget::Triggers => "triggers",
+        }
+    }
+    pub fn from_name(s: &str) -> Option<CalTarget> {
+        [CalTarget::Both, CalTarget::Sticks, CalTarget::Triggers].into_iter().find(|t| t.name() == s)
+    }
+}
+
+/// How long the `60` ack may take: the chip first samples 32 rest positions of the sticks.
+pub const CAL_START_TIMEOUT_MS: u32 = 15_000;
+
+/// `60 00 <arg> 00 00 00 FF FF`: start calibration. The ack comes only after the co-processor
+/// answered, i.e. after the rest-position sampling (seconds). From here until `61` the chip
+/// holds the sticks neutral. These two builders are the only calibration frames the daemon can
+/// produce; the factory/bootloader commands of findings.md 7.3 have no builder. [V code]
+pub fn calibrate_start(target: CalTarget) -> Request {
+    let mut r = simple(0x60, 0, u16::from(target.arg()), true);
+    r.ack = Ack::ControllerStatus { cmd: 0x60, sub: 0 };
+    r.timeout_ms = CAL_START_TIMEOUT_MS;
+    r
+}
+
+/// `61 00 <arg> 00 00 00 FF FF`: capture the tracked extremes and save. Status 05 in the ack is
+/// the normal success answer (the co-processor reply has no payload). [V code]
+pub fn calibrate_save(target: CalTarget) -> Request {
+    let mut r = simple(0x61, 0, u16::from(target.arg()), true).slow();
+    r.ack = Ack::ControllerStatus { cmd: 0x61, sub: 0 };
+    r
 }
 
 // ---- LED effect ------------------------------------------------------------------------
@@ -409,4 +467,48 @@ pub fn parse_macro_read_reply(reply: &[u8]) -> Option<(usize, &[u8])> {
     let len = usize::from(u16::from_le_bytes([reply[6], reply[7]]));
     let offset = u32::from_le_bytes([reply[14], reply[15], reply[16], reply[17]]) as usize;
     (len <= MACRO_CHUNK).then(|| (offset, &reply[18..18 + len]))
+}
+
+#[cfg(test)]
+mod calibrate_tests {
+    use super::*;
+
+    const TARGETS: [CalTarget; 3] = [CalTarget::Both, CalTarget::Sticks, CalTarget::Triggers];
+
+    /// Exact wire bytes: `81 04 60 00 aa 00 00 00 FF FF`, zeros after.
+    #[test]
+    fn frames_are_exactly_the_documented_bytes() {
+        for (t, aa) in TARGETS.into_iter().zip(0u8..) {
+            for (req, cmd) in [(calibrate_start(t), 0x60), (calibrate_save(t), 0x61)] {
+                let mut want = [0u8; REPORT_LEN];
+                want[..10].copy_from_slice(&[0x81, 0x04, cmd, 0x00, aa, 0, 0, 0, 0xFF, 0xFF]);
+                assert_eq!(req.report, want);
+            }
+        }
+    }
+
+    /// Safety: a bug in the calibration code must not be able to reach the commands that reflash
+    /// LED/colour data (`81 05 00 61 01`), reboot into the bootloader (`81 05 00 51 00`) or set
+    /// factory mode (`66 AA 64`): only channel 4, command 60 or 61, sub 0, argument 0..2.
+    #[test]
+    fn builders_cannot_produce_factory_or_bootloader_frames() {
+        for t in TARGETS {
+            for r in [calibrate_start(t).report, calibrate_save(t).report] {
+                assert_eq!((r[0], r[1]), (0x81, CH_CONTROLLER));
+                assert!(matches!(r[2], 0x60 | 0x61) && r[3] == 0 && r[4] <= 2);
+                assert!(r[5..8].iter().all(|&b| b == 0) && r[8..10] == [0xFF, 0xFF] && r[10..].iter().all(|&b| b == 0));
+                assert_ne!(r[1], CH_DONGLE, "channel 5 carries the provisioning commands");
+                assert!(!r.windows(3).any(|w| w == [0x66, 0xAA, 0x64]));
+            }
+        }
+    }
+
+    #[test]
+    fn status_ack_accepts_04_and_05_only_for_its_command() {
+        let ack = calibrate_save(CalTarget::Both).ack;
+        assert!(ack.matches(&[0x02, 0x04, 0x05, 0x00, 0x61, 0x00]));
+        assert!(ack.matches(&[0x02, 0x04, 0x04, 0x00, 0x61, 0x00]));
+        assert!(!ack.matches(&[0x02, 0x04, 0x05, 0x00, 0x60, 0x00]));
+        assert!(!ack.matches(&[0x02, 0x04, 0x06, 0x00, 0x61, 0x00]));
+    }
 }
