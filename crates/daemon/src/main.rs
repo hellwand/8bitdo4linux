@@ -1,3 +1,135 @@
-fn main() {
-    println!("8bitdo4linux {}", env!("CARGO_PKG_VERSION"));
+mod access;
+mod client;
+mod hidraw;
+mod hub;
+mod model;
+mod server;
+mod smooth;
+mod state;
+mod uhid;
+mod worker;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
+
+use clap::{Parser, Subcommand};
+use serde_json::Value;
+
+const DEFAULT_SOCKET: &str = "/run/8bitdo4linux/8bitdo4linux.sock";
+
+#[derive(Parser)]
+#[command(version, about = "8BitDo controller daemon and CLI")]
+struct Cli {
+    /// Socket path
+    #[arg(long, global = true, default_value = DEFAULT_SOCKET)]
+    socket: PathBuf,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Run the daemon (system service, root)
+    Daemon {
+        /// Also allow members of this group
+        #[arg(long, env = "EIGHTBITDO4LINUX_GROUP")]
+        group: Option<String>,
+        /// Do not create the virtual UPower battery device
+        #[arg(long)]
+        no_uhid: bool,
+    },
+    /// Show connected controllers
+    Status {
+        #[arg(long)]
+        json: bool,
+        /// Read the controller directly (single read, no daemon)
+        #[arg(long)]
+        direct: bool,
+    },
+    /// Print state changes as JSON lines
+    Watch,
+    /// Sample the battery of all controllers now
+    Refresh,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let r = match cli.cmd {
+        Cmd::Daemon { group, no_uhid } => daemon(&cli.socket, group, !no_uhid),
+        Cmd::Status { json, direct: true } => direct(json),
+        Cmd::Status { json, direct: false } => call(&cli.socket, &["status"]).map(|v| print_state(&v, json)),
+        Cmd::Refresh => call(&cli.socket, &["refresh"]).map(|v| print_state(&v, false)),
+        Cmd::Watch => watch(&cli.socket),
+    };
+    match r {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("8bitdo4linux: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn daemon(socket: &std::path::Path, group: Option<String>, uhid: bool) -> Result<(), String> {
+    let hub = Arc::new(hub::Hub::new());
+    let worker = worker::spawn(hub.clone(), worker::Options { uhid }).map_err(|e| e.to_string())?;
+    let ctx = Arc::new(server::Ctx { hub, worker, access: access::Access::new(group) });
+    eprintln!("8bitdo4linux {} listening on {}", env!("CARGO_PKG_VERSION"), socket.display());
+    server::serve(socket, ctx).map_err(|e| format!("socket {}: {e}", socket.display()))
+}
+
+fn call(socket: &std::path::Path, args: &[&str]) -> Result<Value, String> {
+    client::Client::connect(socket).and_then(|mut c| c.call(args)).map_err(|e| e.to_string())?
+}
+
+fn watch(socket: &std::path::Path) -> Result<(), String> {
+    let mut c = client::Client::connect(socket).map_err(|e| e.to_string())?;
+    c.call(&["watch"]).map_err(|e| e.to_string())??;
+    while let Some(v) = c.read_line().map_err(|e| e.to_string())? {
+        println!("{v}");
+    }
+    Err("daemon closed the connection".into())
+}
+
+fn print_state(state: &Value, json: bool) {
+    if json {
+        println!("{state}");
+        return;
+    }
+    let devices = state["devices"].as_array().cloned().unwrap_or_default();
+    if devices.is_empty() {
+        println!("no 8BitDo controller found");
+    }
+    for d in devices {
+        let s = |k: &str| d[k].as_str().unwrap_or("?").to_string();
+        println!("{}  [{}]", s("name"), s("id"));
+        println!("  connection: {}", s("connection"));
+        match d["battery_percent"].as_u64() {
+            Some(p) => println!("  battery:    {p} %{}", if d["charging"] == true { " (charging)" } else { "" }),
+            None => println!("  battery:    unknown"),
+        }
+        println!("  firmware:   {}", d["firmware"].as_str().unwrap_or("unknown"));
+    }
+}
+
+/// Read-only single battery read without the daemon.
+fn direct(json: bool) -> Result<(), String> {
+    let mut devices = Vec::new();
+    for info in hidraw::scan() {
+        let Some(m) = model::find(&info) else { continue };
+        let mut f = hidraw::open(&info.node).map_err(|e| format!("open {}: {e}", info.node.display()))?;
+        let r = hidraw::query(&mut f, &m.battery_request(), Duration::from_secs(2), |r| m.parse_battery(r))
+            .map_err(|e| format!("read {}: {e}", info.node.display()))?;
+        let id = if info.uniq.is_empty() { info.node.display().to_string() } else { info.uniq.clone() };
+        devices.push(serde_json::json!({
+            "id": id, "model": m.key(), "name": m.name(), "connection": "unknown",
+            "battery_percent": r.as_ref().map(|r| r.percent), "charging": null,
+            "firmware": r.as_ref().map(|r| r.firmware.clone()), "colour": r.as_ref().map(|r| r.colour),
+            "hidraw": info.node.display().to_string(),
+        }));
+    }
+    print_state(&serde_json::json!({"protocol": state::PROTOCOL, "devices": devices}), json);
+    Ok(())
 }
