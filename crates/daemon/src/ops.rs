@@ -351,7 +351,9 @@ fn activate(t: &mut dyn Transport, slot: Option<u8>, persist: bool, sink: &mut S
     }
     let acks = execute(t, &[commands::active_slot_get()], "verify", sink)?;
     let got = commands::parse_active_slot(&acks[0]).ok_or_else(|| OpError::device("unreadable active slot reply"))?;
-    let verified = got == want;
+    // 0D answers 6 for "no valid slot active", which is what "none" (cur_slot 3) reads as on
+    // the real controller (captured 2026-12-22).
+    let verified = got == want || (slot.is_none() && got == 6);
     let persisted = persist && verified;
     let mut tail = Vec::new();
     if let Some(b) = bank.filter(|_| verified) {

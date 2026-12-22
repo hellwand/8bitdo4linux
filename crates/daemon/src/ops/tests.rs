@@ -70,10 +70,11 @@ impl Fake {
             (0x41, 0) => a[18] = self.led,
             (0x05, 1) => a[18] = self.input_mode,
             (0x0D, 0) => {
-                // like the firmware: the slot if its flag is valid, 3 = none, else 6
+                // like the firmware (live capture 2026-12-22): the slot if its flag is valid, else 6;
+                // "none" (cur_slot 3) also reads as 6
                 let cur = usize::from(self.obj[18]);
                 let valid = cur < 3 && self.config().slots[cur].marker.is_enabled();
-                a[18] = if valid || cur == 3 { cur as u8 } else { 6 };
+                a[18] = if valid { cur as u8 } else { 6 };
             }
             (0x04, 1) => {
                 self.macros.insert((r[4], (off / 4096) as u8), vec![0xFF; 4096]);
