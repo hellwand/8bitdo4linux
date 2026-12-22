@@ -413,9 +413,8 @@ pub struct DeviceView {
 
 struct Overview {
     page: adw::PreferencesPage,
-    badge: gtk::Label,
-    model: adw::ActionRow,
-    connection: adw::ActionRow,
+    name: gtk::Label,
+    connection: gtk::Label,
     firmware: adw::ActionRow,
     id: adw::ActionRow,
     battery: Battery,
@@ -723,12 +722,11 @@ impl DeviceView {
 
 fn build_overview(dev: &Device) -> Overview {
     let art = Art::new(&dev.model, false);
-    art.area.set_content_height(260);
+    art.area.set_content_height(250);
     art.area.set_content_width(400);
-    let badge = gtk::Label::builder().css_classes(["heading"]).margin_bottom(8).halign(gtk::Align::Center).build();
     let toggle_front = gtk::ToggleButton::builder().label("Front").active(true).build();
     let toggle_back = gtk::ToggleButton::builder().label("Back").group(&toggle_front).build();
-    let toggles = gtk::Box::builder().css_classes(["linked"]).halign(gtk::Align::Center).margin_bottom(12).build();
+    let toggles = gtk::Box::builder().css_classes(["linked"]).halign(gtk::Align::Center).build();
     toggles.append(&toggle_front);
     toggles.append(&toggle_back);
     {
@@ -745,36 +743,43 @@ fn build_overview(dev: &Device) -> Overview {
             }
         });
     }
-    let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["card"]).build();
-    art.area.set_margin_top(12);
+    // Hero: picture, name, then connection and battery as chips below the picture (never over it).
+    let name = gtk::Label::builder().css_classes(["title-2"]).wrap(true).justify(gtk::Justification::Center).build();
+    let connection = gtk::Label::builder().css_classes(["caption-heading"]).build();
+    let conn_chip = gtk::Box::builder().css_classes(["card"]).valign(gtk::Align::Center).build();
+    connection.set_margin_top(4);
+    connection.set_margin_bottom(4);
+    connection.set_margin_start(10);
+    connection.set_margin_end(10);
+    conn_chip.append(&connection);
+    let battery = Battery::new();
+    battery.label.set_width_chars(0);
+    let bat_chip = gtk::Box::builder().spacing(8).css_classes(["card"]).valign(gtk::Align::Center).build();
+    battery.bar.set_margin_start(10);
+    battery.bar.set_margin_top(4);
+    battery.bar.set_margin_bottom(4);
+    battery.label.set_margin_end(10);
+    bat_chip.append(&battery.bar);
+    bat_chip.append(&battery.label);
+    let chips = gtk::Box::builder().spacing(8).halign(gtk::Align::Center).build();
+    chips.append(&conn_chip);
+    chips.append(&bat_chip);
+    let hero = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).css_classes(["card"]).build();
+    art.area.set_margin_top(14);
     art.area.set_margin_start(12);
     art.area.set_margin_end(12);
-    card.append(&art.area);
-    card.append(&badge);
-    card.append(&toggles);
+    hero.append(&art.area);
+    hero.append(&name);
+    hero.append(&chips);
+    toggles.set_margin_bottom(14);
+    hero.append(&toggles);
 
     let page = adw::PreferencesPage::new();
     let g0 = adw::PreferencesGroup::new();
-    g0.add(&card);
+    g0.add(&hero);
     page.add(&g0);
     let g = adw::PreferencesGroup::new();
-    let info = Overview {
-        badge,
-        model: info_row("Model"),
-        connection: info_row("Connection"),
-        firmware: info_row("Firmware"),
-        id: info_row("Serial number"),
-        battery: Battery::new(),
-        page: page.clone(),
-    };
-    g.add(&info.model);
-    g.add(&info.connection);
-    let bat = adw::ActionRow::builder().title("Battery").use_markup(false).build();
-    let bx = gtk::Box::builder().spacing(8).valign(gtk::Align::Center).build();
-    bx.append(&info.battery.bar);
-    bx.append(&info.battery.label);
-    bat.add_suffix(&bx);
-    g.add(&bat);
+    let info = Overview { name, connection, firmware: info_row("Firmware"), id: info_row("Serial number"), battery, page: page.clone() };
     g.add(&info.firmware);
     g.add(&info.id);
     page.add(&g);
@@ -783,15 +788,10 @@ fn build_overview(dev: &Device) -> Overview {
 
 impl Overview {
     fn update(&self, d: &Device) {
-        self.model.set_subtitle(&display_name(d));
-        self.connection.set_subtitle(connection_text(&d.connection));
+        self.name.set_text(&display_name(d));
+        self.connection.set_text(connection_text(&d.connection));
         self.firmware.set_subtitle(d.firmware.as_deref().unwrap_or("Unknown"));
         self.id.set_subtitle(&d.id);
         self.battery.set(d);
-        let b = match d.battery_percent {
-            Some(_) => format!("{} \u{b7} {}", connection_text(&d.connection), Battery::text(d)),
-            None => connection_text(&d.connection).to_owned(),
-        };
-        self.badge.set_text(&b);
     }
 }
