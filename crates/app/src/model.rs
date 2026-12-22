@@ -140,7 +140,7 @@ pub fn output_label(o: Output) -> String {
         Output::RightStickDown => "Right stick down".into(),
         Output::RightStickLeft => "Right stick left".into(),
         Output::RightStickRight => "Right stick right".into(),
-        Output::Disabled => "Nothing (disabled)".into(),
+        Output::Disabled => "Disabled".into(),
         Output::Swap => "Swap (unverified)".into(),
         Output::BtCon => "Bluetooth connect (unverified)".into(),
         Output::Other(v) => format!("Unknown (0x{v:X})"),

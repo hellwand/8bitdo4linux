@@ -691,8 +691,17 @@ fn draw(area: &gtk::DrawingArea, cr: &cairo::Context, w: i32, h: i32, st: &mut A
     for b in &st.highlight {
         ring(*b, 0.30, cr);
     }
+    // Hover in the neutral foreground colour, so it never looks like the (accent) selection.
     if let Some(b) = st.hover.filter(|b| st.interactive && st.selected != Some(*b)) {
-        ring(b, 0.18, cr);
+        let fg = if dark { (1.0, 1.0, 1.0) } else { (0.0, 0.0, 0.0) };
+        for hsp in v.hotspots.iter().filter(|h| h.button == b && h.visual) {
+            hsp.shape.path(cr);
+            cr.set_source_rgba(fg.0, fg.1, fg.2, 0.12);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(fg.0, fg.1, fg.2, 0.75);
+            cr.set_line_width(2.5 * px);
+            let _ = cr.stroke();
+        }
     }
     if let Some(b) = st.selected {
         ring(b, 0.38, cr);

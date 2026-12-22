@@ -419,6 +419,7 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
             "row.compact-row { min-height: 0; } row.compact-row > box.header { min-height: 0; padding-top: 0; padding-bottom: 0; }\n\
              row.compact-row > box.header > box.title { margin-top: 6px; margin-bottom: 6px; }\n\
              row.button-selected { background-color: alpha(@accent_bg_color, 0.22); }\n\
+             row.button-hover { background-color: alpha(@window_fg_color, 0.12); }\n\
              button.changed-dot { color: CHANGED; min-width: 24px; min-height: 24px; padding: 0; }"
                 .replace("CHANGED", &crate::art::css_rgb(crate::art::CHANGED_DOT))
                 .as_str(),
@@ -567,26 +568,31 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
             // Hovering a row points at its button in the picture.
             let motion = gtk::EventControllerMotion::new();
             let (a, t) = (art.clone(), toggle_set.clone());
+            let row = c.row.clone();
             motion.connect_enter(move |_, _, _| {
                 show_in_art(&a, &t, b);
                 a.set_hover(Some(b));
+                row.add_css_class("button-hover");
             });
-            let a = art.clone();
-            motion.connect_leave(move |_| a.set_hover(None));
+            let (a, row) = (art.clone(), c.row.clone());
+            motion.connect_leave(move |_| {
+                a.set_hover(None);
+                row.remove_css_class("button-hover");
+            });
             c.row.add_controller(motion);
         }
         // And the other way round: a button under the pointer in the picture lights its row, with
-        // the same look as hovering the row itself.
+        // the same look as hovering the row itself (neutral; the selection is the accent colour).
         let rows: Vec<adw::ComboRow> = choices.iter().map(|c| c.row.clone()).collect();
         let lit: Rc<Cell<Option<usize>>> = Rc::default();
         art.connect_hovered(move |b| {
             if let Some(r) = lit.take().and_then(|i| rows.get(i)) {
-                r.unset_state_flags(gtk::StateFlags::PRELIGHT);
+                r.remove_css_class("button-hover");
             }
             if let Some(i) = b.map(|b| b.index())
                 && let Some(r) = rows.get(i)
             {
-                r.set_state_flags(gtk::StateFlags::PRELIGHT, false);
+                r.add_css_class("button-hover");
                 lit.set(Some(i));
             }
         });

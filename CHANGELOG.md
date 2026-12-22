@@ -27,7 +27,9 @@ All notable changes to this project are documented in this file. The format foll
 ### Changed
 
 - Buttons: pointing at a button in the picture lights its row, as pointing at a row already lit the
-  button in the picture.
+  button in the picture. Hover is drawn in a neutral colour (row and picture), the selection in the
+  accent colour, so the two are told apart. "Nothing (disabled)" is now "Disabled", so it is not cut
+  off next to the paddle names.
 - Sticks & Triggers, Vibration, Lighting and Motion mark every setting that differs from the
   factory setting with the same orange dot as the Buttons page; the dot is a button that resets the
   row to the factory setting (dead zones, limits, inversions and swaps, motor strength, the custom color, motion
