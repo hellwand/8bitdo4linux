@@ -27,8 +27,8 @@ All notable changes to this project are documented in this file. The format foll
 ### Changed
 
 - Sticks & Triggers, Vibration, Lighting and Motion mark every setting that differs from the
-  factory setting with the same orange dot and "Reset to factory setting" button as the Buttons
-  page (dead zones, limits, inversions and swaps, motor strength, the custom color, motion
+  factory setting with the same orange dot as the Buttons page; the dot is a button that resets the
+  row to the factory setting (dead zones, limits, inversions and swaps, motor strength, the custom color, motion
   switch, mode, sensitivity and dead zone). Not marked, because the model has no factory value the
   row can show: the lighting effect, "Steers" and the activation button (#56).
 - Consistent page layout: Overview, Profiles, Vibration, Lighting, Motion, Macros and Maintenance

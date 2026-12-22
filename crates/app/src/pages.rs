@@ -139,7 +139,7 @@ impl ScaleRow {
         sr.label.set_text(&show(sr.scale.value()));
         mark.show(model::scale_differs(sr.scale.value(), factory));
         let s = sr.scale.clone();
-        mark.reset.connect_clicked(move |_| s.set_value(f64::from(factory)));
+        mark.button.connect_clicked(move |_| s.set_value(f64::from(factory)));
         let (p, l) = (page.clone(), sr.label.clone());
         sr.scale.connect_value_changed(move |s| {
             l.set_text(&show(s.value()));
@@ -261,40 +261,31 @@ fn flat_button(icon: &str, tooltip: &str) -> gtk::Button {
     b
 }
 
-/// The orange dot and the reset button a setting row shows while its value differs from the
-/// factory setting (the same pair as on the Buttons page); both stay hidden otherwise.
+/// The orange dot a setting row shows while its value differs from the factory setting (the same
+/// dot as on the Buttons page). It is a flat button: a click resets the row to the factory value.
 #[derive(Clone)]
 struct FactoryMark {
-    dot: gtk::Image,
-    reset: gtk::Button,
+    button: gtk::Button,
     /// Keep the space of a hidden mark (the row then never changes width), or collapse it.
     reserve: bool,
 }
 
 impl FactoryMark {
-    /// Adds the pair as the last suffixes of `row`.
+    /// Adds the dot as the last suffix of `row`.
     fn on(row: &impl IsA<adw::ActionRow>, reserve: bool) -> FactoryMark {
-        let dot = gtk::Image::builder()
-            .icon_name("media-record-symbolic")
-            .css_classes(["changed-dot"])
-            .valign(gtk::Align::Center)
-            .build();
-        dot.set_tooltip_text(Some("Differs from the factory setting"));
-        dot.update_property(&[gtk::accessible::Property::Label("Changed from the factory setting")]);
-        let reset = flat_button("edit-clear-symbolic", "Reset to factory setting");
-        row.add_suffix(&dot);
-        row.add_suffix(&reset);
-        let mark = FactoryMark { dot, reset, reserve };
+        let button = flat_button("media-record-symbolic", "Reset to factory setting");
+        button.add_css_class("changed-dot");
+        button.update_property(&[gtk::accessible::Property::Label("Changed from the factory setting; reset")]);
+        row.add_suffix(&button);
+        let mark = FactoryMark { button, reserve };
         mark.show(false);
         mark
     }
     fn show(&self, differs: bool) {
         if self.reserve {
-            fade(&self.dot, differs);
-            fade(&self.reset, differs);
+            fade(&self.button, differs);
         } else {
-            self.dot.set_visible(differs);
-            self.reset.set_visible(differs);
+            self.button.set_visible(differs);
         }
     }
 }
@@ -311,7 +302,7 @@ fn fade(w: &(impl IsA<gtk::Widget> + IsA<gtk::Accessible>), on: bool) {
 fn track_switch(row: &adw::SwitchRow, factory: bool) {
     let mark = FactoryMark::on(row, true);
     let r = row.clone();
-    mark.reset.connect_clicked(move |_| r.set_active(factory));
+    mark.button.connect_clicked(move |_| r.set_active(factory));
     row.connect_active_notify(move |r| mark.show(r.is_active() != factory));
 }
 
@@ -319,7 +310,7 @@ fn track_switch(row: &adw::SwitchRow, factory: bool) {
 fn track_combo(row: &adw::ComboRow, factory: u32) {
     let mark = FactoryMark::on(row, true);
     let r = row.clone();
-    mark.reset.connect_clicked(move |_| r.set_selected(factory));
+    mark.button.connect_clicked(move |_| r.set_selected(factory));
     mark.show(row.selected() != factory);
     row.connect_selected_notify(move |r| mark.show(r.selected() != factory));
 }
@@ -428,7 +419,7 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
             "row.compact-row { min-height: 0; } row.compact-row > box.header { min-height: 0; padding-top: 0; padding-bottom: 0; }\n\
              row.compact-row > box.header > box.title { margin-top: 6px; margin-bottom: 6px; }\n\
              row.button-selected { background-color: alpha(@accent_bg_color, 0.22); }\n\
-             image.changed-dot { color: CHANGED; }"
+             button.changed-dot { color: CHANGED; min-width: 24px; min-height: 24px; padding: 0; }"
                 .replace("CHANGED", &crate::art::css_rgb(crate::art::CHANGED_DOT))
                 .as_str(),
         );
@@ -437,8 +428,7 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
     // The list is the editor: every row has its own "Acts as" dropdown.
     let labels = model::output_labels(model::OUTPUT_CHOICES);
     let mut choices_by_button: Vec<Option<Rc<ChoiceCombo>>> = vec![None; BUTTON_COUNT];
-    let mut resets_by_button: Vec<Option<gtk::Button>> = vec![None; BUTTON_COUNT];
-    let mut dots_by_button: Vec<Option<gtk::Image>> = vec![None; BUTTON_COUNT];
+    let mut dots_by_button: Vec<Option<gtk::Button>> = vec![None; BUTTON_COUNT];
     let mut groups: Vec<adw::PreferencesGroup> = Vec::new();
     for (title, members) in model::BUTTON_GROUPS {
         let g = group(title, "");
@@ -448,15 +438,13 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
             let mark = FactoryMark::on(&choice.row, false);
             g.add(&choice.row);
             choices_by_button[b.index()] = Some(choice);
-            resets_by_button[b.index()] = Some(mark.reset);
-            dots_by_button[b.index()] = Some(mark.dot);
+            dots_by_button[b.index()] = Some(mark.button);
         }
         groups.push(g);
     }
     let choices: Vec<Rc<ChoiceCombo>> =
         choices_by_button.into_iter().map(|r| r.expect("every button grouped")).collect();
-    let resets: Vec<gtk::Button> = resets_by_button.into_iter().map(|r| r.expect("every button grouped")).collect();
-    let dots: Vec<gtk::Image> = dots_by_button.into_iter().map(|r| r.expect("every button grouped")).collect();
+    let dots: Vec<gtk::Button> = dots_by_button.into_iter().map(|r| r.expect("every button grouped")).collect();
 
     // Two columns of groups (A: face, shoulders, sticks; B: D-pad, system, extra buttons).
     let col = || {
@@ -529,7 +517,7 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
 
     // Refresh everything that shows the mapping.
     let refresh_all: Rc<dyn Fn()> = {
-        let (st, art, choices, resets, dots) = (st.clone(), art.clone(), choices.clone(), resets.clone(), dots.clone());
+        let (st, art, choices, dots) = (st.clone(), art.clone(), choices.clone(), dots.clone());
         Rc::new(move || {
             let outs = *st.outputs.borrow();
             let mut changed = HashSet::new();
@@ -541,7 +529,6 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
                     differs.then(|| format!("Factory setting: {}", model::output_label(model::default_output(*b))));
                 choices[i].row.set_tooltip_text(tip.as_deref());
                 dots[i].set_visible(differs);
-                resets[i].set_visible(differs);
                 if differs {
                     changed.insert(*b);
                 }
@@ -630,7 +617,7 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
             }
         });
         let (st, page, refresh) = (st.clone(), page.clone(), refresh_all.clone());
-        resets[i].connect_clicked(move |_| {
+        dots[i].connect_clicked(move |_| {
             st.outputs.borrow_mut()[b.index()] = model::default_output(b);
             page.mark();
             refresh();
@@ -684,11 +671,11 @@ fn sticks(ctl: &Rc<Ctl>) -> gtk::Widget {
     let (lx, ly) = (inv("Invert horizontal", ""), inv("Invert vertical", ""));
     let (rx, ry) = (inv("Invert horizontal", ""), inv("Invert vertical", ""));
     let swap_sticks = inv("Swap left and right stick", "");
-    let swap_trig = inv("Swap left and right trigger", "");
+    let swap_trig = inv("Swap LT and RT", "");
 
     // Three columns fit beside each other only with narrower sliders.
     for r in [&ls_s, &ls_e, &rs_s, &rs_e, &lt_s, &lt_e, &rt_s, &rt_e] {
-        r.scale.set_width_request(48);
+        r.scale.set_width_request(100);
         r.label.set_width_chars(4);
     }
     for (d, l) in [(&ls_s, &ls_e), (&rs_s, &rs_e), (&lt_s, &lt_e), (&rt_s, &rt_e)] {
@@ -933,7 +920,7 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
         let factory = gtk::gdk::RGBA::new(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, 1.0);
         let differs = move |c: &gtk::ColorDialogButton| rgb8(&c.rgba()) != (r, g, b);
         let btn = colour_btn.clone();
-        mark.reset.connect_clicked(move |_| btn.set_rgba(&factory));
+        mark.button.connect_clicked(move |_| btn.set_rgba(&factory));
         mark.show(differs(&colour_btn));
         colour_btn.connect_rgba_notify(move |c| mark.show(differs(c)));
     }
