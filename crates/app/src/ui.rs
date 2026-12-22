@@ -72,10 +72,12 @@ pub fn activate(app: &adw::Application) {
             adw::ColorScheme::ForceLight
         });
     }
-    let ui = Rc::new(build(app));
-    if let Some((w, h)) = ui.shot.as_ref().and_then(|s| s.size) {
-        ui.window.set_default_size(w, h);
+    // Overlay scrollbars only show while the pointer moves; keep them visible so a page that continues
+    // below the window edge is recognisable as such.
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_overlay_scrolling(false);
     }
+    let ui = Rc::new(build(app));
     let rx = client::spawn(client::socket_path());
     glib::spawn_future_local(async move {
         while let Ok(ev) = rx.recv().await {
@@ -112,11 +114,13 @@ fn build(app: &adw::Application) -> Ui {
     let nav = adw::NavigationView::new();
     nav.add(&root);
 
+    // The shot size has to be set before the first present; later it is ignored.
+    let (w, h) = parse_shot().and_then(|s| s.size).unwrap_or((1100, 760));
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("8BitDo4Linux")
-        .default_width(1100)
-        .default_height(760)
+        .default_width(w)
+        .default_height(h)
         .width_request(360)
         .height_request(360)
         .content(&nav)
