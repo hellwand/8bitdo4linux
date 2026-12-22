@@ -260,3 +260,17 @@ fn empty_slot_is_created_from_the_factory_default_with_the_edit_merged_in() {
     assert_eq!(got.map.get(eightbitdo_proto::profile::Button::A), Output::B, "factory mapping");
     assert_eq!(eightbitdo_proto::profile::Rumble::value_to_level(got.rumble.right), 3);
 }
+
+#[test]
+fn activate_switches_the_active_profile_and_refuses_an_empty_slot() {
+    // Why: the app's Activate buttons and the LED of the picture follow `profile active` and the
+    // state summary; an empty slot cannot be activated, "none" is a legitimate state (slot 3).
+    let s = Server::start();
+    let r = s.ok(c::profile_activate(Some(1)));
+    assert_eq!((r["active"].as_u64(), r["persisted"].as_bool()), (Some(1), Some(true)));
+    assert_eq!(c::parse_active(&s.ok(c::profile_active())), Some(1));
+    assert_eq!(s.code(c::profile_activate(Some(2))), "bad_args");
+    let r = s.ok(c::profile_activate(None));
+    assert!(r["active"].is_null());
+    assert_eq!(c::parse_profile_list(&s.ok(c::profile_list())).unwrap().cur_slot, 3);
+}

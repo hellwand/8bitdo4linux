@@ -144,6 +144,7 @@ pub struct Ctl {
     stack: gtk::Stack,
     apply_bar: gtk::Revealer,
     slot_drop: gtk::DropDown,
+    activate_btn: gtk::Button,
     slot_model: gtk::StringList,
     dots: RefCell<Vec<(&'static str, gtk::Image)>>,
     content_page: adw::NavigationPage,
@@ -365,6 +366,9 @@ impl Ctl {
         let pages = self.edit_pages.borrow();
         let cur_dirty = pages.iter().any(|p| p.key == key && p.dirty.get());
         self.apply_bar.set_reveal_child(cur_dirty);
+        let per_profile = SECTIONS.iter().any(|s| s.key == key && s.per_profile);
+        let is_active = self.list.borrow().as_ref().is_some_and(|l| usize::from(l.cur_slot) == self.slot.get());
+        self.activate_btn.set_visible(per_profile && self.slot_valid() && !is_active);
         let new_profile = SECTIONS.iter().any(|s| s.key == key && s.per_profile) && !self.slot_valid();
         self.unsaved.set_text(if new_profile {
             "Unsaved changes. This profile has not been saved to the controller yet."
@@ -374,6 +378,22 @@ impl Ctl {
         for (k, dot) in self.dots.borrow().iter() {
             dot.set_visible(pages.iter().any(|p| p.key == *k && p.dirty.get()));
         }
+    }
+
+    /// Makes a saved slot (or none) the active profile on the controller, persistently.
+    pub fn activate(self: &Rc<Self>, slot: Option<usize>) {
+        if self.any_dirty() {
+            return self.toast("Apply or revert your unsaved changes first.");
+        }
+        let what = slot.map_or_else(|| "No profile (default)".to_owned(), |s| format!("Profile {}", s + 1));
+        self.run("Switching the active profile", vec![commands::profile_activate(slot)], true, move |ctl, res| {
+            if let Some(e) = res.iter().find_map(|r| r.as_ref().err()) {
+                return ctl.toast_error(e);
+            }
+            let unverified = res.first().and_then(|r| r.as_ref().ok()).and_then(|v| v.get("verified")).and_then(Value::as_bool) == Some(false);
+            ctl.toast(&if unverified { format!("{what} activated, but the controller did not confirm it.") } else { format!("{what} is active.") });
+            ctl.load(false);
+        });
     }
 
     pub fn any_dirty(&self) -> bool {
@@ -586,6 +606,12 @@ impl DeviceView {
         let slot_drop = gtk::DropDown::builder().model(&slot_model).tooltip_text("Profile slot to edit").build();
         slot_drop.update_property(&[gtk::accessible::Property::Label("Profile slot to edit")]);
 
+        let activate_btn = gtk::Button::builder()
+            .label("Activate")
+            .tooltip_text("Make this the active profile on the controller")
+            .visible(false)
+            .build();
+
         let content_area = gtk::Box::new(gtk::Orientation::Vertical, 0);
         content_area.set_vexpand(true);
         content_area.append(&stack);
@@ -593,6 +619,7 @@ impl DeviceView {
 
         let header = adw::HeaderBar::new();
         header.pack_end(&slot_drop);
+        header.pack_end(&activate_btn);
         let overlay_col = gtk::Box::new(gtk::Orientation::Vertical, 0);
         overlay_col.append(&banner);
         overlay_col.append(&busy_box);
@@ -636,6 +663,7 @@ impl DeviceView {
             stack: stack.clone(),
             apply_bar,
             slot_drop: slot_drop.clone(),
+            activate_btn: activate_btn.clone(),
             slot_model,
             dots: RefCell::new(Vec::new()),
             content_page: content_page.clone(),
@@ -680,6 +708,12 @@ impl DeviceView {
             ctl.banner.connect_button_clicked(move |_| {
                 if let Some(c) = c.upgrade() {
                     c.load(false);
+                }
+            });
+            let c = Rc::downgrade(&ctl);
+            activate_btn.connect_clicked(move |_| {
+                if let Some(c) = c.upgrade() {
+                    c.activate(Some(c.slot.get()));
                 }
             });
             let c = Rc::downgrade(&ctl);

@@ -820,13 +820,14 @@ struct ProfileRow {
     selected: gtk::Label,
     rename: gtk::Button,
     create: gtk::Button,
+    activate: gtk::Button,
     copy: gtk::Button,
     delete: gtk::Button,
 }
 
 fn profiles(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
     let pp = adw::PreferencesPage::new();
-    let g = group("Profiles", "The controller stores three profiles. Switch the active one with the button on the controller.");
+    let g = group("Profiles", "The controller stores three profiles. Activate one here or with the button on the controller.");
     let mode = plain_row("Controller mode", "");
     let rows: Vec<Rc<ProfileRow>> = (0..3)
         .map(|i| {
@@ -840,14 +841,31 @@ fn profiles(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
             let rename = flat_button("document-edit-symbolic", "Rename profile");
             let copy = flat_button("edit-copy-symbolic", "Copy to another slot");
             let delete = flat_button("user-trash-symbolic", "Delete profile");
+            let activate = gtk::Button::builder().label("Activate").valign(gtk::Align::Center).tooltip_text("Make this the active profile on the controller").build();
             let create = gtk::Button::builder().label("Set up").valign(gtk::Align::Center).tooltip_text("Create this profile from the factory defaults").build();
-            for w in [selected.upcast_ref::<gtk::Widget>(), create.upcast_ref(), rename.upcast_ref(), copy.upcast_ref(), delete.upcast_ref()] {
+            for w in [selected.upcast_ref::<gtk::Widget>(), create.upcast_ref(), activate.upcast_ref(), rename.upcast_ref(), copy.upcast_ref(), delete.upcast_ref()] {
                 row.add_suffix(w);
             }
             g.add(&row);
-            Rc::new(ProfileRow { row, check, selected, rename, create, copy, delete })
+            Rc::new(ProfileRow { row, check, selected, rename, create, activate, copy, delete })
         })
         .collect();
+    // "No profile": the controller's own default mapping (no slot active).
+    let none_row = plain_row("No profile (default)", "The controller's default mapping; none of your profiles is used.");
+    let none_check = gtk::Image::from_icon_name("object-select-symbolic");
+    none_check.set_tooltip_text(Some("Active on the controller"));
+    none_row.add_prefix(&none_check);
+    let none_btn = gtk::Button::builder().label("Activate").valign(gtk::Align::Center).build();
+    none_row.add_suffix(&none_btn);
+    g.add(&none_row);
+    {
+        let c = Rc::downgrade(ctl);
+        none_btn.connect_clicked(move |_| {
+            if let Some(c) = c.upgrade() {
+                c.activate(None);
+            }
+        });
+    }
     pp.add(&g);
     let g2 = group("Controller", "");
     g2.add(&mode);
@@ -858,6 +876,12 @@ fn profiles(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
         r.row.connect_activated(move |_| {
             if let Some(c) = c.upgrade() {
                 c.select_slot(i);
+            }
+        });
+        let c = Rc::downgrade(ctl);
+        r.activate.connect_clicked(move |_| {
+            if let Some(c) = c.upgrade() {
+                c.activate(Some(i));
             }
         });
         let c = Rc::downgrade(ctl);
@@ -891,6 +915,9 @@ fn profiles(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
         let list = ctl.list.borrow();
         let Some(l) = list.as_ref() else { return };
         mode.set_subtitle(model::mode_label(l.gamepad_mode));
+        let none_active = l.cur_slot >= 3;
+        none_check.set_opacity(if none_active { 1.0 } else { 0.0 });
+        none_btn.set_visible(!none_active);
         for (i, r) in rows2.iter().enumerate() {
             let s = l.slots.get(i);
             let valid = s.is_some_and(|s| s.valid);
@@ -922,6 +949,7 @@ fn profiles(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
             r.copy.set_sensitive(valid);
             r.delete.set_sensitive(valid);
             r.create.set_visible(!valid);
+            r.activate.set_visible(valid && !active);
             r.rename.set_visible(valid);
             r.copy.set_visible(valid);
             r.delete.set_visible(valid);

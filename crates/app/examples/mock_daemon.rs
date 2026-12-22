@@ -205,6 +205,26 @@ impl Mock {
                 new.slots[i] = slot;
                 self.commit(new, progress)
             }
+            ["profile", "activate", which, rest @ ..] => {
+                if rest.iter().any(|a| *a != "--persist") {
+                    return Err(bad("expected only --persist after the slot"));
+                }
+                let n = match *which {
+                    "none" => 3,
+                    s => {
+                        let i = Self::slot_index(s)?;
+                        if !self.config.slots[i].marker.is_enabled() {
+                            return Err(bad(format!("slot {i} has no profile to activate")));
+                        }
+                        i as u16
+                    }
+                };
+                if std::env::var_os("MOCK_FAIL_WRITES").is_some() {
+                    return Err(("device_error", "the controller did not acknowledge the write (mock)".into()));
+                }
+                self.config.cur_slot = n;
+                Ok(json!({"active": (n < 3).then_some(n), "persisted": !rest.is_empty(), "verified": true}))
+            }
             ["profile", "delete", s] => {
                 let i = Self::slot_index(s)?;
                 let mut new = self.config.clone();
