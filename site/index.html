@@ -1,0 +1,540 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>8bitdo4linux: configure 8BitDo controllers on Linux (Ultimate 2 Wireless)</title>
+    <meta
+      name="description"
+      content="Unofficial open-source tools to configure 8BitDo controllers on Linux, without the vendor's Windows software, for the Ultimate 2 Wireless: battery in UPower, profiles, button mapping, lighting, calibration, from a desktop app, the command line and a socket. Packages for Debian, Ubuntu, Fedora, openSUSE and Arch."
+    />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="canonical" href="https://hellwand.github.io/8bitdo4linux/" />
+    <meta property="og:type" content="website" />
+    <meta
+      property="og:title"
+      content="8bitdo4linux: configure 8BitDo controllers on Linux (Ultimate 2 Wireless)"
+    />
+    <meta
+      property="og:description"
+      content="Unofficial open-source tools for 8BitDo controllers on Linux: battery in your desktop, profiles and button mapping, a desktop app and a command line."
+    />
+    <meta
+      property="og:url"
+      content="https://hellwand.github.io/8bitdo4linux/"
+    />
+    <meta
+      property="og:image"
+      content="https://hellwand.github.io/8bitdo4linux/assets/buttons.png"
+    />
+    <link rel="icon" href="assets/favicon.svg" type="image/svg+xml" />
+    <link
+      rel="preload"
+      href="assets/geist-latin.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="top">
+      <div class="wrap bar">
+        <div class="crumb">
+          <a class="org" href="https://hellwand.github.io/"
+            ><img src="assets/hellwand.svg" alt="" width="28" height="28" /><span
+              >hellwand</span
+            ></a
+          >
+          <span class="sep" aria-hidden="true">/</span>
+          <a class="brand" href="./">
+            <img src="assets/favicon.svg" alt="" width="24" height="24" />
+            <span>8bitdo4linux</span>
+          </a>
+        </div>
+        <nav aria-label="Main">
+          <a href="#features">Features</a>
+          <a href="#screenshots">Screenshots</a>
+          <a href="#install">Install</a>
+          <a href="#requirements">Requirements</a>
+          <a href="#status">Status</a>
+          <a class="gh" href="https://github.com/hellwand/8bitdo4linux">GitHub</a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main">
+      <section class="hero" aria-labelledby="hero-h">
+        <div class="wrap">
+          <div class="hero-split">
+            <div>
+              <p class="eyebrow">Unofficial, open source, for Linux</p>
+              <h1 id="hero-h">Configure your 8BitDo controller on Linux.</h1>
+              <p class="lead">
+                See the controller's battery in your desktop, edit its three
+                profiles, remap every button including the back paddles, tune
+                sticks, triggers and lighting, and switch the active profile from
+                the PC, without the vendor's Windows software.
+              </p>
+              <p class="cta">
+                <a class="btn primary" href="#install">Install</a>
+                <a class="btn" href="#features">What it does</a>
+              </p>
+              <p class="note">
+                First model: the Ultimate 2 Wireless. Not affiliated with
+                8BitDo.
+              </p>
+            </div>
+            <figure class="hero-art">
+              <picture>
+                <source
+                  srcset="assets/controller-front-dark.svg"
+                  media="(prefers-color-scheme: dark)"
+                />
+                <img
+                  src="assets/controller-front.svg"
+                  width="900"
+                  height="700"
+                  alt="A drawing of a wireless game controller, seen from the front."
+                />
+              </picture>
+              <figcaption>
+                The controller picture of the desktop app: original artwork,
+                not a photo of the product.
+              </figcaption>
+            </figure>
+          </div>
+
+          <ul class="pair" aria-label="What you get">
+            <li>
+              <h2 class="h3">Daemon, command line and socket</h2>
+              <p>
+                <code>8bitdo4linux</code> runs as a system service that owns the
+                controller's configuration channel and shows its battery in
+                UPower. The same binary is the command line, and a documented
+                JSON-lines socket serves your own tools.
+              </p>
+            </li>
+            <li>
+              <h2 class="h3">
+                Desktop app <span class="name">8bitdo4linux-app</span>
+              </h2>
+              <p>
+                A GTK4 and libadwaita app on top of the daemon: click a button
+                on the controller picture to change what it does, edit profiles,
+                sticks, vibration, lighting and macros, calibrate and reset.
+              </p>
+            </li>
+          </ul>
+        </div>
+      </section>
+
+      <section id="features" class="band" aria-labelledby="features-h">
+        <div class="wrap">
+          <h2 id="features-h">What you can do</h2>
+          <p class="sub">
+            The protocol comes from our own reverse engineering of the
+            Ultimate 2 Wireless. Every write is read back and verified, and the
+            firmware's factory and bootloader commands are never sent.
+          </p>
+          <ul class="cards">
+            <li>
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="17" height="10" rx="2"/><path d="M22 11v2M6 10v4M10 10v4"/></svg>
+              <h3>Battery in UPower</h3>
+              <p>
+                The controller's charge shows up in UPower, and so in desktop
+                battery widgets, as a gaming-input device. A virtual device
+                carries it, and games never see it.
+              </p>
+            </li>
+            <li>
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/><circle cx="8" cy="6" r="1.5" fill="currentColor"/><circle cx="16" cy="12" r="1.5" fill="currentColor"/><circle cx="10" cy="18" r="1.5" fill="currentColor"/></svg>
+              <h3>Three profiles</h3>
+              <p>
+                Edit all three profile slots: button mapping including the back
+                paddles and L4/R4, sticks and triggers, vibration and macros.
+                Duplicate, rename and delete them.
+              </p>
+            </li>
+            <li>
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 1l4 4-4 4M3 11V9a4 4 0 0 1 4-4h14M7 23l-4-4 4-4M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+              <h3>Switch profiles from the PC</h3>
+              <p>
+                Activate a profile, or no profile, from the app or the command
+                line, until the controller powers off or saved to its flash.
+              </p>
+            </li>
+            <li>
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+              <h3>Lighting and motion</h3>
+              <p>
+                Choose the lighting mode and colours, and set up motion control.
+                Both belong to the controller, not to a profile slot.
+              </p>
+            </li>
+            <li>
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h3l2-6 4 12 3-9 2 3h6"/></svg>
+              <h3>Vibration</h3>
+              <p>
+                Set the vibration strength per profile and run a vibration test
+                from the app or the command line.
+              </p>
+            </li>
+            <li>
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg>
+              <h3>Guided calibration</h3>
+              <p>
+                Calibrate sticks and triggers step by step: rotate the sticks,
+                press the triggers, save. Fixes drift and triggers that do not
+                reach 100 %.
+              </p>
+            </li>
+            <li>
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5"/></svg>
+              <h3>Reset to defaults</h3>
+              <p>
+                Return profiles, macros, motion and lighting to the state of a
+                new controller, using only normal profile writes.
+              </p>
+            </li>
+            <li>
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 17 6-6-6-6M12 19h8"/></svg>
+              <h3>Made for scripts</h3>
+              <p>
+                The command line prints JSON with <code>--json</code>, and
+                <code>8bitdo4linux watch</code> prints every state change as a
+                JSON line. The socket is documented for your own clients.
+              </p>
+            </li>
+          </ul>
+          <p class="sub">
+            No account and no cloud: the tools talk to the controller and to
+            apps on your own computer, nothing else.
+          </p>
+        </div>
+      </section>
+
+      <section id="screenshots" aria-labelledby="screenshots-h">
+        <div class="wrap">
+          <h2 id="screenshots-h">Screenshots</h2>
+          <p class="sub">
+            The desktop app, with the controller connected through its 2.4 GHz
+            dongle.
+          </p>
+          <div class="shots">
+            <figure class="shot wide">
+              <img
+                src="assets/buttons.png"
+                width="1200"
+                height="800"
+                loading="lazy"
+                alt="The Buttons page of 8bitdo4linux-app in a light theme: the back view of the controller with the right back paddle (P1) selected, the setting Acts as: Nothing (disabled), and lists of the face buttons, shoulders and triggers, sticks and D-pad on the right."
+              />
+              <figcaption>
+                Buttons: pick a button on the controller picture, front, back or
+                top, or in the list.
+              </figcaption>
+            </figure>
+            <figure class="shot">
+              <img
+                src="assets/profiles-dark.png"
+                width="1000"
+                height="600"
+                loading="lazy"
+                alt="The Profiles page in a dark theme: No profile (default), Profile 1: GTA (active), Profile 2: Racing, and Profile 3, not set up, with buttons to activate, edit, copy and delete."
+              />
+              <figcaption>
+                Profiles: three slots, or no profile, switched from the PC.
+              </figcaption>
+            </figure>
+            <figure class="shot">
+              <img
+                src="assets/sticks.png"
+                width="1100"
+                height="760"
+                loading="lazy"
+                alt="The Sticks and Triggers page in a light theme: dead zone, outer limit and invert switches for the left stick and the start of the right stick's settings."
+              />
+              <figcaption>
+                Sticks and triggers: dead zone, outer limit and inversion.
+              </figcaption>
+            </figure>
+          </div>
+        </div>
+      </section>
+
+      <section id="install" class="band" aria-labelledby="install-h">
+        <div class="wrap">
+          <h2 id="install-h">Install</h2>
+          <p class="sub">
+            Packages for x86_64 and ARM64 are attached to every
+            <a href="https://github.com/hellwand/8bitdo4linux/releases/latest"
+              >release</a
+            >, together with <code>SHA256SUMS</code>. The latest release is
+            <span id="latest">0.1.0</span>. Set <code>VER</code> once, then use
+            the lines for your system:
+          </p>
+          <pre class="ver" tabindex="0"><code>VER=0.1.0
+DL=https://github.com/hellwand/8bitdo4linux/releases/download/v$VER</code></pre>
+          <div class="grid2 install">
+            <article class="card">
+              <h3>Debian, Ubuntu</h3>
+              <pre tabindex="0"><code>curl -LO $DL/8bitdo4linux_${VER}_amd64.deb
+sudo apt install ./8bitdo4linux_${VER}_amd64.deb</code></pre>
+              <p>
+                On ARM64 the file is <code>8bitdo4linux_${VER}_arm64.deb</code>.
+              </p>
+            </article>
+            <article class="card">
+              <h3>Fedora, openSUSE</h3>
+              <pre
+                tabindex="0"
+              ><code>curl -LO $DL/8bitdo4linux-$VER-1.x86_64.rpm
+sudo dnf install ./8bitdo4linux-$VER-1.x86_64.rpm</code></pre>
+              <p>
+                On openSUSE use <code>sudo zypper install</code>. On ARM64 the
+                file is <code>8bitdo4linux-$VER-1.aarch64.rpm</code>.
+              </p>
+            </article>
+            <article class="card">
+              <h3>Arch Linux, Arch Linux ARM</h3>
+              <pre
+                tabindex="0"
+              ><code>curl -LO $DL/8bitdo4linux-$VER-1-x86_64.pkg.tar.zst
+sudo pacman -U 8bitdo4linux-$VER-1-x86_64.pkg.tar.zst</code></pre>
+              <p>
+                On ARM64 the file is
+                <code>8bitdo4linux-$VER-1-aarch64.pkg.tar.zst</code>.
+              </p>
+            </article>
+            <article class="card">
+              <h3>Other distributions</h3>
+              <pre
+                tabindex="0"
+              ><code>curl -LO $DL/8bitdo4linux-$VER-x86_64-linux.tar.gz
+tar -xzf 8bitdo4linux-$VER-x86_64-linux.tar.gz</code></pre>
+              <p>
+                The tarball (<code>aarch64</code> for ARM64) holds both
+                binaries, the systemd unit, the udev rule and the desktop files.
+                Put the binaries on your <code>PATH</code>, copy the unit to
+                <code>/etc/systemd/system/</code> and the rule to
+                <code>/etc/udev/rules.d/</code>, then run
+                <code>sudo udevadm control --reload</code>. The unit expects the
+                daemon in <code>/usr/bin</code>; adjust its
+                <code>ExecStart</code> if it lives elsewhere.
+              </p>
+            </article>
+          </div>
+          <p class="sub glibc">
+            The deb, rpm and tarball binaries are built on current Arch, so
+            they need a distribution with a recent glibc and with libadwaita
+            1.10 or newer for the app.
+          </p>
+          <div class="card enable">
+            <h3>Then, once: enable the service</h3>
+            <pre
+              tabindex="0"
+            ><code>sudo systemctl enable --now 8bitdo4linux.service</code></pre>
+            <p>
+              The packages install the programs, the service and the udev rule
+              but enable nothing. Connect the controller and try
+              <code>8bitdo4linux status</code>, or open the app, or look for the
+              battery with <code>upower -e | grep -i hid</code>.
+            </p>
+          </div>
+          <div class="grid2 after">
+            <article class="card">
+              <h3>Checking a download</h3>
+              <p>
+                Compare the file with the line in <code>SHA256SUMS</code> of the
+                same release:
+              </p>
+              <pre
+                tabindex="0"
+              ><code>curl -LO $DL/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS</code></pre>
+            </article>
+            <article class="card">
+              <h3>Updating</h3>
+              <p>
+                There is no package repository: to update, install the package
+                of the next release, then restart the service:
+              </p>
+              <pre
+                tabindex="0"
+              ><code>sudo systemctl restart 8bitdo4linux.service</code></pre>
+            </article>
+          </div>
+          <p class="sub">
+            To build from source you need Rust and, for the app, GTK4 and
+            libadwaita; see the
+            <a href="https://github.com/hellwand/8bitdo4linux#install-arch"
+              >README</a
+            >.
+          </p>
+        </div>
+      </section>
+
+      <section id="requirements" aria-labelledby="requirements-h">
+        <div class="wrap">
+          <h2 id="requirements-h">Requirements</h2>
+          <div class="grid2">
+            <article class="card">
+              <h3>Connection</h3>
+              <ul class="plain">
+                <li>
+                  The controller's <strong>2.4 GHz dongle</strong> or a
+                  <strong>USB cable</strong>.
+                </li>
+                <li>
+                  <strong>Settings are not possible over Bluetooth</strong>, the
+                  same as with the vendor's own software. Over Bluetooth the
+                  controller works through bluez as usual; the daemon does not
+                  manage it.
+                </li>
+              </ul>
+            </article>
+            <article class="card">
+              <h3>System</h3>
+              <ul class="plain">
+                <li>Linux with systemd; the daemon runs as a system service.</li>
+                <li>
+                  GTK4 and libadwaita 1.10 or newer for the desktop app. The
+                  daemon and the command line do not need them.
+                </li>
+                <li>
+                  Access to the socket for root and for the user of the active
+                  local session; an ssh login does not count.
+                </li>
+              </ul>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section id="status" class="band" aria-labelledby="status-h">
+        <div class="wrap">
+          <h2 id="status-h">Status</h2>
+          <p class="sub">
+            <strong>Early: version 0.1.0, single maintainer.</strong> Tested on
+            a real Ultimate 2 Wireless through its 2.4 GHz dongle: battery in
+            UPower, reading and writing profiles, button mapping from the app,
+            switching the active profile (also persistently), lighting and the
+            vibration test.
+          </p>
+          <div class="card ask">
+            <h3>Not yet tried on the hardware</h3>
+            <p>
+              Calibration, reset, macro upload and the USB cable connection are
+              implemented but have not been run on a real controller yet.
+              Calibration replaces the factory centres and nothing restores them;
+              a bad calibration is fixed by calibrating again. Read the
+              <a
+                href="https://github.com/hellwand/8bitdo4linux/blob/main/CHANGELOG.md"
+                >changelog</a
+              >
+              before updating, and
+              <a href="https://github.com/hellwand/8bitdo4linux/issues"
+                >report what you find</a
+              >.
+            </p>
+          </div>
+          <ul class="links">
+            <li>
+              <a href="https://github.com/hellwand/8bitdo4linux"
+                >8bitdo4linux repository</a
+              ><span>source and full command reference</span>
+            </li>
+            <li>
+              <a href="https://github.com/hellwand/8bitdo4linux/releases"
+                >Releases</a
+              ><span>packages and release notes</span>
+            </li>
+            <li>
+              <a
+                href="https://github.com/hellwand/8bitdo4linux/blob/main/CHANGELOG.md"
+                >Changelog</a
+              ><span>every change, release by release</span>
+            </li>
+            <li>
+              <a
+                href="https://github.com/hellwand/8bitdo4linux/blob/main/docs/socket-protocol.md"
+                >Socket protocol</a
+              ><span>for your own tools</span>
+            </li>
+            <li>
+              <a href="https://github.com/hellwand/8bitdo4linux/issues"
+                >Issues</a
+              ><span>bugs and ideas</span>
+            </li>
+          </ul>
+        </div>
+      </section>
+      <aside class="more" aria-labelledby="more-h">
+        <div class="wrap">
+          <h2 id="more-h">More from hellwand</h2>
+          <ul>
+            <li>
+              <a href="https://hellwand.github.io/tasmofleet/"
+                ><i style="background: #6aa6e8"></i
+                ><span
+                  ><strong>TasmoFleet</strong
+                  ><small>a fleet manager for Tasmota devices</small></span
+                ></a
+              >
+            </li>
+            <li>
+              <a href="https://hellwand.github.io/nova/"
+                ><i style="background: #22d3a4"></i
+                ><span
+                  ><strong>NOVA</strong
+                  ><small>your Unraid server on Android</small></span
+                ></a
+              >
+            </li>
+            <li>
+              <a href="https://hellwand.github.io/obsbot4linux/"
+                ><i style="background: #ff9c3d"></i
+                ><span
+                  ><strong>OBSBOT on Linux</strong
+                  ><small>control OBSBOT webcams on Linux</small></span
+                ></a
+              >
+            </li>
+          </ul>
+        </div>
+      </aside>
+    </main>
+
+    <footer>
+      <div class="wrap">
+        <p class="org-line">
+          A <a href="https://hellwand.github.io/">hellwand</a> project: open
+          source tools for Linux desktops and home labs.
+        </p>
+        <p>
+          8BitDo is a trademark of its owner. 8bitdo4linux is an independent,
+          unofficial community tool and is not affiliated with, endorsed by or
+          sponsored by 8BitDo. The name is used only to say which controllers it
+          works with.
+        </p>
+        <p>
+          Licensed under the
+          <a href="https://github.com/hellwand/8bitdo4linux/blob/main/LICENSE"
+            >GNU General Public License v3.0 or later</a
+          >. The controller artwork is original work under the same licence. The
+          virtual battery device follows
+          <a href="https://github.com/SuchAFuriousDeath/bolt-uhid">bolt-uhid</a>
+          (MIT or Apache-2.0).
+        </p>
+        <p>
+          Built with <a href="https://claude.com/claude-code">Claude Code</a>;
+          the maintainer sets direction, reviews and tests on a real Ultimate 2
+          Wireless. Font: Geist, <a href="assets/geist-OFL.txt">SIL OFL 1.1</a>.
+        </p>
+      </div>
+    </footer>
+  </body>
+</html>

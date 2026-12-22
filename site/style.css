@@ -1,0 +1,843 @@
+/* 8bitdo4linux project page. The hellwand layout shared by every hellwand.github.io page (same base in each
+   repository, so each page deploys on its own) with this project's accent. Light and dark by
+   prefers-color-scheme; every text colour has at least 4.5:1 against its backgrounds in both modes. */
+@font-face {
+  font-family: "Geist";
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("assets/geist-latin.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Geist Mono";
+  font-weight: 400 500;
+  font-display: swap;
+  src: url("assets/geist-mono-latin.woff2") format("woff2");
+}
+
+:root {
+  color-scheme: light dark;
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --surface-2: #eef0f3;
+  --band: #eef0f3;
+  --code-bg: #f3f4f6;
+  --border: #dde1e6;
+  --border-2: #c4cad3;
+  --text: #13171c;
+  --text-2: #4a5360;
+  --ok-bg: #e3f3e8;
+  --ok-fg: #1d6b3a;
+  --warn-bg: #fbf0d9;
+  --warn-fg: #7a4b00;
+  --shadow: 0 18px 50px rgba(16, 24, 32, 0.12), 0 2px 6px rgba(16, 24, 32, 0.06);
+  --accent: #6b3fb4;
+  --accent-hover: #55318f;
+  --accent-fg: #5f35a5;
+  --on-accent: #ffffff;
+  --accent-bg: #f1ebfa;
+  --accent-line: #d3c3ee;
+  --font: "Geist", ui-sans-serif, system-ui, sans-serif;
+  --mono: "Geist Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b0d10;
+    --surface: #12151a;
+    --surface-2: #1a1e25;
+    --band: #0e1014;
+    --code-bg: #0f1216;
+    --border: #1e232a;
+    --border-2: #2c333c;
+    --text: #e6e8eb;
+    --text-2: #a3abb5;
+    --ok-bg: #173325;
+    --ok-fg: #8ddba6;
+    --warn-bg: #33290f;
+    --warn-fg: #f3c77a;
+    --shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
+    --accent: #bfa2ff;
+    --accent-hover: #d5c2ff;
+    --accent-fg: #c9b0ff;
+    --on-accent: #150c28;
+    --accent-bg: #1c1430;
+    --accent-line: #43326b;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+html {
+  scroll-behavior: smooth;
+  scroll-padding-top: 80px;
+}
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 16px/1.6 var(--font);
+  overflow-wrap: break-word;
+  -webkit-font-smoothing: antialiased;
+}
+img {
+  max-width: 100%;
+  height: auto;
+  display: block;
+}
+a {
+  color: var(--accent-fg);
+  text-underline-offset: 3px;
+}
+a:hover {
+  color: var(--accent-hover);
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+code,
+pre {
+  font-family: var(--mono);
+  font-size: 0.875em;
+}
+code {
+  background: var(--surface-2);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+pre code {
+  background: none;
+  padding: 0;
+}
+.wrap {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 0 24px;
+}
+.skip {
+  position: absolute;
+  left: -999px;
+  top: 8px;
+  background: var(--surface);
+  padding: 8px 12px;
+  z-index: 100;
+}
+.skip:focus {
+  left: 8px;
+}
+
+/* Header: the hellwand mark and name, then the project. */
+.top {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--border);
+}
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 24px;
+  min-height: 64px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+.crumb {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 15px;
+}
+.crumb .org {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-2);
+  text-decoration: none;
+}
+.crumb .org:hover {
+  color: var(--text);
+}
+.crumb .org img {
+  width: 28px;
+  height: 28px;
+}
+.crumb .sep {
+  color: var(--border-2);
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+  text-decoration: none;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.brand:hover {
+  color: var(--text);
+}
+nav {
+  display: flex;
+  align-items: center;
+  gap: 4px 22px;
+  flex-wrap: wrap;
+  font-size: 15px;
+}
+nav a {
+  color: var(--text-2);
+  text-decoration: none;
+  padding: 8px 0;
+}
+nav a:hover {
+  color: var(--text);
+}
+nav a.gh {
+  padding: 8px 14px;
+  border: 1px solid var(--border-2);
+  border-radius: 10px;
+  color: var(--text);
+}
+nav a.gh:hover {
+  border-color: var(--accent);
+}
+
+/* Sections; .band gives every second one a tinted background. */
+section {
+  padding: 88px 0;
+}
+section.band {
+  background: var(--band);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+section.band + section.band {
+  border-top: 0;
+}
+h1 {
+  margin: 0 0 20px;
+  font-size: clamp(2.25rem, 6vw, 4.25rem);
+  line-height: 1.03;
+  letter-spacing: -0.035em;
+  font-weight: 700;
+}
+h2 {
+  margin: 0 0 12px;
+  font-size: clamp(1.6rem, 4vw, 2.25rem);
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+}
+h3,
+h2.h3 {
+  margin: 0 0 8px;
+  font-size: 1.125rem;
+  line-height: 1.3;
+  letter-spacing: -0.005em;
+}
+.h3-gap {
+  margin-top: 40px;
+}
+.lead {
+  margin: 0 0 32px;
+  max-width: 36em;
+  font-size: 1.2rem;
+  line-height: 1.55;
+  color: var(--text-2);
+}
+.sub {
+  margin: 0 0 32px;
+  max-width: 70ch;
+  color: var(--text-2);
+  font-size: 1.05rem;
+}
+.cards + .sub,
+.install + .sub,
+.enable + .sub,
+.plain + .sub,
+.after + .sub {
+  margin: 32px 0 0;
+}
+
+/* Hero */
+.hero {
+  padding: 88px 0 72px;
+}
+.hero.center {
+  text-align: center;
+}
+.hero.center h1,
+.hero.center .lead {
+  margin-left: auto;
+  margin-right: auto;
+}
+.hero.center h1 {
+  max-width: 15em;
+}
+.hero.center .cta {
+  justify-content: center;
+}
+.hero-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  gap: 64px;
+  align-items: center;
+}
+.hero-split h1 {
+  font-size: clamp(2.25rem, 5vw, 3.6rem);
+}
+.eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 24px;
+  padding: 6px 14px;
+  border: 1px solid var(--accent-line);
+  border-radius: 999px;
+  background: var(--accent-bg);
+  font-family: var(--mono);
+  font-size: 13px;
+  color: var(--accent-fg);
+}
+.eyebrow::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.cta {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 0 0 16px;
+}
+.note {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text-2);
+}
+.btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: 48px;
+  padding: 0 22px;
+  border: 1px solid var(--border-2);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  font-weight: 500;
+  text-decoration: none;
+}
+.btn:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+.btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+.btn.primary:hover {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+  color: var(--on-accent);
+}
+
+/* Screenshots */
+.shot {
+  margin: 0;
+  min-width: 0;
+}
+.shot img {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  background: var(--surface);
+}
+.shot figcaption {
+  margin-top: 12px;
+  font-size: 14px;
+  color: var(--text-2);
+}
+.frame {
+  max-width: 1080px;
+  margin: 56px auto 0;
+  padding: 12px 12px 0;
+  border: 1px solid var(--accent-line);
+  border-bottom: 0;
+  border-radius: 18px 18px 0 0;
+  background: var(--accent-bg);
+}
+.frame img {
+  border: 0;
+  border-radius: 8px 8px 0 0;
+  box-shadow: none;
+}
+.hero:has(.frame) {
+  padding-bottom: 0;
+}
+
+/* A strip of short facts under the hero. */
+.facts {
+  list-style: none;
+  margin: 0 auto;
+  padding-top: 28px;
+  padding-bottom: 28px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+  gap: 24px;
+}
+.facts strong {
+  display: block;
+  font-size: 15px;
+}
+.facts span {
+  font-size: 14px;
+  color: var(--text-2);
+}
+.facts-band {
+  background: var(--band);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+
+/* Cards */
+.cards {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
+  gap: 20px;
+}
+.cards li,
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 28px;
+  min-width: 0;
+}
+.cards li.wide,
+.card.wide {
+  grid-column: 1 / -1;
+}
+.cards li.wide p,
+.card.wide p {
+  max-width: 75ch;
+}
+.cards p,
+.card p {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 0.97rem;
+}
+.card p + p,
+.card pre + p,
+.card p + pre,
+.card h3 + pre {
+  margin-top: 12px;
+}
+.ico {
+  display: block;
+  width: 24px;
+  height: 24px;
+  margin-bottom: 16px;
+  color: var(--accent-fg);
+}
+pre {
+  margin: 0;
+  padding: 16px 18px;
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow-x: auto;
+  font-size: 13.5px;
+  line-height: 1.7;
+}
+.card pre {
+  margin-top: 4px;
+}
+.tag {
+  font-size: 12px;
+  font-weight: 500;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  vertical-align: middle;
+}
+.callout {
+  margin: 28px 0 0;
+  padding: 18px 22px;
+  background: var(--accent-bg);
+  border: 1px solid var(--accent-line);
+  border-radius: 14px;
+  max-width: 80ch;
+}
+.plain {
+  margin: 0;
+  padding-left: 1.2em;
+  max-width: 72ch;
+  color: var(--text-2);
+}
+.plain li + li {
+  margin-top: 8px;
+}
+.plain strong {
+  color: var(--text);
+}
+.digest {
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/* Tables */
+.table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.97rem;
+}
+th,
+td {
+  text-align: left;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+thead th {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-2);
+  background: var(--surface-2);
+}
+tbody tr:last-child > * {
+  border-bottom: 0;
+}
+tbody th {
+  font-weight: 600;
+}
+tbody td {
+  color: var(--text-2);
+}
+.status {
+  display: inline-block;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 2px 10px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.status.ok {
+  background: var(--ok-bg);
+  color: var(--ok-fg);
+}
+.status.no {
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+}
+
+/* Links */
+.links {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
+  gap: 14px;
+}
+.links li {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+}
+.links a {
+  font-weight: 600;
+}
+.links span {
+  font-size: 14px;
+  color: var(--text-2);
+}
+
+/* More from hellwand: the sister projects, each with its own colour. */
+.more {
+  padding: 64px 0;
+  border-top: 1px solid var(--border);
+}
+.more h2 {
+  font-size: 1.1rem;
+  font-weight: 500;
+  color: var(--text-2);
+  letter-spacing: 0;
+  margin-bottom: 20px;
+}
+.more ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 14px;
+}
+.more a {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 18px 22px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--text);
+  text-decoration: none;
+}
+.more a:hover {
+  border-color: var(--border-2);
+  color: var(--text);
+}
+.more a::after {
+  content: "→";
+  margin-left: auto;
+  color: var(--text-2);
+}
+.more i {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+.more strong {
+  display: block;
+}
+.more small {
+  font-size: 14px;
+  color: var(--text-2);
+}
+
+footer {
+  border-top: 1px solid var(--border);
+  padding: 40px 0 56px;
+  font-size: 14px;
+  color: var(--text-2);
+}
+footer p {
+  margin: 0 0 8px;
+  max-width: 80ch;
+}
+footer .org-line {
+  color: var(--text);
+  font-weight: 500;
+}
+
+@media (max-width: 900px) {
+  .hero-split {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 48px;
+  }
+}
+@media (max-width: 760px) {
+  /* The nav wraps to a second row here; a sticky two-row header would cover the headings. */
+  .top {
+    position: static;
+  }
+  html {
+    scroll-padding-top: 0;
+  }
+  .wrap {
+    padding: 0 16px;
+  }
+  nav {
+    gap: 4px 14px;
+    font-size: 14px;
+  }
+  .grid2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  section {
+    padding: 56px 0;
+  }
+  .hero {
+    padding: 48px 0 48px;
+  }
+  .cards li,
+  .card {
+    padding: 22px;
+  }
+  th,
+  td {
+    padding: 10px 12px;
+  }
+}
+@media print {
+  .top {
+    position: static;
+  }
+  nav,
+  .cta,
+  .skip,
+  .more {
+    display: none;
+  }
+  .cards li,
+  .card,
+  .links li {
+    break-inside: avoid;
+  }
+}
+
+/* 8bitdo4linux: the two tools under the hero. */
+.pair {
+  list-style: none;
+  margin: 64px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+.pair li {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-top: 3px solid var(--accent);
+  border-radius: 16px;
+  padding: 28px;
+  min-width: 0;
+}
+.pair p {
+  margin: 0;
+  color: var(--text-2);
+}
+.name {
+  display: block;
+  font-weight: 500;
+  color: var(--text-2);
+  font-size: 0.95rem;
+}
+
+/* The VER line; the release stamp rewrites it (and the latest-release text above it). The command
+   line examples share its block. */
+pre.ver,
+pre.cli {
+  margin: 0 0 28px;
+  border-left: 3px solid var(--accent);
+  font-size: 14px;
+}
+pre.cli {
+  margin: 0;
+  font-size: 13.5px;
+}
+.table-wrap + .card,
+.grid2 + .card,
+.levels + .card,
+.install + .sub + .card,
+.enable + .grid2,
+.cli + .grid2 {
+  margin-top: 24px;
+}
+.plain.levels {
+  margin-top: 20px;
+}
+.card .plain {
+  padding-left: 1.1em;
+  font-size: 0.97rem;
+}
+
+/* Firmware: the risk is the first thing the section says. */
+.risk {
+  padding: 40px;
+  border: 1px solid var(--warn-line);
+  border-radius: 20px;
+  background: var(--warn-bg);
+}
+.risk .sub,
+.risk p {
+  color: var(--text);
+  max-width: 75ch;
+}
+.risk-tag {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px;
+  font-weight: 600;
+  color: var(--warn-fg) !important;
+}
+.risk-tag .ico {
+  margin: 0;
+  width: 20px;
+  height: 20px;
+  color: var(--warn-fg);
+}
+:root {
+  --warn-line: #ecd29a;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --warn-line: #4a3a18;
+  }
+}
+@media (max-width: 760px) {
+  .pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .risk {
+    padding: 24px;
+  }
+}
+
+/* 8bitdo4linux: the controller artwork in the hero (no frame, it is a drawing) and the screenshot rows. */
+.hero-art {
+  margin: 0;
+  min-width: 0;
+}
+.hero-art img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.hero-art figcaption {
+  margin-top: 12px;
+  font-size: 14px;
+  color: var(--text-2);
+}
+.shots {
+  display: grid;
+  gap: 32px;
+}
+.shots .shot img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+@media (min-width: 900px) {
+  .shots {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .shots .wide {
+    grid-column: 1 / -1;
+  }
+}

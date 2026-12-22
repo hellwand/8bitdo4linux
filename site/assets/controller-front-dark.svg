@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later. Original artwork for 8bitdo4linux. -->
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 900 700">
+<title>Game controller, front view</title>
+<path d="M602,62 C604,42 640,33 690,33 C752,34 804,58 828,106 C812,124 720,90 602,62 Z" fill="#524f5a" stroke="#0d0c10" stroke-width="2" stroke-linejoin="round" id="btn-rb"/>
+<path d="M298,62 C296,42 260,33 210,33 C148,34 96,58 72,106 C88,124 180,90 298,62 Z" fill="#524f5a" stroke="#0d0c10" stroke-width="2" stroke-linejoin="round" id="btn-lb"/>
+<g id="body">
+<path d="M450,47 C520,47 580,47 614,50 C690,56 780,78 812,104 C845,130 868,200 880,290 C892,370 902,470 898,540 C894,600 870,640 830,656 C815,662 800,666 792,662 C784,658 700,520 672,492 C650,472 630,465 590,465 C540,465 500,465 450,465 C400,465 360,465 310,465 C270,465 250,472 228,492 C200,520 116,658 108,662 C100,666 85,662 70,656 C30,640 6,600 2,540 C-2,470 8,370 20,290 C32,200 55,130 88,104 C120,78 210,56 286,50 C320,47 380,47 450,47 Z" fill="#312f37" stroke="#0d0c10" stroke-width="3" stroke-linejoin="round" transform="translate(0,9)"/>
+<path d="M450,47 C520,47 580,47 614,50 C690,56 780,78 812,104 C845,130 868,200 880,290 C892,370 902,470 898,540 C894,600 870,640 830,656 C815,662 800,666 792,662 C784,658 700,520 672,492 C650,472 630,465 590,465 C540,465 500,465 450,465 C400,465 360,465 310,465 C270,465 250,472 228,492 C200,520 116,658 108,662 C100,666 85,662 70,656 C30,640 6,600 2,540 C-2,470 8,370 20,290 C32,200 55,130 88,104 C120,78 210,56 286,50 C320,47 380,47 450,47 Z" fill="#46434e" stroke="#0d0c10" stroke-width="3" stroke-linejoin="round"/>
+<path d="M450,58 C520,58 580,58 612,61 C700,68 784,92 804,114 C790,116 700,98 612,100 C560,102 500,104 450,104 C400,104 340,102 288,100 C200,98 110,116 96,114 C116,92 200,68 288,61 C320,58 380,58 450,58 Z" fill="#4d4a55"/>
+</g>
+<g id="stick-left">
+<circle cx="190" cy="210" r="73" fill="#3b3842"/>
+<circle cx="190" cy="213" r="66" fill="#0d0c10" opacity="0.16"/>
+<g id="btn-l3">
+<circle cx="190" cy="210" r="64" fill="#0a090c" stroke="#0d0c10" stroke-width="2"/>
+<circle cx="190" cy="210" r="52" fill="#1c1a1f"/>
+<circle cx="190" cy="210" r="52" fill="none" stroke="#2f2c33" stroke-width="2"/>
+<circle cx="190" cy="212" r="39" fill="#0a090c" opacity="0.6"/>
+<circle cx="190" cy="210" r="38" fill="#2f2c33"/>
+</g></g>
+<g id="dpad">
+<circle cx="326" cy="353.5" r="89" fill="#3b3842"/>
+<path d="M297.5,285 A9,9 0 0 1 306.5,276 H345.5 A9,9 0 0 1 354.5,285 V325 H394.5 A9,9 0 0 1 403.5,334 V373 A9,9 0 0 1 394.5,382 H354.5 V422 A9,9 0 0 1 345.5,431 H306.5 A9,9 0 0 1 297.5,422 V382 H257.5 A9,9 0 0 1 248.5,373 V334 A9,9 0 0 1 257.5,325 H297.5 Z" fill="#0d0c10" transform="translate(0,4)" opacity="0.16"/>
+<path d="M297.5,285 A9,9 0 0 1 306.5,276 H345.5 A9,9 0 0 1 354.5,285 V325 H394.5 A9,9 0 0 1 403.5,334 V373 A9,9 0 0 1 394.5,382 H354.5 V422 A9,9 0 0 1 345.5,431 H306.5 A9,9 0 0 1 297.5,422 V382 H257.5 A9,9 0 0 1 248.5,373 V334 A9,9 0 0 1 257.5,325 H297.5 Z" fill="#0a090c"/>
+<g id="btn-up">
+<path d="M308.5,281 H343.5 A6,6 0 0 1 349.5,287 V326 H302.5 V287 A6,6 0 0 1 308.5,281 Z" fill="#1c1a1f"/>
+<path d="M326,292.5 L336,306.5 L316,306.5 Z" fill="#2f2c33"/>
+</g>
+<g id="btn-down">
+<path d="M302.5,381 H349.5 V420 A6,6 0 0 1 343.5,426 H308.5 A6,6 0 0 1 302.5,420 V381 Z" fill="#1c1a1f"/>
+<path d="M326,414.5 L316,400.5 L336,400.5 Z" fill="#2f2c33"/>
+</g>
+<g id="btn-left">
+<path d="M259.5,330 H298.5 V377 H259.5 A6,6 0 0 1 253.5,371 V336 A6,6 0 0 1 259.5,330 Z" fill="#1c1a1f"/>
+<path d="M265,353.5 L279,343.5 L279,363.5 Z" fill="#2f2c33"/>
+</g>
+<g id="btn-right">
+<path d="M353.5,330 H392.5 A6,6 0 0 1 398.5,336 V371 A6,6 0 0 1 392.5,377 H353.5 V330 Z" fill="#1c1a1f"/>
+<path d="M387,353.5 L373,363.5 L373,343.5 Z" fill="#2f2c33"/>
+</g>
+<path d="M302.5,329 H349.5 V378 H302.5 V329 Z" fill="#1c1a1f"/>
+<circle cx="326" cy="353.5" r="17" fill="#0a090c" opacity="0.7"/>
+<circle cx="326" cy="355" r="15" fill="#2f2c33"/>
+<path d="M297.5,285 A9,9 0 0 1 306.5,276 H345.5 A9,9 0 0 1 354.5,285 V325 H394.5 A9,9 0 0 1 403.5,334 V373 A9,9 0 0 1 394.5,382 H354.5 V422 A9,9 0 0 1 345.5,431 H306.5 A9,9 0 0 1 297.5,422 V382 H257.5 A9,9 0 0 1 248.5,373 V334 A9,9 0 0 1 257.5,325 H297.5 Z" fill="none" stroke="#0d0c10" stroke-width="2" stroke-linejoin="round"/>
+</g>
+<g id="stick-right">
+<circle cx="574" cy="353.5" r="73" fill="#3b3842"/>
+<circle cx="574" cy="356.5" r="66" fill="#0d0c10" opacity="0.16"/>
+<g id="btn-r3">
+<circle cx="574" cy="353.5" r="64" fill="#0a090c" stroke="#0d0c10" stroke-width="2"/>
+<circle cx="574" cy="353.5" r="52" fill="#1c1a1f"/>
+<circle cx="574" cy="353.5" r="52" fill="none" stroke="#2f2c33" stroke-width="2"/>
+<circle cx="574" cy="355.5" r="39" fill="#0a090c" opacity="0.6"/>
+<circle cx="574" cy="353.5" r="38" fill="#2f2c33"/>
+</g></g>
+<g id="btn-y">
+<circle cx="710" cy="149.5" r="31" fill="#0d0c10" opacity="0.2"/>
+<circle cx="710" cy="145.5" r="31" fill="#0a090c" stroke="#0d0c10" stroke-width="2"/>
+<circle cx="710" cy="143.5" r="26" fill="#1c1a1f"/>
+<path d="M-.38,-.5 L0,.02 L.38,-.5 M0,.02 V.5" fill="none" stroke="#f8e45c" stroke-width="0.19" stroke-linecap="round" stroke-linejoin="round" transform="translate(710,144.5) scale(27)"/>
+</g>
+<g id="btn-x">
+<circle cx="645.5" cy="214" r="31" fill="#0d0c10" opacity="0.2"/>
+<circle cx="645.5" cy="210" r="31" fill="#0a090c" stroke="#0d0c10" stroke-width="2"/>
+<circle cx="645.5" cy="208" r="26" fill="#1c1a1f"/>
+<path d="M-.34,-.5 L.34,.5 M.34,-.5 L-.34,.5" fill="none" stroke="#62c6f0" stroke-width="0.19" stroke-linecap="round" stroke-linejoin="round" transform="translate(645.5,209) scale(27)"/>
+</g>
+<g id="btn-b">
+<circle cx="774.5" cy="214" r="31" fill="#0d0c10" opacity="0.2"/>
+<circle cx="774.5" cy="210" r="31" fill="#0a090c" stroke="#0d0c10" stroke-width="2"/>
+<circle cx="774.5" cy="208" r="26" fill="#1c1a1f"/>
+<path d="M-.28,.5 V-.5 H.06 A.24,.24 0 0 1 .06,-.02 H-.28 M.06,-.02 H.1 A.26,.26 0 0 1 .1,.5 H-.28" fill="none" stroke="#ff6a6a" stroke-width="0.19" stroke-linecap="round" stroke-linejoin="round" transform="translate(774.5,209) scale(27)"/>
+</g>
+<g id="btn-a">
+<circle cx="710" cy="278.5" r="31" fill="#0d0c10" opacity="0.2"/>
+<circle cx="710" cy="274.5" r="31" fill="#0a090c" stroke="#0d0c10" stroke-width="2"/>
+<circle cx="710" cy="272.5" r="26" fill="#1c1a1f"/>
+<path d="M-.38,.5 L0,-.5 L.38,.5 M-.24,.16 H.24" fill="none" stroke="#57e389" stroke-width="0.19" stroke-linecap="round" stroke-linejoin="round" transform="translate(710,273.5) scale(27)"/>
+</g>
+<g id="btn-select">
+<circle cx="333" cy="136" r="21.5" fill="#0d0c10" opacity="0.14"/>
+<circle cx="333" cy="133" r="21.5" fill="#605d68" stroke="#211f25" stroke-width="2"/>
+<path d="M-8,0 H8" fill="none" stroke="#c0bfbc" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" transform="translate(333,133)"/>
+</g>
+<g id="btn-start">
+<circle cx="567" cy="136" r="21.5" fill="#0d0c10" opacity="0.14"/>
+<circle cx="567" cy="133" r="21.5" fill="#605d68" stroke="#211f25" stroke-width="2"/>
+<path d="M-8,0 H8 M0,-8 V8" fill="none" stroke="#c0bfbc" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" transform="translate(567,133)"/>
+</g>
+<g id="btn-home">
+<circle cx="450" cy="136" r="29" fill="#0d0c10" opacity="0.14"/>
+<circle cx="450" cy="133" r="28.5" fill="#9a9996" stroke="#211f25" stroke-width="2"/>
+<circle cx="450" cy="133" r="21" fill="#605d68"/>
+<path d="M-9,-1 L0,-9 L9,-1 M-6.5,-3 V8 H6.5 V-3" fill="none" stroke="#c0bfbc" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" transform="translate(450,133)"/>
+</g>
+<g id="btn-share">
+<circle cx="389" cy="203" r="22" fill="#0d0c10" opacity="0.14"/>
+<circle cx="389" cy="200" r="22" fill="#605d68" stroke="#211f25" stroke-width="2"/>
+<path d="M-4,-7.5 H4 A3.5,3.5 0 0 1 7.5,-4 V4 A3.5,3.5 0 0 1 4,7.5 H-4 A3.5,3.5 0 0 1 -7.5,4 V-4 A3.5,3.5 0 0 1 -4,-7.5 Z" fill="none" stroke="#c0bfbc" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" transform="translate(389,200)"/>
+</g>
+<g id="btn-star">
+<circle cx="511" cy="203" r="22" fill="#0d0c10" opacity="0.14"/>
+<circle cx="511" cy="200" r="22" fill="#605d68" stroke="#211f25" stroke-width="2"/>
+<path d="M0,-7.4 L2.12,-2.31 L7.61,-1.87 L3.42,1.71 L4.7,7.07 L0,4.2 L-4.7,7.07 L-3.42,1.71 L-7.61,-1.87 L-2.12,-2.31 Z" fill="none" stroke="#c0bfbc" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" transform="translate(511,200)"/>
+</g>
+<circle cx="450" cy="200" r="5" fill="#77767b" id="led-status"/>
+<g id="btn-profile">
+<path d="M440.5,267 H459.5 A12.5,12.5 0 0 1 472,279.5 V279.5 A12.5,12.5 0 0 1 459.5,292 H440.5 A12.5,12.5 0 0 1 428,279.5 V279.5 A12.5,12.5 0 0 1 440.5,267 Z" fill="#0d0c10" opacity="0.14"/>
+<path d="M440.5,264 H459.5 A12.5,12.5 0 0 1 472,276.5 V276.5 A12.5,12.5 0 0 1 459.5,289 H440.5 A12.5,12.5 0 0 1 428,276.5 V276.5 A12.5,12.5 0 0 1 440.5,264 Z" fill="#605d68" stroke="#211f25" stroke-width="2" stroke-linejoin="round"/>
+</g>
+<circle cx="450" cy="336.5" r="4.5" fill="#77767b" id="led-1"/>
+<circle cx="450" cy="353.5" r="4.5" fill="#77767b" id="led-2"/>
+<circle cx="450" cy="371" r="4.5" fill="#77767b" id="led-3"/>
+</svg>
