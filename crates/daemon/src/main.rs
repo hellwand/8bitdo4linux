@@ -1,9 +1,11 @@
 mod access;
+mod cli;
 mod client;
 mod evdev;
 mod hidraw;
 mod hub;
 mod model;
+mod ops;
 mod server;
 mod smooth;
 mod state;
@@ -53,6 +55,18 @@ enum Cmd {
     Watch,
     /// Sample the battery of all controllers now
     Refresh,
+    /// Profile slots on the controller (via the daemon)
+    #[command(subcommand)]
+    Profile(cli::ProfileCmd),
+    /// Settings of a slot and the LED effect (via the daemon)
+    #[command(subcommand)]
+    Settings(cli::SettingsCmd),
+    /// Macros (via the daemon)
+    #[command(subcommand, name = "macro")]
+    Macro(cli::MacroCmd),
+    /// Rumble motor test (via the daemon)
+    #[command(subcommand)]
+    Rumble(cli::RumbleCmd),
 }
 
 fn main() -> ExitCode {
@@ -63,6 +77,10 @@ fn main() -> ExitCode {
         Cmd::Status { json, direct: false } => call(&cli.socket, &["status"]).map(|v| print_state(&v, json)),
         Cmd::Refresh => call(&cli.socket, &["refresh"]).map(|v| print_state(&v, false)),
         Cmd::Watch => watch(&cli.socket),
+        Cmd::Profile(c) => cli::profile(&cli.socket, c),
+        Cmd::Settings(c) => cli::settings(&cli.socket, c),
+        Cmd::Macro(c) => cli::macros(&cli.socket, c),
+        Cmd::Rumble(c) => cli::rumble(&cli.socket, c),
     };
     match r {
         Ok(()) => ExitCode::SUCCESS,
@@ -115,11 +133,19 @@ fn print_state(state: &Value, json: bool) {
     }
 }
 
-/// Read-only single battery read without the daemon.
+/// Read-only single battery read without the daemon. The controller's input nodes are held open
+/// first (see evdev.rs): without that the dongle can hang and power the controller off.
 fn direct(json: bool) -> Result<(), String> {
     let mut devices = Vec::new();
     for info in hidraw::scan() {
         let Some(m) = model::find(&info) else { continue };
+        evdev::hold_all(&info.sysdev).map_err(|e| {
+            format!(
+                "refusing to query {} without holding its input nodes open ({e}); \
+                 this needs root, use the daemon instead (8bitdo4linux status)",
+                info.node.display()
+            )
+        })?;
         let mut f = hidraw::open(&info.node).map_err(|e| format!("open {}: {e}", info.node.display()))?;
         let r = hidraw::query(&mut f, &m.battery_request(), Duration::from_secs(2), |r| m.parse_battery(r))
             .map_err(|e| format!("read {}: {e}", info.node.display()))?;
@@ -128,7 +154,7 @@ fn direct(json: bool) -> Result<(), String> {
             "id": id, "model": m.key(), "name": m.name(), "connection": "unknown",
             "battery_percent": r.as_ref().map(|r| r.percent), "charging": null,
             "firmware": r.as_ref().map(|r| r.firmware.clone()), "colour": r.as_ref().map(|r| r.colour),
-            "hidraw": info.node.display().to_string(),
+            "hidraw": info.node.display().to_string(), "profiles": null,
         }));
     }
     print_state(&serde_json::json!({"protocol": state::PROTOCOL, "devices": devices}), json);

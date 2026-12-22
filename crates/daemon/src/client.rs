@@ -30,6 +30,15 @@ impl Client {
 
     /// Sends a request and returns the `result`, or the daemon's error message.
     pub fn call(&mut self, args: &[&str]) -> io::Result<Result<Value, String>> {
+        self.call_with(args, &mut |_| {})
+    }
+
+    /// Like [`Client::call`], handing `progress` events of this request to `on_progress`.
+    pub fn call_with(
+        &mut self,
+        args: &[&str],
+        on_progress: &mut dyn FnMut(&Value),
+    ) -> io::Result<Result<Value, String>> {
         let id = self.next_id;
         self.next_id += 1;
         writeln!(self.writer, "{}", json!({"id": id, "args": args}))?;
@@ -37,7 +46,14 @@ impl Client {
             let Some(v) = self.read_line()? else {
                 return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "daemon closed the connection"));
             };
-            // Events and access errors carry no matching id.
+            // Events (progress carries the request id, but is not the answer) come first.
+            if v.get("event").is_some() {
+                if v["event"] == "progress" && v["id"] == id {
+                    on_progress(&v);
+                }
+                continue;
+            }
+            // Access errors carry no matching id.
             if v["id"] == id || v.get("id").is_none() && v["ok"] == false {
                 return Ok(if v["ok"] == true {
                     Ok(v["result"].clone())

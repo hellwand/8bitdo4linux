@@ -53,27 +53,45 @@ pub fn event_nodes(usb_dev: &Path) -> Vec<String> {
     out
 }
 
-/// Opens the evdev nodes of the USB device behind `hid_sysdev` and drains them in a thread that
-/// ends when the device goes away. Returns how many nodes are held.
-pub fn hold(hid_sysdev: &Path) -> usize {
-    let Some(usb) = usb_device_of(hid_sysdev) else { return 0 };
-    let files: Vec<File> = event_nodes(usb)
-        .into_iter()
-        .filter_map(|n| {
-            let path = Path::new("/dev/input").join(&n);
-            OpenOptions::new()
-                .read(true)
-                .custom_flags(nix::libc::O_NONBLOCK)
-                .open(&path)
-                .map_err(|e| eprintln!("8bitdo4linux: cannot hold {}: {e}", path.display()))
-                .ok()
-        })
-        .collect();
+/// Opens every evdev node of the USB device behind `hid_sysdev`: the files and the errors.
+fn open_nodes(hid_sysdev: &Path) -> (Vec<File>, Vec<String>) {
+    let Some(usb) = usb_device_of(hid_sysdev) else { return (Vec::new(), vec!["no USB device found".into()]) };
+    let (mut files, mut errors) = (Vec::new(), Vec::new());
+    for n in event_nodes(usb) {
+        let path = Path::new("/dev/input").join(&n);
+        match OpenOptions::new().read(true).custom_flags(nix::libc::O_NONBLOCK).open(&path) {
+            Ok(f) => files.push(f),
+            Err(e) => errors.push(format!("{}: {e}", path.display())),
+        }
+    }
+    (files, errors)
+}
+
+fn start_drain(files: Vec<File>) -> usize {
     let n = files.len();
     if n > 0 {
         let _ = std::thread::Builder::new().name("evdev-drain".into()).spawn(move || drain(files));
     }
     n
+}
+
+/// Opens the evdev nodes of the USB device behind `hid_sysdev` and drains them in a thread that
+/// ends when the device goes away. Returns how many nodes are held.
+pub fn hold(hid_sysdev: &Path) -> usize {
+    let (files, errors) = open_nodes(hid_sysdev);
+    errors.iter().for_each(|e| eprintln!("8bitdo4linux: cannot hold {e}"));
+    start_drain(files)
+}
+
+/// Like [`hold`], but all or nothing: for one-shot commands without the daemon, which must not
+/// talk to the controller unless every endpoint is drained (see the module comment).
+pub fn hold_all(hid_sysdev: &Path) -> Result<usize, String> {
+    let (files, errors) = open_nodes(hid_sysdev);
+    if !errors.is_empty() || files.is_empty() {
+        let why = if errors.is_empty() { "no input nodes found".to_string() } else { errors.join("; ") };
+        return Err(why);
+    }
+    Ok(start_drain(files))
 }
 
 fn drain(mut files: Vec<File>) {

@@ -1,0 +1,484 @@
+//! Device operations behind the profile / settings / macro / rumble socket commands.
+//!
+//! Everything here runs inside the worker thread, over a [`Transport`] (the hidraw node in
+//! production, an in-memory controller in the tests). One rule governs all of it: one request at
+//! a time, wait for its acknowledgement, and on a missing acknowledgement stop and report. The
+//! dongle may be stuck, so nothing is ever retried. Every write is read back and compared.
+
+use std::fs::File;
+use std::io;
+use std::os::fd::AsFd;
+use std::time::{Duration, Instant};
+
+use eightbitdo_proto::commands::{self, ObjectReader, Request};
+use eightbitdo_proto::macros::{self, MacroUpload, steps_from_wire};
+use eightbitdo_proto::plan::{self, Diff, PlanKind};
+use eightbitdo_proto::profile::{
+    Config, GamepadMode, LedEffect, MACROS_PER_SLOT, Marker, OBJECT_LEN, SLOT_COUNT, Slot,
+};
+use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+use serde_json::{Value, json};
+
+/// Longest rumble test accepted.
+pub const MAX_RUMBLE_MS: u64 = 5000;
+
+/// Progress callback: phase, steps done, steps total.
+pub type Sink<'a> = dyn FnMut(&str, usize, usize) + 'a;
+/// Owned progress callback handed to the worker.
+pub type BoxedSink = Box<dyn FnMut(&str, usize, usize) + Send>;
+
+/// Report-level I/O with the config channel.
+pub trait Transport {
+    fn send(&mut self, report: &[u8; 64]) -> io::Result<()>;
+    /// The next incoming report, `None` if none arrives within `timeout`.
+    fn recv(&mut self, timeout: Duration) -> io::Result<Option<Vec<u8>>>;
+}
+
+/// A hidraw node.
+pub struct HidrawTransport(pub File);
+
+impl Transport for HidrawTransport {
+    fn send(&mut self, report: &[u8; 64]) -> io::Result<()> {
+        io::Write::write_all(&mut self.0, report)
+    }
+    fn recv(&mut self, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
+        let ms = u16::try_from(timeout.as_millis()).unwrap_or(u16::MAX);
+        let mut fds = [PollFd::new(self.0.as_fd(), PollFlags::POLLIN)];
+        if poll(&mut fds, PollTimeout::from(ms)).map_err(io::Error::from)? == 0 {
+            return Ok(None);
+        }
+        let mut buf = [0u8; 64];
+        let n = io::Read::read(&mut self.0, &mut buf)?;
+        Ok(Some(buf[..n].to_vec()))
+    }
+}
+
+/// A failed operation; `code` is a socket error code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpError {
+    pub code: &'static str,
+    pub msg: String,
+}
+
+impl OpError {
+    pub fn bad_args(msg: impl Into<String>) -> Self {
+        Self { code: "bad_args", msg: msg.into() }
+    }
+    pub fn device(msg: impl Into<String>) -> Self {
+        Self { code: "device_error", msg: msg.into() }
+    }
+}
+
+impl From<io::Error> for OpError {
+    fn from(e: io::Error) -> Self {
+        OpError::device(format!("device I/O: {e}"))
+    }
+}
+
+/// What an operation tells the worker besides the JSON result.
+#[derive(Debug, Default)]
+pub struct Outcome {
+    pub result: Value,
+    /// The configuration as last seen on the device (after the operation).
+    pub config: Option<Config>,
+    /// The active slot, when only that was read.
+    pub active: Option<u16>,
+    /// The device content was changed.
+    pub changed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Which {
+    Slot(usize),
+    All,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Op {
+    ProfileList,
+    ProfileActive,
+    ProfileGet(Which),
+    ProfileSet(usize, Box<Slot>),
+    ProfileDelete(usize),
+    SettingsSet(usize, Value),
+    LedGet,
+    LedSet(LedEffect),
+    MacroUpload(Box<MacroUpload>),
+    MacroRead(u8, u8),
+    RumbleTest { left: u8, right: u8, ms: u64 },
+}
+
+fn slot_arg(s: &str) -> Result<usize, OpError> {
+    s.parse::<usize>().ok().filter(|&n| n < SLOT_COUNT).ok_or_else(|| OpError::bad_args("slot must be 0, 1 or 2"))
+}
+
+fn json_arg<T: serde::de::DeserializeOwned>(what: &str, s: &str) -> Result<T, OpError> {
+    serde_json::from_str(s).map_err(|e| OpError::bad_args(format!("{what}: {e}")))
+}
+
+fn num_arg<T: std::str::FromStr>(what: &str, s: &str) -> Result<T, OpError> {
+    s.parse().map_err(|_| OpError::bad_args(format!("{what}: not a valid number: {s}")))
+}
+
+/// Parses the `args` of a request. `Ok(None)`: not a device operation.
+pub fn parse(args: &[String]) -> Result<Option<Op>, OpError> {
+    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    let arity = |n: usize| {
+        if a.len() == n {
+            Ok(())
+        } else {
+            Err(OpError::bad_args(format!("{} {}: expected {} arguments", a[0], a.get(1).unwrap_or(&""), n - 2)))
+        }
+    };
+    Ok(Some(match a.as_slice() {
+        ["profile", "list", ..] => {
+            arity(2)?;
+            Op::ProfileList
+        }
+        ["profile", "active", ..] => {
+            arity(2)?;
+            Op::ProfileActive
+        }
+        ["profile", "get", ..] => {
+            arity(3)?;
+            Op::ProfileGet(if a[2] == "all" { Which::All } else { Which::Slot(slot_arg(a[2])?) })
+        }
+        ["profile", "set", ..] => {
+            arity(4)?;
+            Op::ProfileSet(slot_arg(a[2])?, Box::new(json_arg("slot JSON", a[3])?))
+        }
+        ["profile", "delete", ..] => {
+            arity(3)?;
+            Op::ProfileDelete(slot_arg(a[2])?)
+        }
+        ["settings", "set", ..] => {
+            arity(4)?;
+            let patch: Value = json_arg("merge patch", a[3])?;
+            if !patch.is_object() {
+                return Err(OpError::bad_args("merge patch must be a JSON object"));
+            }
+            Op::SettingsSet(slot_arg(a[2])?, patch)
+        }
+        ["settings", "led", ..] => {
+            arity(3)?;
+            match a[2] {
+                "get" => Op::LedGet,
+                "dynamic" => Op::LedSet(LedEffect::Dynamic),
+                "hotwheel" => Op::LedSet(LedEffect::Hotwheel),
+                "custom" => Op::LedSet(LedEffect::Custom),
+                "off" => Op::LedSet(LedEffect::Off),
+                other => {
+                    return Err(OpError::bad_args(format!(
+                        "unknown LED effect {other}; use get, dynamic, hotwheel, custom or off"
+                    )));
+                }
+            }
+        }
+        ["macro", "upload", ..] => {
+            arity(3)?;
+            Op::MacroUpload(Box::new(json_arg("macro JSON", a[2])?))
+        }
+        ["macro", "read", ..] => {
+            arity(4)?;
+            let slot = slot_arg(a[2])? as u8;
+            let index: u8 = num_arg("index", a[3])?;
+            if usize::from(index) >= MACROS_PER_SLOT {
+                return Err(OpError::bad_args("macro index must be 0..3"));
+            }
+            Op::MacroRead(slot, index)
+        }
+        ["rumble", "test", ..] => {
+            arity(5)?;
+            let ms: u64 = num_arg("ms", a[4])?;
+            if ms == 0 || ms > MAX_RUMBLE_MS {
+                return Err(OpError::bad_args(format!("ms must be 1..{MAX_RUMBLE_MS}")));
+            }
+            Op::RumbleTest { left: num_arg("left (0-255)", a[2])?, right: num_arg("right (0-255)", a[3])?, ms }
+        }
+        ["profile" | "settings" | "macro" | "rumble", ..] => {
+            return Err(OpError::bad_args(format!("{}: unknown subcommand", a[0])));
+        }
+        _ => return Ok(None),
+    }))
+}
+
+// ---- execution ---------------------------------------------------------------------------
+
+/// Sends `steps` one by one; each must be acknowledged before the next goes out. A missing ack
+/// stops everything: no resend, the caller gets `device_error`. Returns the acks.
+pub fn execute(
+    t: &mut dyn Transport,
+    steps: &[Request],
+    phase: &'static str,
+    sink: &mut Sink,
+) -> Result<Vec<Vec<u8>>, OpError> {
+    // Anything left over from an earlier exchange must not be taken for an ack.
+    while t.recv(Duration::ZERO)?.is_some() {}
+    let mut acks = Vec::with_capacity(steps.len());
+    for (i, req) in steps.iter().enumerate() {
+        t.send(&req.report)?;
+        let deadline = Instant::now() + Duration::from_millis(u64::from(req.timeout_ms));
+        let ack = loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let got = if left.is_zero() { None } else { t.recv(left)? };
+            match got {
+                Some(r) if req.ack.matches(&r) => break r,
+                Some(_) => {} // unrelated report: skip
+                None => {
+                    return Err(OpError::device(format!(
+                        "{phase}: no acknowledgement for request {}/{} (command {:02x} {:02x}) within {} ms; \
+                         stopped without retrying, the controller or dongle may need a moment (or a power cycle)",
+                        i + 1,
+                        steps.len(),
+                        req.report[2],
+                        req.report[3],
+                        req.timeout_ms
+                    )));
+                }
+            }
+        };
+        acks.push(ack);
+        if steps.len() > 4 {
+            sink(phase, i + 1, steps.len());
+        }
+    }
+    Ok(acks)
+}
+
+/// Reads the whole configuration object.
+pub fn read_config(t: &mut dyn Transport, phase: &'static str, sink: &mut Sink) -> Result<Config, OpError> {
+    let acks = execute(t, &plan::read_plan(None).steps, phase, sink)?;
+    let mut reader = ObjectReader::default();
+    acks.iter().for_each(|r| {
+        reader.push(r);
+    });
+    let image = reader.finish().ok_or_else(|| OpError::device("the controller's configuration read was incomplete"))?;
+    Ok(Config::parse(&image))
+}
+
+/// `cur_slot` from the 20-byte header read (what the vendor app uses as "current slot").
+fn read_active(t: &mut dyn Transport, sink: &mut Sink) -> Result<u16, OpError> {
+    let mut steps = vec![commands::enter_config()];
+    steps.extend(commands::read_header());
+    steps.push(commands::leave_config());
+    let acks = execute(t, &steps, "read", sink)?;
+    acks.iter()
+        .find_map(|r| commands::parse_read_reply(r).filter(|(off, d)| *off == 0 && d.len() == 20).map(|(_, d)| d))
+        .map(|d| u16::from_le_bytes([d[18], d[19]]))
+        .ok_or_else(|| OpError::device("the header read returned no data"))
+}
+
+fn same_on_device(a: &Config, b: &Config) -> bool {
+    plan::diff(&a.to_bytes(), &b.to_bytes()) == Diff::Unchanged
+}
+
+fn list_json(c: &Config) -> Value {
+    let slots: Vec<Value> = c
+        .slots
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let valid = s.marker.is_enabled();
+            let macros = if valid && s.macros.marker.is_enabled() { s.macros.total_cnt } else { 0 };
+            json!({"slot": i, "valid": valid, "name": valid.then(|| s.name.text()).flatten(), "macros": macros})
+        })
+        .collect();
+    json!({"gamepad_mode": c.gamepad_mode, "cur_slot": c.cur_slot, "slots": slots})
+}
+
+struct Written {
+    result: Value,
+    after: Config,
+}
+
+/// Writes `new` over `old` (the object just read): plan, execute, read back, compare.
+fn write_verified(t: &mut dyn Transport, old: &Config, new: &Config, sink: &mut Sink) -> Result<Written, OpError> {
+    let p = plan::write_plan(old, new);
+    let (kind, writes) = match plan::diff(&old.to_bytes(), &new.to_bytes()) {
+        Diff::Unchanged => ("empty", vec![]),
+        Diff::Full => ("full", vec![json!({"offset": 0, "len": OBJECT_LEN})]),
+        Diff::Partial(ws) => ("partial", ws.iter().map(|w| json!({"offset": w.offset, "len": w.len})).collect()),
+    };
+    if p.kind == PlanKind::Empty {
+        return Ok(Written { result: json!({"plan": kind, "writes": writes, "verified": true}), after: old.clone() });
+    }
+    execute(t, &p.steps, "write", sink)?;
+    let after = read_config(t, "verify", sink)?;
+    let verified = same_on_device(&after, new);
+    Ok(Written { result: json!({"plan": kind, "writes": writes, "verified": verified}), after })
+}
+
+/// RFC 7386 JSON merge patch.
+pub fn merge_patch(target: &mut Value, patch: &Value) {
+    let Value::Object(p) = patch else {
+        *target = patch.clone();
+        return;
+    };
+    if !target.is_object() {
+        *target = json!({});
+    }
+    let t = target.as_object_mut().expect("object");
+    for (k, v) in p {
+        if v.is_null() {
+            t.remove(k);
+        } else {
+            merge_patch(t.entry(k.clone()).or_insert(Value::Null), v);
+        }
+    }
+}
+
+fn set_slot(
+    t: &mut dyn Transport,
+    old: Config,
+    slot: usize,
+    new_slot: Slot,
+    sink: &mut Sink,
+) -> Result<Outcome, OpError> {
+    let mut new = old.clone();
+    new.slots[slot] = new_slot;
+    let w = write_verified(t, &old, &new, sink)?;
+    let changed = w.result["plan"] != "empty";
+    Ok(Outcome { result: w.result, config: Some(w.after), changed, ..Outcome::default() })
+}
+
+fn delete_slot(s: &mut Slot) {
+    // Like the app's clearConfigWith: markers of all records but motion and LED go to 0.
+    s.marker = Marker::DELETED;
+    s.rumble.marker = Marker::DELETED;
+    s.sticks.marker = Marker::DELETED;
+    s.triggers.marker = Marker::DELETED;
+    s.special.marker = Marker::DELETED;
+    s.map.marker = Marker::DELETED;
+    s.macros.marker = Marker::DELETED;
+    s.x_rumble.marker = Marker::DELETED;
+}
+
+/// Runs one operation.
+pub fn run(op: &Op, t: &mut dyn Transport, sink: &mut Sink) -> Result<Outcome, OpError> {
+    match op {
+        Op::ProfileList => {
+            let c = read_config(t, "read", sink)?;
+            Ok(Outcome { result: list_json(&c), config: Some(c), ..Outcome::default() })
+        }
+        Op::ProfileActive => {
+            let raw = read_active(t, sink)?;
+            let slot = (raw < SLOT_COUNT as u16).then_some(raw);
+            Ok(Outcome { result: json!({"slot": slot, "raw": raw}), active: Some(raw), ..Outcome::default() })
+        }
+        Op::ProfileGet(which) => {
+            let c = read_config(t, "read", sink)?;
+            let result = match which {
+                Which::All => serde_json::to_value(&c),
+                Which::Slot(n) => serde_json::to_value(&c.slots[*n]).map(|p| json!({"slot": n, "profile": p})),
+            }
+            .map_err(|e| OpError { code: "internal", msg: e.to_string() })?;
+            Ok(Outcome { result, config: Some(c), ..Outcome::default() })
+        }
+        Op::ProfileSet(n, slot) => {
+            let old = read_config(t, "read", sink)?;
+            set_slot(t, old, *n, (**slot).clone(), sink)
+        }
+        Op::ProfileDelete(n) => {
+            let old = read_config(t, "read", sink)?;
+            let mut s = old.slots[*n].clone();
+            delete_slot(&mut s);
+            set_slot(t, old, *n, s, sink)
+        }
+        Op::SettingsSet(n, patch) => {
+            let old = read_config(t, "read", sink)?;
+            if !old.slots[*n].marker.is_enabled() {
+                return Err(OpError::bad_args(format!("slot {n} holds no profile; create it with profile set")));
+            }
+            let mut v =
+                serde_json::to_value(&old.slots[*n]).map_err(|e| OpError { code: "internal", msg: e.to_string() })?;
+            merge_patch(&mut v, patch);
+            let s: Slot = serde_json::from_value(v)
+                .map_err(|e| OpError::bad_args(format!("the patch does not give a valid slot: {e}")))?;
+            set_slot(t, old, *n, s, sink)
+        }
+        Op::LedGet => {
+            let effect = read_led(t, sink)?;
+            Ok(Outcome { result: json!({"effect": effect}), ..Outcome::default() })
+        }
+        Op::LedSet(e) => {
+            execute(t, &[commands::led_effect_set(*e)], "write", sink)?;
+            let effect = read_led(t, sink)?;
+            Ok(Outcome {
+                result: json!({"effect": effect, "verified": effect == *e}),
+                changed: true,
+                ..Outcome::default()
+            })
+        }
+        Op::MacroUpload(up) => upload_macro(t, up, sink),
+        Op::MacroRead(slot, index) => {
+            let c = read_config(t, "read", sink)?;
+            let rec = &c.slots[usize::from(*slot)].macros;
+            let r = rec.records[usize::from(*index)];
+            if !rec.marker.is_enabled() || r.max_steps == 0 || usize::from(r.max_steps) > macros::MAX_STEPS {
+                return Err(OpError::bad_args(format!("slot {slot} has no macro {index}")));
+            }
+            let steps = read_macro_steps(t, c.gamepad_mode, *slot, *index, r.max_steps, sink)?;
+            let result = json!({
+                "slot": slot, "index": index, "name": r.name.text(), "trigger": r.key_map,
+                "cycles": r.cycles_num, "interval_ms": r.interval_ms, "steps": steps,
+            });
+            Ok(Outcome { result, config: Some(c), ..Outcome::default() })
+        }
+        Op::RumbleTest { left, right, ms } => {
+            // No ack exists for 08; the stop is sent whatever happens in between.
+            t.send(&commands::rumble_report(*left, *right))?;
+            std::thread::sleep(Duration::from_millis(*ms));
+            t.send(&commands::rumble_report(0, 0))?;
+            Ok(Outcome { result: json!({"left": left, "right": right, "ms": ms}), ..Outcome::default() })
+        }
+    }
+}
+
+fn read_led(t: &mut dyn Transport, sink: &mut Sink) -> Result<LedEffect, OpError> {
+    let acks = execute(t, &[commands::led_effect_get()], "read", sink)?;
+    commands::parse_led_effect(&acks[0]).ok_or_else(|| OpError::device("unreadable LED effect reply"))
+}
+
+fn read_macro_steps(
+    t: &mut dyn Transport,
+    mode: GamepadMode,
+    slot: u8,
+    index: u8,
+    max_steps: u16,
+    sink: &mut Sink,
+) -> Result<Vec<macros::MacroStep>, OpError> {
+    let acks = execute(t, &macros::read_plan(mode, slot, index, max_steps).steps, "read macro", sink)?;
+    let total = usize::from(max_steps) * macros::STEP_LEN;
+    let base = usize::from(index) * commands::MACRO_BLOCK;
+    let mut buf = vec![0u8; total];
+    let mut filled = vec![false; total];
+    for (off, data) in acks.iter().filter_map(|r| commands::parse_macro_read_reply(r)) {
+        let Some(at) = off.checked_sub(base).filter(|at| at + data.len() <= total) else { continue };
+        buf[at..at + data.len()].copy_from_slice(data);
+        filled[at..at + data.len()].fill(true);
+    }
+    if !filled.iter().all(|&f| f) {
+        return Err(OpError::device("the macro read was incomplete"));
+    }
+    Ok(steps_from_wire(&buf))
+}
+
+fn upload_macro(t: &mut dyn Transport, up: &MacroUpload, sink: &mut Sink) -> Result<Outcome, OpError> {
+    let current = read_config(t, "read", sink)?;
+    let p = macros::upload_plan(&current, up).map_err(|e| OpError::bad_args(e.to_string()))?;
+    execute(t, &p.profile.steps, "write profile", sink)?;
+    execute(t, &p.data.steps, "write macro", sink)?;
+    let after = read_config(t, "verify", sink)?;
+    let n = up.file.steps.len();
+    let steps = read_macro_steps(t, p.config.gamepad_mode, up.slot, up.index, n as u16, sink)?;
+    let verified = same_on_device(&after, &p.config) && steps == up.file.steps;
+    Ok(Outcome {
+        result: json!({"slot": up.slot, "index": up.index, "steps": n, "verified": verified}),
+        config: Some(after),
+        changed: true,
+        ..Outcome::default()
+    })
+}
+
+#[cfg(test)]
+mod tests;

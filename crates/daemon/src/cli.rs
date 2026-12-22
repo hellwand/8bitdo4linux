@@ -1,0 +1,294 @@
+//! CLI side of the profile / settings / macro / rumble commands: they mirror the socket
+//! commands one to one (`profile get 0` is `["profile","get","0"]`); human-readable output by
+//! default, the daemon's JSON result with `--json`.
+
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
+
+use clap::{Args, Subcommand};
+use eightbitdo_proto::macros::{MacroFile, MacroUpload};
+use eightbitdo_proto::profile::Output;
+use serde_json::Value;
+
+use crate::client::Client;
+
+#[derive(Args)]
+pub struct Common {
+    /// Print the daemon's JSON result unchanged
+    #[arg(long)]
+    json: bool,
+    /// Controller id (only needed with several controllers)
+    #[arg(long)]
+    device: Option<String>,
+}
+
+#[derive(Subcommand)]
+pub enum ProfileCmd {
+    /// List the three slots
+    List(#[command(flatten)] Common),
+    /// The active slot as the controller reports it
+    Active(#[command(flatten)] Common),
+    /// Show one slot (0..2) or `all`
+    Get {
+        slot: String,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Write a slot from Slot JSON (as printed by `profile get --json`, `.profile` part)
+    Set {
+        slot: String,
+        data: String,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Delete a slot
+    Delete {
+        slot: String,
+        #[command(flatten)]
+        common: Common,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum SettingsCmd {
+    /// Change fields of a slot with a JSON merge patch, e.g. '{"sticks":{"left_start":38}}'
+    Set {
+        slot: String,
+        patch: String,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// LED effect: get | dynamic | hotwheel | custom | off
+    Led {
+        what: String,
+        #[command(flatten)]
+        common: Common,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum MacroCmd {
+    /// Upload a macro from the vendor app's .ini file
+    Upload {
+        slot: String,
+        index: String,
+        name: String,
+        /// Output that triggers it, e.g. P1, A, Lb
+        trigger: String,
+        file: PathBuf,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Read a stored macro back
+    Read {
+        slot: String,
+        index: String,
+        #[command(flatten)]
+        common: Common,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum RumbleCmd {
+    /// Run the motors (strength 0-255 each) for a time in ms, then stop
+    Test {
+        left: String,
+        right: String,
+        ms: String,
+        #[command(flatten)]
+        common: Common,
+    },
+}
+
+fn s(v: &str) -> String {
+    v.to_string()
+}
+
+pub fn profile(socket: &Path, cmd: ProfileCmd) -> Result<(), String> {
+    match cmd {
+        ProfileCmd::List(c) => run(socket, vec![s("profile"), s("list")], &c, render_list),
+        ProfileCmd::Active(c) => run(socket, vec![s("profile"), s("active")], &c, render_active),
+        ProfileCmd::Get { slot, common } => run(socket, vec![s("profile"), s("get"), slot], &common, render_get),
+        ProfileCmd::Set { slot, data, common } => {
+            run(socket, vec![s("profile"), s("set"), slot, data], &common, render_write)
+        }
+        ProfileCmd::Delete { slot, common } => {
+            run(socket, vec![s("profile"), s("delete"), slot], &common, render_write)
+        }
+    }
+}
+
+pub fn settings(socket: &Path, cmd: SettingsCmd) -> Result<(), String> {
+    match cmd {
+        SettingsCmd::Set { slot, patch, common } => {
+            run(socket, vec![s("settings"), s("set"), slot, patch], &common, render_write)
+        }
+        SettingsCmd::Led { what, common } => run(socket, vec![s("settings"), s("led"), what], &common, render_led),
+    }
+}
+
+pub fn macros(socket: &Path, cmd: MacroCmd) -> Result<(), String> {
+    match cmd {
+        MacroCmd::Upload { slot, index, name, trigger, file, common } => {
+            let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+            let up = MacroUpload {
+                slot: slot.parse().map_err(|_| "slot must be 0, 1 or 2".to_string())?,
+                index: index.parse().map_err(|_| "index must be 0..3".to_string())?,
+                name,
+                trigger: parse_output(&trigger)?,
+                file: MacroFile::parse_ini(&bytes).map_err(|e| format!("{}: {e}", file.display()))?,
+            };
+            let json = serde_json::to_string(&up).map_err(|e| e.to_string())?;
+            run(socket, vec![s("macro"), s("upload"), json], &common, |v| {
+                println!(
+                    "macro {} of slot {}: {} steps written, verified: {}",
+                    v["index"],
+                    v["slot"],
+                    v["steps"],
+                    yes_no(&v["verified"])
+                );
+            })
+        }
+        MacroCmd::Read { slot, index, common } => {
+            run(socket, vec![s("macro"), s("read"), slot, index], &common, render_macro)
+        }
+    }
+}
+
+pub fn rumble(socket: &Path, cmd: RumbleCmd) -> Result<(), String> {
+    let RumbleCmd::Test { left, right, ms, common } = cmd;
+    run(socket, vec![s("rumble"), s("test"), left, right, ms], &common, |v| {
+        println!("rumbled left {} right {} for {} ms", v["left"], v["right"], v["ms"]);
+    })
+}
+
+fn parse_output(text: &str) -> Result<Output, String> {
+    if let Ok(n) = text.parse::<u32>() {
+        return Ok(Output::from_raw(n));
+    }
+    serde_json::from_value(Value::String(text.to_string())).map_err(|_| format!("unknown output name: {text}"))
+}
+
+/// Sends the request, shows progress on a terminal, prints the result.
+fn run(socket: &Path, mut args: Vec<String>, c: &Common, render: impl FnOnce(&Value)) -> Result<(), String> {
+    if let Some(d) = &c.device {
+        args.extend([s("--device"), d.clone()]);
+    }
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let show = !c.json && std::io::stderr().is_terminal();
+    let mut shown = false;
+    let r = Client::connect(socket)
+        .and_then(|mut cl| {
+            cl.call_with(&refs, &mut |p| {
+                if show {
+                    shown = true;
+                    eprint!("\r{} {}/{}   ", p["phase"].as_str().unwrap_or("working"), p["done"], p["total"]);
+                }
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    if shown {
+        eprintln!();
+    }
+    let v = r?;
+    if c.json {
+        println!("{v}");
+    } else {
+        render(&v);
+    }
+    Ok(())
+}
+
+/// A JSON value as plain text (strings without quotes).
+fn t(v: &Value) -> String {
+    v.as_str().map_or_else(|| v.to_string(), str::to_string)
+}
+
+fn yes_no(v: &Value) -> &'static str {
+    if v == &Value::Bool(true) { "yes" } else { "NO" }
+}
+
+fn render_list(v: &Value) {
+    println!("platform: {}   active slot: {}", t(&v["gamepad_mode"]), v["cur_slot"]);
+    for sl in v["slots"].as_array().into_iter().flatten() {
+        let mark = if sl["slot"] == v["cur_slot"] { "*" } else { " " };
+        match sl["name"].as_str() {
+            Some(n) if sl["valid"] == true => println!("{mark} slot {}: {n}  ({} macros)", sl["slot"], sl["macros"]),
+            _ => println!("{mark} slot {}: (empty)", sl["slot"]),
+        }
+    }
+}
+
+fn render_active(v: &Value) {
+    match v["slot"].as_u64() {
+        Some(n) => println!("active slot: {n}"),
+        None => println!("no profile slot active (controller reports {})", v["raw"]),
+    }
+}
+
+fn level(v: &Value) -> String {
+    v.as_f64().map_or("?".into(), |f| format!("{}", (f * 5.0).round()))
+}
+
+fn render_get(v: &Value) {
+    let Some(p) = v.get("profile") else {
+        // `profile get all`: the whole object, nothing to summarise
+        println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
+        return;
+    };
+    let name = p["name"].as_str().map_or("(none)".to_string(), str::to_string);
+    println!("slot {}: {name}   valid: {}", v["slot"], yes_no(&Value::Bool(p["marker"] == 0x2020_0911u32)));
+    println!("  rumble level:  left {}  right {}", level(&p["rumble"]["left"]), level(&p["rumble"]["right"]));
+    let st = &p["sticks"];
+    println!(
+        "  sticks:        left {}..{}  right {}..{}",
+        st["left_start"], st["left_end"], st["right_start"], st["right_end"]
+    );
+    let tr = &p["triggers"];
+    println!("  triggers:      left {}..{}  right {}..{}", tr["lt_start"], tr["lt_end"], tr["rt_start"], tr["rt_end"]);
+    println!("  feature bits:  0x{:x}", p["special"]["features"].as_u64().unwrap_or(0));
+    let m = &p["motion"];
+    println!("  motion:        {} target {} sensitivity {}", t(&m["method"]), t(&m["target"]), m["sensitivity"]);
+    let outs: Vec<String> = p["map"]["outputs"].as_array().into_iter().flatten().map(t).collect();
+    println!("  button map:    {}", outs.join(" "));
+    println!("  (use --json for every field)");
+}
+
+fn render_write(v: &Value) {
+    let n = v["writes"].as_array().map_or(0, Vec::len);
+    match v["plan"].as_str() {
+        Some("empty") => println!("nothing to write: the controller already has this"),
+        Some(plan) => println!("written ({plan}, {n} write(s)), verified by read-back: {}", yes_no(&v["verified"])),
+        None => println!("{v}"),
+    }
+}
+
+fn render_led(v: &Value) {
+    match v.get("verified") {
+        Some(ok) => println!("LED effect: {} (verified: {})", t(&v["effect"]), yes_no(ok)),
+        None => println!("LED effect: {}", t(&v["effect"])),
+    }
+}
+
+fn render_macro(v: &Value) {
+    println!(
+        "macro {} of slot {}: {} on {}, {} cycles, interval {} ms, {} steps",
+        v["index"],
+        v["slot"],
+        t(&v["name"]),
+        t(&v["trigger"]),
+        v["cycles"],
+        v["interval_ms"],
+        v["steps"].as_array().map_or(0, Vec::len)
+    );
+    for st in v["steps"].as_array().into_iter().flatten() {
+        println!(
+            "  {:>5} ms  keys {:#06x}  trig {:#06x}  L {:#06x}  R {:#06x}",
+            st["ms"],
+            st["keys"].as_u64().unwrap_or(0),
+            st["trigger"].as_u64().unwrap_or(0),
+            st["left_joy"].as_u64().unwrap_or(0),
+            st["right_joy"].as_u64().unwrap_or(0)
+        );
+    }
+}

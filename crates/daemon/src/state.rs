@@ -24,6 +24,19 @@ pub struct DeviceState {
     pub firmware: Option<String>,
     pub colour: Option<u8>,
     pub hidraw: String,
+    /// Null until a profile operation has read the controller's configuration.
+    pub profiles: Option<ProfilesSummary>,
+}
+
+/// Active slot and slot names, as of the last profile read or write.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ProfilesSummary {
+    /// Active slot 0..2, `null` if the controller reports none.
+    pub active: Option<u8>,
+    /// One entry per slot; `null` for a slot without a valid profile.
+    pub names: Vec<Option<String>>,
+    /// Counts device changes so watchers see a state event after every write.
+    pub rev: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]

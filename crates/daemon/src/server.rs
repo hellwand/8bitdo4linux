@@ -15,12 +15,15 @@ use serde_json::{Value, json};
 
 use crate::access::Access;
 use crate::hub::Hub;
+use crate::ops;
 use crate::state::PROTOCOL;
-use crate::worker::{Handle, Job};
+use crate::worker::{Handle, Job, OpJob};
 
 const MAX_LINE: u64 = 64 * 1024;
 const MAX_CONNECTIONS: usize = 64;
 const REFRESH_WAIT: Duration = Duration::from_secs(15);
+/// Longest wait for a device operation (it may queue behind others; a macro upload takes a while).
+const OP_WAIT: Duration = Duration::from_secs(300);
 
 pub struct Ctx {
     pub hub: Arc<Hub>,
@@ -102,7 +105,14 @@ fn connection(stream: UnixStream, ctx: &Arc<Ctx>) -> io::Result<()> {
                     }
                     Ok(json!({"subscribed": true}))
                 } else {
-                    dispatch(&req.args, ctx)
+                    let w = writer.clone();
+                    let id = req.id;
+                    let progress = Box::new(move |phase: &str, done: usize, total: usize| {
+                        let _ = w.line(
+                            &json!({"event": "progress", "id": id, "phase": phase, "done": done, "total": total}),
+                        );
+                    });
+                    dispatch(&req.args, ctx, progress)
                 };
                 match r {
                     Ok(v) => json!({"id": req.id, "ok": true, "result": v}),
@@ -136,7 +146,15 @@ fn spawn_watcher(ctx: Arc<Ctx>, w: Arc<Writer>, closed: Arc<AtomicBool>) {
 
 type Failure = (&'static str, String);
 
-fn dispatch(args: &[String], ctx: &Ctx) -> Result<Value, Failure> {
+/// Splits a trailing `--device <id>` pair off the arguments.
+fn split_device(args: &[String]) -> (&[String], Option<String>) {
+    match args {
+        [rest @ .., flag, id] if flag == "--device" => (rest, Some(id.clone())),
+        _ => (args, None),
+    }
+}
+
+fn dispatch(args: &[String], ctx: &Ctx, progress: ops::BoxedSink) -> Result<Value, Failure> {
     let cmd = args.first().map(String::as_str).ok_or(("bad_args", "empty args".to_string()))?;
     let no_extra =
         |n: usize| if args.len() > n { Err(("bad_args", format!("{cmd}: unexpected arguments"))) } else { Ok(()) };
@@ -156,7 +174,20 @@ fn dispatch(args: &[String], ctx: &Ctx) -> Result<Value, Failure> {
             let _ = rx.recv_timeout(REFRESH_WAIT); // on timeout: return what we have
             Ok(json!(ctx.hub.get().1))
         }
-        other => Err(("unknown_command", format!("unknown command: {other}"))),
+        other => {
+            let (args, device) = split_device(args);
+            match ops::parse(args).map_err(|e| (e.code, e.msg))? {
+                None => Err(("unknown_command", format!("unknown command: {other}"))),
+                Some(op) => {
+                    let (done, rx) = channel();
+                    ctx.worker.submit(Job::Op(Box::new(OpJob { device, op, progress, done })));
+                    match rx.recv_timeout(OP_WAIT) {
+                        Ok(r) => r.map_err(|e| (e.code, e.msg)),
+                        Err(_) => Err(("device_busy", "the device operation did not finish in time".to_string())),
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -170,5 +201,15 @@ mod tests {
         let r: Request = serde_json::from_str(r#"{"id":7,"args":["status"]}"#).unwrap();
         assert_eq!((r.id, r.args), (7, vec!["status".to_string()]));
         assert!(serde_json::from_str::<Request>(r#"{"args":["status"]}"#).is_err());
+    }
+
+    /// `--device` selects among several controllers and must not leak into the command's own arguments.
+    #[test]
+    fn device_flag_is_split_off_the_end() {
+        let a: Vec<String> = ["profile", "get", "0", "--device", "ABC"].map(String::from).to_vec();
+        let (rest, dev) = split_device(&a);
+        assert_eq!((rest.len(), dev.as_deref()), (3, Some("ABC")));
+        let (rest, dev) = split_device(&a[..3]);
+        assert_eq!((rest.len(), dev), (3, None));
     }
 }

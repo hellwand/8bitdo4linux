@@ -3,8 +3,9 @@
 //! One thread, one poll loop over: a wake pipe (jobs from socket clients), the kernel uevent
 //! netlink socket (hotplug), and the uhid fds of the virtual battery devices. Battery sampling
 //! is a small per-device state machine driven by deadlines, so nothing blocks for seconds.
-//! Later commands (profiles, firmware) become further [`Job`]s executed here; while one runs,
-//! sampling is simply not scheduled (the loop is busy), which is the intended "polling pauses".
+//! Device operations (profiles, settings, macros, rumble) are [`Job::Op`]s executed here, one at a
+//! time; while one runs the device is marked busy and no sample is scheduled for it, and sampling
+//! resumes only after a short quiet time ([`OP_QUIET`]).
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -21,8 +22,9 @@ use nix::sys::socket::{AddressFamily, MsgFlags, NetlinkAddr, SockFlag, SockProto
 use crate::hidraw::{self, HidrawInfo};
 use crate::hub::Hub;
 use crate::model::{self, Model, Reading};
+use crate::ops::{self, HidrawTransport, Op, OpError, Outcome, Transport};
 use crate::smooth::median;
-use crate::state::{Connection, DeviceState, PROTOCOL, State};
+use crate::state::{Connection, DeviceState, PROTOCOL, ProfilesSummary, State};
 use crate::uhid::UhidBattery;
 
 /// Reads per sample, spacing between them, and spacing between samples.
@@ -41,10 +43,22 @@ const SETTLE: Duration = Duration::from_millis(500);
 /// settle time for that device is doubled (up to SETTLE_MAX), so a power-on/off loop cannot form.
 const BLAME_WINDOW: Duration = Duration::from_secs(10);
 const SETTLE_MAX: Duration = Duration::from_secs(300);
+/// No battery query this soon after a device operation.
+const OP_QUIET: Duration = Duration::from_secs(2);
 
 pub enum Job {
     /// Sample all devices now; the sender is signalled when every sample finished.
     Refresh(Sender<()>),
+    /// A device operation; the result goes back through `done`.
+    Op(Box<OpJob>),
+}
+
+pub struct OpJob {
+    /// Device id; `None` = the only connected one.
+    pub device: Option<String>,
+    pub op: Op,
+    pub progress: ops::BoxedSink,
+    pub done: Sender<Result<serde_json::Value, OpError>>,
 }
 
 /// Handle for other threads to submit jobs.
@@ -86,6 +100,9 @@ struct Dev {
     last: Option<Reading>,
     uhid: Option<UhidBattery>,
     uhid_failed: bool,
+    /// A device operation is running: no sampling.
+    busy: bool,
+    profiles: Option<ProfilesSummary>,
 }
 
 impl Dev {
@@ -109,7 +126,56 @@ impl Dev {
             last: None,
             uhid: None,
             uhid_failed: false,
+            busy: false,
+            profiles: None,
         }
+    }
+
+    /// May a battery query go out now?
+    fn due(&self, now: Instant) -> bool {
+        !self.busy && self.next <= now && self.ready_at <= now
+    }
+
+    /// Runs a device operation exclusively: no sampling while `f` runs, and none for
+    /// [`OP_QUIET`] afterwards. A drop of the link soon after is blamed on us like for a query.
+    fn exec<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.busy = true;
+        self.last_query = Some(Instant::now());
+        let r = f(self);
+        self.busy = false;
+        let now = Instant::now();
+        self.last_query = Some(now);
+        self.next = self.next.max(now + OP_QUIET);
+        r
+    }
+
+    /// Keeps the state's profile summary in step with what the operation saw or changed.
+    fn note(&mut self, out: &Outcome) {
+        let rev = self.profiles.as_ref().map_or(0, |p| p.rev) + u32::from(out.changed);
+        if let Some(c) = &out.config {
+            let names = c.slots.iter().map(|s| s.marker.is_enabled().then(|| s.name.text()).flatten()).collect();
+            let active = (c.cur_slot < 3).then_some(c.cur_slot as u8);
+            self.profiles = Some(ProfilesSummary { active, names, rev });
+        } else if let Some(raw) = out.active
+            && let Some(p) = self.profiles.as_mut()
+        {
+            p.active = (raw < 3).then_some(raw as u8);
+        } else if let Some(p) = self.profiles.as_mut() {
+            p.rev = rev;
+        }
+    }
+
+    /// Runs `op` over `t` (see [`Dev::exec`]) and updates the profile summary.
+    fn run_op(&mut self, op: &Op, t: &mut dyn Transport, sink: &mut ops::Sink) -> Result<serde_json::Value, OpError> {
+        self.exec(|d| {
+            let out = ops::run(op, t, sink);
+            // A failed write may still have changed the device; make watchers look again.
+            match &out {
+                Ok(o) => d.note(o),
+                Err(_) => d.note(&Outcome { changed: true, ..Outcome::default() }),
+            }
+            out.map(|o| o.result)
+        })
     }
 
     fn restart_sampling(&mut self) {
@@ -134,6 +200,7 @@ impl Dev {
             firmware: self.last.as_ref().map(|r| r.firmware.clone()),
             colour: self.last.as_ref().map(|r| r.colour),
             hidraw: self.node.display().to_string(),
+            profiles: self.profiles.clone(),
         }
     }
 }
@@ -253,8 +320,36 @@ impl Worker {
                     self.devs.values_mut().for_each(Dev::restart_sampling);
                     self.waiting.push(done);
                 }
+                Job::Op(job) => self.run_job(*job),
             }
         }
+    }
+
+    fn run_job(&mut self, mut job: OpJob) {
+        let r = self.run_job_inner(&mut job);
+        let _ = job.done.send(r);
+    }
+
+    fn run_job_inner(&mut self, job: &mut OpJob) -> Result<serde_json::Value, OpError> {
+        let id = match (&job.device, self.devs.len()) {
+            (Some(id), _) => id.clone(),
+            (None, 1) => self.devs.keys().next().expect("one device").clone(),
+            (None, 0) => return Err(OpError { code: "no_device", msg: "no controller connected".into() }),
+            (None, _) => return Err(OpError::bad_args("several controllers connected; add --device <id>")),
+        };
+        let d =
+            self.devs.get_mut(&id).ok_or_else(|| OpError { code: "no_device", msg: format!("no controller {id}") })?;
+        let wait = d.ready_at.saturating_duration_since(Instant::now());
+        if !wait.is_zero() {
+            return Err(OpError {
+                code: "device_busy",
+                msg: format!("the controller linked just now; try again in {} s", wait.as_secs() + 1),
+            });
+        }
+        let file = hidraw::open(&d.node).map_err(|e| OpError::device(format!("open {}: {e}", d.node.display())))?;
+        let mut t = HidrawTransport(file);
+        let op = job.op.clone();
+        d.run_op(&op, &mut t, &mut *job.progress)
     }
 
     fn drain_netlink(&mut self) {
@@ -324,7 +419,7 @@ impl Worker {
         let now = Instant::now();
         let uhid_enabled = self.opts.uhid;
         for d in self.devs.values_mut() {
-            if d.next > now || d.ready_at > now {
+            if !d.due(now) {
                 continue;
             }
             sample_step(d, uhid_enabled);
@@ -456,5 +551,53 @@ mod tests {
         let usb = b"add@/devices/x\0ACTION=add\0SUBSYSTEM=usb\0";
         assert!(is_hidraw_event(hid));
         assert!(!is_hidraw_event(usb));
+    }
+
+    fn test_dev() -> Dev {
+        let info = HidrawInfo {
+            node: PathBuf::from("/dev/hidraw0"),
+            sysdev: PathBuf::new(),
+            bus: 3,
+            vid: 0x2dc8,
+            pid: 0x310b,
+            uniq: String::new(),
+            rdesc_head: [0x06, 0x7a, 0xff],
+        };
+        let mut d = Dev::new("X".into(), &model::Ultimate2, &info, Duration::ZERO);
+        d.next = Instant::now();
+        d
+    }
+
+    /// A battery query in the middle of a profile write could upset the dongle: none may be
+    /// scheduled while an operation runs, nor right after it.
+    #[test]
+    fn no_battery_sampling_during_or_right_after_an_operation() {
+        let mut d = test_dev();
+        let later = Instant::now() + Duration::from_millis(10);
+        assert!(d.due(later), "a sample is due before the operation");
+        let during = d.exec(|d| d.due(later + Duration::from_secs(3600)));
+        assert!(!during, "not even a long-overdue sample may run inside an operation");
+        assert!(!d.due(Instant::now()), "quiet time after the operation");
+        assert!(d.due(Instant::now() + OP_QUIET + Duration::from_millis(50)), "sampling resumes afterwards");
+    }
+
+    /// Watchers must see an event after a write even when names and active slot did not change.
+    #[test]
+    fn summary_revision_counts_changes_and_reads_do_not() {
+        let mut d = test_dev();
+        let c = eightbitdo_proto::profile::Config::from_slice(include_bytes!(
+            "../../proto/tests/fixtures/img_17_R_972.bin"
+        ))
+        .unwrap();
+        d.note(&Outcome { config: Some(c.clone()), ..Outcome::default() });
+        let first = d.profiles.clone().unwrap();
+        assert_eq!(first.rev, 0);
+        assert_eq!(first.names[0].as_deref(), c.slots[0].name.text().as_deref());
+        assert_eq!(first.names[1], None);
+        d.note(&Outcome { config: Some(c), changed: true, ..Outcome::default() });
+        assert_eq!(d.profiles.as_ref().unwrap().rev, 1);
+        d.note(&Outcome { active: Some(2), ..Outcome::default() });
+        assert_eq!(d.profiles.as_ref().unwrap().active, Some(2));
+        assert_eq!(d.profiles.as_ref().unwrap().rev, 1);
     }
 }
