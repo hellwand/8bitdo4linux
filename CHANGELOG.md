@@ -1,0 +1,30 @@
+# Changelog
+
+All notable changes to this project are documented in this file. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- Daemon `8bitdo4linux` (system service) for the 8BitDo Ultimate 2 Wireless: the controller's battery
+  shows up in UPower and desktop battery widgets while it is connected through its 2.4 GHz dongle or the
+  USB cable, through a virtual battery device that games do not see.
+- Socket with JSON lines for tools and the desktop app; access for root, the user of the active local
+  session and an optional group.
+- Command line: `status`, `watch`, `refresh`, `profile list/get/set/delete/active`, `settings set`
+  (JSON merge patch), `settings led`, `macro upload/read` and `rumble test`; every write is read back
+  and reported as verified.
+- Protocol layer for Ultimate 2 profiles, settings and macros (all three slots), tested byte for byte
+  against captures of the vendor's Windows software.
+- Desktop app `8bitdo4linux-app` (GTK4/libadwaita) listing connected controllers with connection,
+  battery and firmware.
+- CI (format, lint, tests) and a release workflow building a tarball, `.deb`, `.rpm` and an Arch package
+  for x86_64 and aarch64.
+
+### Fixed
+
+- The controller no longer powers off when it is queried while no program reads its input: the daemon
+  keeps the controller's input devices open, because the dongle otherwise stalls on its reply.
+- `status --direct` holds the controller's input devices open first, or refuses.
