@@ -6,8 +6,13 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
-Now also tested on a real Ultimate 2 Wireless through its 2.4 GHz dongle: `reset` (from the desktop
-app) clears all profiles, ends with "No profile" and sets the lighting back to the factory effect.
+## [0.1.2] - 2026-12-22
+
+The desktop app fits a 1200x800 window and gets a live stick view. Tested on a real Ultimate 2
+Wireless through its 2.4 GHz dongle: the live stick and trigger view, Activate from the live view,
+button mapping from the new list, the picture/list highlighting, the unsaved-changes dialog (profile
+switch, window close), the status bar, one-click Back, and `reset` (clears all profiles, ends with
+"No profile", lighting back to the factory effect).
 
 ### Added
 
