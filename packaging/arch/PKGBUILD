@@ -1,0 +1,36 @@
+# Local build from the checkout: `cd packaging/arch && makepkg -f` (then pacman -U the package).
+pkgname=8bitdo4linux
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='8BitDo controller daemon: battery in UPower, socket and CLI for tools'
+arch=(x86_64)
+url='https://localhost/8bitdo4linux'
+license=(GPL-3.0-or-later)
+depends=(systemd-libs)
+makedepends=(cargo)
+options=(!lto)
+
+_root="$(realpath "$startdir/../..")"
+
+build() {
+  cd "$_root"
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo build --release --locked -p eightbitdo4linux
+}
+
+check() {
+  cd "$_root"
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo test --release --locked
+}
+
+package() {
+  cd "$_root"
+  install -Dm755 "$srcdir/target/release/8bitdo4linux" "$pkgdir/usr/bin/8bitdo4linux"
+  install -Dm644 packaging/systemd/8bitdo4linux.service "$pkgdir/usr/lib/systemd/system/8bitdo4linux.service"
+  install -Dm644 packaging/udev/72-8bitdo4linux.rules "$pkgdir/usr/lib/udev/rules.d/72-8bitdo4linux.rules"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 docs/socket-protocol.md "$pkgdir/usr/share/doc/$pkgname/socket-protocol.md"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 third-party/bolt-uhid-LICENSE-MIT "$pkgdir/usr/share/licenses/$pkgname/bolt-uhid-LICENSE-MIT"
+}

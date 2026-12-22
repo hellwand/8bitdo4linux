@@ -1,0 +1,48 @@
+[Unit]
+Description=8BitDo controller daemon (battery in UPower, socket for tools)
+Documentation=file:///usr/share/doc/8bitdo4linux/README.md
+After=systemd-udevd.service dbus.socket
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/8bitdo4linux daemon
+# Optional: let members of a group use the socket in addition to local sessions.
+# Environment=EIGHTBITDO4LINUX_GROUP=games
+Restart=on-failure
+RestartSec=3
+
+# /run/8bitdo4linux/ for the socket (the file itself is world-connectable; the daemon checks
+# the peer: root, active local logind session, optional group).
+RuntimeDirectory=8bitdo4linux
+RuntimeDirectoryMode=0755
+UMask=0077
+
+# Hardening. The daemon only needs: /dev/uhid, hidraw nodes, sysfs (read), a netlink uevent
+# socket, its own unix socket and the system D-Bus socket (logind).
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+DevicePolicy=closed
+DeviceAllow=/dev/uhid rw
+DeviceAllow=char-hidraw rw
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,18 @@
+# Keep the virtual battery gamepad of 8bitdo4linux away from games and users.
+#
+# The daemon creates a uhid "Game Pad" (bus 0006, 2dc8:bd01) only so that the kernel exports a
+# power_supply for it and UPower lists the battery as "gaming-input". UPower decides the kind
+# from ID_INPUT_JOYSTICK on that device's input node, so that property stays. But it must not be
+# usable as a controller:
+#   - 70-uaccess.rules tags joystick nodes with uaccess (ACL for the logged-in user): remove the
+#     tag again. This file sorts after 70-uaccess.rules and before 73-seat-late.rules, which is
+#     where the tag is turned into ACLs.
+#   - root-only permissions instead of group "input"
+#   - libinput ignores the device (compositors / Steam Input do not enumerate it)
+ACTION=="remove", GOTO="8bitdo4linux_end"
+
+SUBSYSTEMS=="hid", KERNELS=="0006:2DC8:BD01.*", SUBSYSTEM=="input|hidraw", \
+    TAG-="uaccess", TAG-="seat", TAG-="master-of-seat", GROUP="root", MODE="0600", \
+    ENV{LIBINPUT_IGNORE_DEVICE}="1"
+
+LABEL="8bitdo4linux_end"

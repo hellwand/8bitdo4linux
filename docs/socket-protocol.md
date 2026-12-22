@@ -64,7 +64,8 @@ commands will report progress as events carrying the request `id` (`{"event":"pr
 
 - `id`: stable per physical dongle/controller (USB serial); use it to address a device in later commands.
 - `model`: model key of the daemon's model modules (`ultimate2`, more later).
-- `connection`: `"dongle"` (2.4 GHz) or `"cable"`.
+- `connection`: `"dongle"` (2.4 GHz), `"cable"`, or `"unknown"` (version 1 daemons cannot tell them apart
+  without sending more than the battery query; they are the same USB device 2dc8:310b).
 - `battery_percent`: smoothed 0..100, or `null` if unknown (e.g. no reply over the cable).
 - `charging`: `true`/`false` if known, else `null`.
 - `firmware`: controller firmware as `"major.minor"`, or `null`.
