@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, VecDeque};
 use super::*;
 use eightbitdo_proto::commands::CalTarget;
 use eightbitdo_proto::macros::{MacroFile, MacroUpload};
-use eightbitdo_proto::profile::Output;
+use eightbitdo_proto::profile::{GamepadMode, Output};
 
 const IMG_02: &[u8] = include_bytes!("../../../proto/tests/fixtures/img_02_W_379.bin");
 const IMG_17: &[u8] = include_bytes!("../../../proto/tests/fixtures/img_17_R_972.bin");
@@ -17,6 +17,8 @@ struct Fake {
     obj: [u8; OBJECT_LEN],
     macros: BTreeMap<(u8, u8), Vec<u8>>,
     led: u8,
+    /// Answer of `05 01` (byte 18): 1 = Windows bank.
+    input_mode: u8,
     queue: VecDeque<Vec<u8>>,
     sent: Vec<[u8; 64]>,
     /// Answer this many requests, then go silent.
@@ -35,6 +37,7 @@ impl Fake {
             obj: image.try_into().unwrap(),
             macros: BTreeMap::new(),
             led: 5,
+            input_mode: 1,
             queue: VecDeque::new(),
             sent: Vec::new(),
             answers_left: None,
@@ -65,6 +68,13 @@ impl Fake {
             (0x60 | 0x61, 0) => a[2] = 0x05, // the chip's status in the length byte; 05 = done
             (0x40, 0) => self.led = r[4],
             (0x41, 0) => a[18] = self.led,
+            (0x05, 1) => a[18] = self.input_mode,
+            (0x0D, 0) => {
+                // like the firmware: the slot if its flag is valid, 3 = none, else 6
+                let cur = usize::from(self.obj[18]);
+                let valid = cur < 3 && self.config().slots[cur].marker.is_enabled();
+                a[18] = if valid || cur == 3 { cur as u8 } else { 6 };
+            }
             (0x04, 1) => {
                 self.macros.insert((r[4], (off / 4096) as u8), vec![0xFF; 4096]);
             }
@@ -470,4 +480,95 @@ fn reset_without_bound_macros_erases_nothing() {
     let out = run_op(&Op::Reset, &mut f).unwrap();
     assert_eq!(out.result["macros_erased"], 0);
     assert!(f.sent.iter().all(|r| !(r[2] == 0x04 && r[3] == 0x01)));
+}
+
+/// Marks slot 1 valid (the fixture holds one profile) and makes slot 0 the active one.
+fn second_valid_slot(f: &mut Fake) -> u8 {
+    f.obj[4..8].copy_from_slice(&eightbitdo_proto::profile::ENABLE_FLAG.to_le_bytes());
+    f.obj[18..20].copy_from_slice(&0u16.to_le_bytes());
+    assert!(f.config().slots[0].marker.is_enabled() && f.config().slots[1].marker.is_enabled());
+    1
+}
+
+fn activate_op(slot: Option<u8>, persist: bool) -> Op {
+    Op::ProfileActivate { slot, persist }
+}
+
+/// Without --persist the switch must never reach flash: no bank select, no commit. Exactly
+/// enter, header read, the 2-byte write, `0D`, leave.
+#[test]
+fn activate_without_persist_sends_no_commit() {
+    let mut f = Fake::new(IMG_17);
+    let target = second_valid_slot(&mut f);
+    let out = run_op(&activate_op(Some(target), false), &mut f).unwrap();
+    let expected = [
+        commands::enter_config().report,
+        commands::read_header()[0].report,
+        commands::set_active_slot(Some(target)).report,
+        commands::active_slot_get().report,
+        commands::leave_config().report,
+    ];
+    assert_eq!(f.sent, expected);
+    assert_eq!(out.result, json!({"active": target, "persisted": false, "verified": true}));
+    assert_eq!(out.active, Some(u16::from(target)));
+    assert!(f.sent.iter().all(|r| r[2] != 0x06 && r[2] != 0x14), "nothing may be committed");
+}
+
+/// With --persist the bank must match the current input mode before the commit, or the profile
+/// lands in the other mode's flash store.
+#[test]
+fn activate_with_persist_selects_the_bank_then_commits() {
+    for (mode, bank) in [(1u8, GamepadMode::Windows), (0, GamepadMode::Android)] {
+        let mut f = Fake::new(IMG_17);
+        f.input_mode = mode;
+        let out = run_op(&activate_op(None, true), &mut f).unwrap();
+        let expected = [
+            commands::enter_config().report,
+            commands::input_mode().report,
+            commands::set_active_slot(None).report,
+            commands::active_slot_get().report,
+            commands::select_platform_bank(bank).report,
+            commands::commit().report,
+            commands::leave_config().report,
+        ];
+        assert_eq!(f.sent, expected);
+        assert_eq!(&f.sent[4][..6], &[0x81, 0x04, 0x14, 0x00, bank.raw() as u8, 0x00]);
+        assert_eq!(out.result, json!({"active": null, "persisted": true, "verified": true}));
+        assert_eq!(f.config().cur_slot, 3);
+    }
+}
+
+/// An empty slot would only fall back to defaults: refuse, write nothing, leave config mode.
+#[test]
+fn activating_an_empty_slot_is_refused_without_writing() {
+    let mut f = Fake::new(IMG_17);
+    let empty = (0..3u8).find(|&n| !f.config().slots[usize::from(n)].marker.is_enabled()).expect("an empty slot");
+    let before = f.obj;
+    let err = run_op(&activate_op(Some(empty), true), &mut f).unwrap_err();
+    assert_eq!(err.code, "bad_args");
+    assert_eq!(f.obj, before);
+    assert!(f.sent.iter().all(|r| r[2] != 0x01 && r[2] != 0x06 && r[2] != 0x14));
+    assert_eq!(f.sent.last().unwrap(), &commands::leave_config().report);
+}
+
+/// If `0D` does not report what was written, say so and do not burn a flash cycle on it.
+#[test]
+fn a_0d_mismatch_is_unverified_and_not_committed() {
+    let mut f = Fake::new(IMG_17);
+    f.drop_writes = true;
+    let target = second_valid_slot(&mut f);
+    let out = run_op(&activate_op(Some(target), true), &mut f).unwrap();
+    assert_eq!(out.result["verified"], false);
+    assert_eq!(out.result["persisted"], false);
+    assert!(f.sent.iter().all(|r| r[2] != 0x06), "no commit after a failed read-back");
+}
+
+#[test]
+fn activate_arguments() {
+    let p = |a: &[&str]| parse(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    assert_eq!(p(&["profile", "activate", "1"]).unwrap(), Some(activate_op(Some(1), false)));
+    assert_eq!(p(&["profile", "activate", "none", "--persist"]).unwrap(), Some(activate_op(None, true)));
+    for bad in [&["profile", "activate"][..], &["profile", "activate", "3"], &["profile", "activate", "1", "x"]] {
+        assert_eq!(p(bad).unwrap_err().code, "bad_args");
+    }
 }

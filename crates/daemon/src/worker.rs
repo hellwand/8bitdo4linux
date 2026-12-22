@@ -174,6 +174,7 @@ impl Dev {
             && let Some(p) = self.profiles.as_mut()
         {
             p.active = (raw < 3).then_some(raw as u8);
+            p.rev = rev;
         } else if let Some(p) = self.profiles.as_mut() {
             p.rev = rev;
         }

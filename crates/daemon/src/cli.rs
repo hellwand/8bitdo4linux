@@ -28,6 +28,16 @@ pub enum ProfileCmd {
     List(#[command(flatten)] Common),
     /// The active slot as the controller reports it
     Active(#[command(flatten)] Common),
+    /// Switch the active slot (0..2 or `none`); holds until power-off unless --persist
+    Activate {
+        /// 0, 1, 2 or none
+        slot: String,
+        /// Also save it to the controller's flash (a flash write cycle)
+        #[arg(long)]
+        persist: bool,
+        #[command(flatten)]
+        common: Common,
+    },
     /// Show one slot (0..2) or `all`
     Get {
         slot: String,
@@ -137,6 +147,13 @@ pub fn profile(socket: &Path, cmd: ProfileCmd) -> Result<(), String> {
     match cmd {
         ProfileCmd::List(c) => run(socket, vec![s("profile"), s("list")], &c, render_list),
         ProfileCmd::Active(c) => run(socket, vec![s("profile"), s("active")], &c, render_active),
+        ProfileCmd::Activate { slot, persist, common } => {
+            let mut args = vec![s("profile"), s("activate"), slot];
+            if persist {
+                args.push(s("--persist"));
+            }
+            run(socket, args, &common, render_activate)
+        }
         ProfileCmd::Get { slot, common } => run(socket, vec![s("profile"), s("get"), slot], &common, render_get),
         ProfileCmd::Set { slot, data, common } => {
             run(socket, vec![s("profile"), s("set"), slot, data], &common, render_write)
@@ -314,6 +331,12 @@ fn render_active(v: &Value) {
         Some(n) => println!("active slot: {n}"),
         None => println!("no profile slot active (controller reports {})", v["raw"]),
     }
+}
+
+fn render_activate(v: &Value) {
+    let what = v["active"].as_u64().map_or("none".to_string(), |n| format!("slot {n}"));
+    let saved = if v["persisted"] == true { "saved to flash" } else { "not saved to flash (until power-off)" };
+    println!("active: {what}, {saved}, verified by read-back: {}", yes_no(&v["verified"]));
 }
 
 fn level(v: &Value) -> String {

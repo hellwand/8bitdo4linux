@@ -55,6 +55,7 @@ Everyone else gets one `access_denied` error line.
 8bitdo4linux watch                # state events as JSON lines
 8bitdo4linux refresh              # sample now
 8bitdo4linux profile list|active  # slots, names, active slot
+8bitdo4linux profile activate 1|none [--persist]   # switch the active slot (until power-off; --persist saves it to flash)
 8bitdo4linux profile get 0 [--json]        # one slot (or `all`)
 8bitdo4linux profile set 0 '<Slot JSON>'   # write a slot; `profile delete 0` clears it
 8bitdo4linux settings set 0 '{"sticks":{"left_start":38}}'   # JSON merge patch on a slot

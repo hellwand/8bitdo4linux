@@ -14,7 +14,7 @@ use eightbitdo_proto::commands::{self, CalTarget, ObjectReader, Request};
 use eightbitdo_proto::macros::{self, MacroUpload, steps_from_wire};
 use eightbitdo_proto::plan::{self, Diff, PlanKind};
 use eightbitdo_proto::profile::{
-    Config, GamepadMode, LedEffect, MACROS_PER_SLOT, Marker, OBJECT_LEN, SLOT_COUNT, Slot,
+    Config, GamepadMode, LedEffect, MACROS_PER_SLOT, Marker, OBJECT_LEN, SLOT_COUNT, Slot, slot_marker_offset,
 };
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use serde_json::{Value, json};
@@ -97,6 +97,11 @@ pub enum Which {
 pub enum Op {
     ProfileList,
     ProfileActive,
+    /// Switches the active slot (`None` = none); `persist` also commits it to flash.
+    ProfileActivate {
+        slot: Option<u8>,
+        persist: bool,
+    },
     ProfileGet(Which),
     ProfileSet(usize, Box<Slot>),
     ProfileDelete(usize),
@@ -151,6 +156,15 @@ pub fn parse(args: &[String]) -> Result<Option<Op>, OpError> {
         ["profile", "active", ..] => {
             arity(2)?;
             Op::ProfileActive
+        }
+        ["profile", "activate", ..] => {
+            let persist = match a.as_slice() {
+                [_, _, _] => false,
+                [_, _, _, "--persist"] => true,
+                _ => return Err(OpError::bad_args("profile activate: expected <0|1|2|none> [--persist]")),
+            };
+            let slot = if a[2] == "none" { None } else { Some(slot_arg(a[2])? as u8) };
+            Op::ProfileActivate { slot, persist }
         }
         ["profile", "get", ..] => {
             arity(3)?;
@@ -302,6 +316,58 @@ fn read_active(t: &mut dyn Transport, sink: &mut Sink) -> Result<u16, OpError> {
         .ok_or_else(|| OpError::device("the header read returned no data"))
 }
 
+/// Switches the active slot with the one safe partial write (offset 0x12, length 2), checks it
+/// with `0D`, and only then, if asked, commits it. Without `persist` nothing is committed: the
+/// slot holds until power-off (on Bluetooth the firmware saves it at power-off anyway). A commit
+/// is a 4 KiB flash erase/write of the whole object, so it is never sent unless wanted, and not
+/// after a failed read-back.
+fn activate(t: &mut dyn Transport, slot: Option<u8>, persist: bool, sink: &mut Sink) -> Result<Outcome, OpError> {
+    let want = slot.map_or(3, u16::from);
+    // The header read (the three slot flags) is only needed to vet a real slot.
+    let mut open = vec![commands::enter_config()];
+    open.extend(slot.map(|_| commands::read_header()[0]));
+    let acks = execute(t, &open, "read", sink)?;
+    if let Some(n) = slot {
+        let flags = acks.iter().find_map(|r| commands::parse_read_reply(r).filter(|(o, d)| *o == 0 && d.len() == 20));
+        let flags = flags.map(|(_, d)| d).ok_or_else(|| OpError::device("the header read returned no data"))?;
+        let at = slot_marker_offset(usize::from(n));
+        if !Marker(u32::from_le_bytes([flags[at], flags[at + 1], flags[at + 2], flags[at + 3]])).is_enabled() {
+            // Leave config mode again; nothing was written.
+            execute(t, &[commands::leave_config()], "read", sink)?;
+            return Err(OpError::bad_args(format!(
+                "slot {n} holds no profile; activating it would only apply defaults"
+            )));
+        }
+    }
+    let bank = if persist {
+        let acks = execute(t, &[commands::input_mode()], "read", sink)?;
+        Some(commands::parse_input_mode(&acks[0]).ok_or_else(|| OpError::device("unreadable input mode reply"))?)
+    } else {
+        None
+    };
+    let acks = execute(t, &[commands::set_active_slot(slot)], "write", sink)?;
+    if commands::parse_write_ack(&acks[0]) != Some(2) {
+        return Err(OpError::device("the controller did not accept the 2-byte write"));
+    }
+    let acks = execute(t, &[commands::active_slot_get()], "verify", sink)?;
+    let got = commands::parse_active_slot(&acks[0]).ok_or_else(|| OpError::device("unreadable active slot reply"))?;
+    let verified = got == want;
+    let persisted = persist && verified;
+    let mut tail = Vec::new();
+    if let Some(b) = bank.filter(|_| verified) {
+        tail.extend([commands::select_platform_bank(b), commands::commit()]);
+    }
+    tail.push(commands::leave_config());
+    execute(t, &tail, "commit", sink)?;
+    let active = (got < SLOT_COUNT as u16).then_some(got);
+    Ok(Outcome {
+        result: json!({"active": active, "persisted": persisted, "verified": verified}),
+        active: Some(got),
+        changed: true,
+        ..Outcome::default()
+    })
+}
+
 fn same_on_device(a: &Config, b: &Config) -> bool {
     plan::diff(&a.to_bytes(), &b.to_bytes()) == Diff::Unchanged
 }
@@ -399,6 +465,7 @@ pub fn run(op: &Op, t: &mut dyn Transport, sink: &mut Sink) -> Result<Outcome, O
             let slot = (raw < SLOT_COUNT as u16).then_some(raw);
             Ok(Outcome { result: json!({"slot": slot, "raw": raw}), active: Some(raw), ..Outcome::default() })
         }
+        Op::ProfileActivate { slot, persist } => activate(t, *slot, *persist, sink),
         Op::ProfileGet(which) => {
             let c = read_config(t, "read", sink)?;
             let result = match which {

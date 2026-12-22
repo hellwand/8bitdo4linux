@@ -135,6 +135,47 @@ pub fn read_header() -> Vec<Request> {
     vec![read_chunk(0, 20, 20)]
 }
 
+/// Offset of `cur_slot` in the profile object, the only bytes [`set_active_slot`] can write.
+const ACTIVE_OFFSET: u32 = 0x12;
+
+/// `01` partial write of exactly offset 0x12, length 2 (`cur_slot`): switches the active slot at
+/// once (the firmware re-applies the mapping after every `01`). `Some(0..=2)` selects a slot,
+/// `None` writes 3 ("none"). The firmware does not bounds-check offset or length, so this is the
+/// one write builder that takes no offset or data from the caller. Not persistent without
+/// [`commit`] (preceded by [`select_platform_bank`]). [V code, findings.md 8; never sent to a device]
+pub fn set_active_slot(slot: Option<u8>) -> Request {
+    let value: u16 = match slot {
+        Some(n) => {
+            assert!(n < 3, "slot out of range");
+            u16::from(n)
+        }
+        None => 3,
+    };
+    let r = build_out(
+        Header {
+            channel: CH_CONTROLLER,
+            cmd: 0x01,
+            len: 2,
+            total: OBJECT_LEN as u32,
+            offset: ACTIVE_OFFSET,
+            ..Header::default()
+        },
+        &value.to_le_bytes(),
+    );
+    Request::new(r, Ack::Controller { cmd: 0x01, sub: 0 })
+}
+
+/// `0D`: the effective active slot (read-only, ignores its argument). [V code, findings.md 8]
+pub fn active_slot_get() -> Request {
+    simple(0x0D, 0, 0, false)
+}
+
+/// Value of a `0D` reply (data bytes 18..20): 0/1/2 = that slot, 3 = none, 6 = the selected
+/// slot is not valid (defaults apply). [V code for the values, H for the reply position]
+pub fn parse_active_slot(reply: &[u8]) -> Option<u16> {
+    (reply.len() > 19 && is_reply(reply, 0x0D, 0)).then(|| u16::from_le_bytes([reply[18], reply[19]]))
+}
+
 /// Payload of a read reply: `(offset, bytes)`; `None` if `reply` is not a read reply.
 pub fn parse_read_reply(reply: &[u8]) -> Option<(usize, &[u8])> {
     if reply.len() < REPORT_LEN || !is_reply(reply, 0x02, 0) {
@@ -510,5 +551,55 @@ mod calibrate_tests {
         assert!(ack.matches(&[0x02, 0x04, 0x04, 0x00, 0x61, 0x00]));
         assert!(!ack.matches(&[0x02, 0x04, 0x05, 0x00, 0x60, 0x00]));
         assert!(!ack.matches(&[0x02, 0x04, 0x06, 0x00, 0x61, 0x00]));
+    }
+}
+
+#[cfg(test)]
+mod active_slot_tests {
+    use super::*;
+
+    /// The firmware does not bounds-check `01`: a wrong offset or length corrupts RAM. Whatever
+    /// the input, the frame is a write of exactly two bytes at 0x12, with the CRCs of findings 8.
+    #[test]
+    fn only_offset_0x12_len_2_with_the_documented_crc() {
+        let cases = [
+            (Some(0), 0u16, [0x01, 0xB0]),
+            (Some(1), 1, [0x00, 0x20]),
+            (Some(2), 2, [0x00, 0xD0]),
+            (None, 3, [0x01, 0x40]),
+        ];
+        for (slot, value, crc) in cases {
+            let r = set_active_slot(slot).report;
+            assert_eq!(&r[..8], &[0x81, 0x04, 0x01, 0x00, 0, 0, 2, 0], "cmd 01, length 2");
+            assert_eq!(&r[8..10], &crc, "CRC over the two data bytes");
+            assert_eq!(&r[10..14], &[0x38, 0x06, 0, 0], "total = object length");
+            assert_eq!(&r[14..18], &[0x12, 0, 0, 0], "offset 0x12");
+            assert_eq!(&r[18..20], &value.to_le_bytes());
+            assert!(r[20..].iter().all(|&b| b == 0));
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "slot out of range")]
+    fn a_slot_above_two_cannot_be_built() {
+        set_active_slot(Some(3));
+    }
+
+    #[test]
+    fn active_slot_read_and_parse() {
+        let r = active_slot_get().report;
+        assert_eq!(&r[..6], &[0x81, 0x04, 0x0D, 0, 0, 0]);
+        let mut reply = [0u8; 64];
+        reply[..6].copy_from_slice(&[0x02, 0x04, 0x04, 0x00, 0x0D, 0x00]);
+        for v in [0u8, 1, 2, 3, 6] {
+            reply[18] = v;
+            assert_eq!(parse_active_slot(&reply), Some(u16::from(v)));
+        }
+        reply[4] = 0x0E;
+        assert_eq!(parse_active_slot(&reply), None);
+        assert!(active_slot_get().ack.matches(&{
+            reply[4] = 0x0D;
+            reply
+        }));
     }
 }
