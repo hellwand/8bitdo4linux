@@ -141,9 +141,8 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
 
     let art = Art::new(&ctl.model, true);
     ctl.arts.borrow_mut().push(art.clone());
-    art.area.set_content_height(280);
     art.area.set_content_width(340);
-    art.area.set_vexpand(false);
+    art.area.set_hexpand(true);
     art.set_selected(Some(Button::A));
     let front = gtk::ToggleButton::builder().label("Front").active(true).build();
     let back = gtk::ToggleButton::builder().label("Back").group(&front).build();
@@ -182,7 +181,10 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
         .build();
     let left = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).valign(gtk::Align::Start).css_classes(["card"]).build();
     left.append(&toggles);
-    left.append(&art.area);
+    // The picture grows with the width (up to 700 px), keeping its aspect ratio.
+    let frame = gtk::AspectFrame::builder().ratio(1.3).obey_child(false).child(&art.area).margin_start(12).margin_end(12).build();
+    let clamp = adw::Clamp::builder().maximum_size(700).tightening_threshold(700).child(&frame).build();
+    left.append(&clamp);
     left.append(&hint);
 
     // Detail panel
@@ -219,16 +221,30 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
     let rows: Vec<adw::ActionRow> = rows_by_button.into_iter().map(|r| r.expect("every button grouped")).collect();
     let dots: Vec<gtk::Image> = dots_by_button.into_iter().map(|r| r.expect("every button grouped")).collect();
 
-    let right = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).width_request(340).build();
-    right.append(&detail);
+    // Left: the picture with the editor of the selected button right under it. Right: the grouped
+    // list, scrolling on its own.
+    let left_col = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).hexpand(true).valign(gtk::Align::Start).build();
+    left_col.append(&left);
+    left_col.append(&detail);
+    let left_scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).hexpand(true).vexpand(true).child(&left_col).build();
+
+    let right = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).build();
     for g in &groups {
         right.append(g);
     }
+    let right_scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .width_request(340)
+        .hexpand(false)
+        .vexpand(true)
+        .child(&right)
+        .build();
 
     let outer = gtk::Box::builder().spacing(18).margin_top(18).margin_bottom(18).margin_start(18).margin_end(18).build();
-    outer.append(&left);
-    outer.append(&right);
-    let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&outer).build();
+    outer.append(&left_scroll);
+    outer.append(&right_scroll);
+    // Wide: the two columns scroll on their own. Narrow: one column, the page scrolls as a whole.
+    let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vscrollbar_policy(gtk::PolicyType::Never).child(&outer).build();
     let bin = adw::BreakpointBin::new();
     bin.set_width_request(300);
     bin.set_height_request(300);
@@ -238,7 +254,12 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
         adw::LengthUnit::Sp,
     ));
     bp.add_setter(&outer, "orientation", Some(&gtk::Orientation::Vertical.to_value()));
-    bp.add_setter(&right, "width-request", Some(&(-1i32).to_value()));
+    bp.add_setter(&right_scroll, "width-request", Some(&(-1i32).to_value()));
+    for w in [&left_scroll, &right_scroll] {
+        bp.add_setter(w, "vscrollbar-policy", Some(&gtk::PolicyType::Never.to_value()));
+        bp.add_setter(w, "propagate-natural-height", Some(&true.to_value()));
+    }
+    bp.add_setter(&scroll, "vscrollbar-policy", Some(&gtk::PolicyType::Automatic.to_value()));
     bin.add_breakpoint(bp);
     bin.set_child(Some(&scroll));
     *ctl.buttons_art.borrow_mut() = Some((art.clone(), vec![front.clone(), back.clone(), top.clone()]));

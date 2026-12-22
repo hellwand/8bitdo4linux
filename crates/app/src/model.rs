@@ -189,8 +189,9 @@ pub const BUTTON_GROUPS: &[(&str, &[Button])] = &[
     ("Extra buttons", &[Button::P1, Button::P2, Button::P3, Button::P4]),
 ];
 
-/// Factory mapping of an input. The vendor app's reset table maps the four face buttons crosswise
-/// (A -> output B ...), the rest to themselves. [?] unverified on hardware, see the proto docs.
+/// Factory mapping of an input: the four face buttons are crossed in the vendor's code names
+/// (A -> output B ...), the rest map to themselves, and the extra buttons (P1..P4) do nothing
+/// (seen on a factory-fresh controller). [?] unverified on hardware, see the proto docs.
 pub fn default_output(b: Button) -> Output {
     match b {
         Button::A => Output::B,
@@ -211,10 +212,10 @@ pub fn default_output(b: Button) -> Output {
         Button::Down => Output::Down,
         Button::Left => Output::Left,
         Button::Right => Output::Right,
-        Button::P1 => Output::P1,
-        Button::P2 => Output::P2,
-        Button::P3 => Output::P3,
-        Button::P4 => Output::P4,
+        Button::P1 => Output::Disabled,
+        Button::P2 => Output::Disabled,
+        Button::P3 => Output::Disabled,
+        Button::P4 => Output::Disabled,
     }
 }
 
@@ -469,11 +470,15 @@ mod tests {
     }
 
     #[test]
-    fn default_table_is_a_permutation_of_the_inputs() {
-        let mut seen: Vec<_> = Button::ALL.iter().map(|b| default_output(*b)).collect();
+    fn default_table_maps_the_inputs_one_to_one_and_leaves_extra_buttons_unassigned() {
+        let mut seen: Vec<_> = Button::ALL.iter().filter(|b| !matches!(b, Button::P1 | Button::P2 | Button::P3 | Button::P4)).map(|b| default_output(*b)).collect();
         seen.sort_by_key(|o| o.raw());
         seen.dedup();
-        assert_eq!(seen.len(), BUTTON_COUNT);
+        assert_eq!(seen.len(), BUTTON_COUNT - 4);
+        // Why: the extra buttons are unassigned at the factory; showing them as "changed" would be a lie.
+        for b in [Button::P1, Button::P2, Button::P3, Button::P4] {
+            assert_eq!(default_output(b), Output::Disabled);
+        }
     }
 
     #[test]
