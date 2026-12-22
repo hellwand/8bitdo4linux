@@ -428,6 +428,37 @@ impl Ctl {
         });
     }
 
+    /// Debug aid (screenshot helper): changes every combo row, switch and scale of the visible page
+    /// once, as a user would, and returns how many controls it touched.
+    pub fn poke_controls(&self) -> usize {
+        fn walk(w: &gtk::Widget, n: &mut usize) {
+            if let Some(c) = w.downcast_ref::<adw::ComboRow>() {
+                let items = c.model().map_or(0, |m| m.n_items());
+                if items > 1 {
+                    c.set_selected((c.selected() + 1) % items);
+                    *n += 1;
+                }
+            } else if let Some(s) = w.downcast_ref::<gtk::Switch>() {
+                s.set_active(!s.is_active());
+                *n += 1;
+            } else if let Some(s) = w.downcast_ref::<gtk::Scale>() {
+                let a = s.adjustment();
+                s.set_value(if s.value() + a.step_increment() <= a.upper() { s.value() + a.step_increment() } else { a.lower() });
+                *n += 1;
+            }
+            let mut ch = w.first_child();
+            while let Some(c) = ch {
+                walk(&c, n);
+                ch = c.next_sibling();
+            }
+        }
+        let mut n = 0;
+        if let Some(w) = self.stack.visible_child() {
+            walk(&w, &mut n);
+        }
+        n
+    }
+
     pub fn any_dirty(&self) -> bool {
         self.edit_pages.borrow().iter().any(|p| p.dirty.get())
     }

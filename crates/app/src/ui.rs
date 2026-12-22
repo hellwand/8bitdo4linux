@@ -37,6 +37,7 @@ struct Shot {
     select: Option<String>,
     dirty: bool,
     apply: bool,
+    poke: bool,
     wizard: Option<String>,
     size: Option<(i32, i32)>,
     out: String,
@@ -52,6 +53,7 @@ fn parse_shot() -> Option<Shot> {
         select: get("select"),
         dirty: get("dirty").is_some() || get("apply").is_some(),
         apply: get("apply").is_some(),
+        poke: get("poke").is_some(),
         wizard: get("wizard"),
         size: get("size").and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))),
         out: get("out")?,
@@ -267,11 +269,16 @@ impl Ui {
     fn schedule_shot(self: &Rc<Self>) {
         let Some(shot) = self.shot.as_ref() else { return };
         let (page, view, select, dirty, apply) = (shot.page.clone(), shot.view.clone(), shot.select.clone(), shot.dirty, shot.apply);
-        let wizard = shot.wizard.clone();
+        let (wizard, poke) = (shot.wizard.clone(), shot.poke);
         let ui = self.clone();
         glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
             if let Some(p) = ui.page.borrow().as_ref() {
                 p.view.show(&page);
+                if poke {
+                    // Debug: change every control of the page once, to catch handler loops (a hang here
+                    // makes the screenshot time out).
+                    eprintln!("poked {} controls", p.view.ctl.poke_controls());
+                }
                 if dirty {
                     let pages = p.view.ctl.edit_pages.borrow().clone();
                     for e in pages.iter().filter(|e| e.key == page) {

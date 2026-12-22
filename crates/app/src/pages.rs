@@ -47,6 +47,62 @@ fn combo_row(title: &str, subtitle: &str, items: &[&str]) -> adw::ComboRow {
     adw::ComboRow::builder().title(title).subtitle(subtitle).use_markup(false).model(&m).build()
 }
 
+/// A combo row whose list is built once. Showing a value never touches the model from inside a
+/// selection handler (that fed back into `notify::selected` and froze the UI): the handler is
+/// blocked while the selection is set from code, and a value that is not in the list gets one
+/// extra entry that is appended or removed in place.
+pub struct ChoiceCombo {
+    pub row: adw::ComboRow,
+    strings: gtk::StringList,
+    fixed: usize,
+    handler: RefCell<Option<glib::SignalHandlerId>>,
+}
+
+impl ChoiceCombo {
+    pub fn new(title: &str, labels: &[String]) -> Rc<ChoiceCombo> {
+        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let row = combo_row(title, "", &refs);
+        let strings = row.model().and_downcast::<gtk::StringList>().expect("string list");
+        Rc::new(ChoiceCombo { row, strings, fixed: labels.len(), handler: RefCell::new(None) })
+    }
+
+    /// `f(index)` runs once per choice made by the user (never for [`Self::show`]).
+    pub fn connect_changed(self: &Rc<Self>, f: impl Fn(usize) + 'static) {
+        let me = Rc::downgrade(self);
+        let fixed = self.fixed;
+        let id = self.row.connect_selected_notify(move |r| {
+            let i = r.selected() as usize;
+            // The extra "unknown value" entry is not a choice.
+            if me.upgrade().is_some() && i < fixed {
+                f(i);
+            }
+        });
+        *self.handler.borrow_mut() = Some(id);
+    }
+
+    /// Shows a choice (`Some(index)`) or an unknown value (`None`, labelled `extra`).
+    pub fn show(&self, index: Option<usize>, extra: &str) {
+        let guard = self.handler.borrow();
+        if let Some(id) = guard.as_ref() {
+            self.row.block_signal(id);
+        }
+        while self.strings.n_items() as usize > self.fixed {
+            self.strings.remove(self.fixed as u32);
+        }
+        let idx = match index {
+            Some(i) => i,
+            None => {
+                self.strings.append(extra);
+                self.fixed
+            }
+        };
+        self.row.set_selected(idx as u32);
+        if let Some(id) = guard.as_ref() {
+            self.row.unblock_signal(id);
+        }
+    }
+}
+
 struct ScaleRow {
     row: adw::ActionRow,
     scale: gtk::Scale,
@@ -128,7 +184,6 @@ fn set_combo_by_value<T: PartialEq + Copy>(row: &adw::ComboRow, list: &[(T, &str
 struct ButtonsState {
     outputs: RefCell<[Output; BUTTON_COUNT]>,
     selected: Cell<Button>,
-    syncing: Cell<bool>,
 }
 
 fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
@@ -136,7 +191,6 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
     let st = Rc::new(ButtonsState {
         outputs: RefCell::new(std::array::from_fn(|i| model::default_output(Button::ALL[i]))),
         selected: Cell::new(Button::A),
-        syncing: Cell::new(false),
     });
 
     let art = Art::new(&ctl.model, true);
@@ -189,7 +243,8 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
 
     // Detail panel
     let detail = group("A", "");
-    let combo = combo_row("Acts as", "", &[]);
+    let choice = ChoiceCombo::new("Acts as", &model::output_labels(model::OUTPUT_CHOICES));
+    let combo = choice.row.clone();
     let reset = gtk::Button::builder().label("Reset").valign(gtk::Align::Center).tooltip_text("Back to the factory setting").build();
     combo.add_suffix(&reset);
     detail.add(&combo);
@@ -266,8 +321,8 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
 
     // Refresh everything that shows the mapping.
     let refresh_all: Rc<dyn Fn()> = {
-        let (st, art, rows, dots, detail, combo, reset) =
-            (st.clone(), art.clone(), rows.clone(), dots.clone(), detail.clone(), combo.clone(), reset.clone());
+        let (st, art, rows, dots, detail, choice, reset) =
+            (st.clone(), art.clone(), rows.clone(), dots.clone(), detail.clone(), choice.clone(), reset.clone());
         Rc::new(move || {
             let outs = *st.outputs.borrow();
             let mut changed = HashSet::new();
@@ -283,23 +338,11 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
             art.set_changed(changed);
             let b = st.selected.get();
             detail.set_title(&glib::markup_escape_text(model::button_label(b)));
-            st.syncing.set(true);
             let cur = outs[b.index()];
-            let mut labels = model::output_labels(model::OUTPUT_CHOICES);
-            let idx = match model::OUTPUT_CHOICES.iter().position(|c| *c == cur) {
-                Some(i) => i,
-                None => {
-                    labels.push(model::output_label(cur));
-                    labels.len() - 1
-                }
-            };
-            let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-            combo.set_model(Some(&gtk::StringList::new(&refs)));
-            combo.set_selected(idx as u32);
+            choice.show(model::OUTPUT_CHOICES.iter().position(|c| *c == cur), &model::output_label(cur));
             let def = model::default_output(b);
-            combo.set_subtitle(&if cur == def { String::new() } else { format!("Factory setting: {}", model::output_label(def)) });
+            choice.row.set_subtitle(&if cur == def { String::new() } else { format!("Factory setting: {}", model::output_label(def)) });
             reset.set_visible(cur != def);
-            st.syncing.set(false);
         })
     };
 
@@ -326,13 +369,8 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
     }
     {
         let (st, page, refresh) = (st.clone(), page.clone(), refresh_all.clone());
-        combo.connect_selected_notify(move |c| {
-            if st.syncing.get() {
-                return;
-            }
-            let i = c.selected() as usize;
+        choice.connect_changed(move |i| {
             let b = st.selected.get();
-            // An index past the list is the "unknown value" entry: keep the stored value.
             if let Some(o) = model::OUTPUT_CHOICES.get(i) {
                 st.outputs.borrow_mut()[b.index()] = *o;
                 page.mark();
