@@ -507,6 +507,14 @@ impl Art {
         self.area.queue_draw();
     }
 
+    /// Draws `b` as hovered (a row of the list is under the pointer); `None` clears it.
+    pub fn set_hover(&self, b: Option<Button>) {
+        if self.st.borrow().hover != b {
+            self.st.borrow_mut().hover = b;
+            self.area.queue_draw();
+        }
+    }
+
     /// Sets the selection without calling the callback.
     pub fn set_selected(&self, b: Option<Button>) {
         self.st.borrow_mut().selected = b;

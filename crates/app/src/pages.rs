@@ -1,6 +1,6 @@
 //! The pages of a device: profiles, buttons, sticks and triggers, vibration, lighting, motion, macros.
 
-use crate::art::{Art, View, after_click};
+use crate::art::{Art, View};
 use crate::client::RpcError;
 use crate::commands::{self, Args};
 use crate::device::{CURRENT_SLOT, Ctl, EditPage, GLOBAL_SLOT, plain_row};
@@ -196,9 +196,25 @@ fn set_combo_by_value<T: PartialEq + Copy>(row: &adw::ComboRow, list: &[(T, &str
 // ---------------------------------------------------------------------------------------------
 // Buttons
 
+/// Page widths (the page, without the sidebar: about 900 / 1100 sp of window) from which the Buttons page uses two columns / puts the picture left.
+const MEDIUM_SP: f64 = 620.0;
+const WIDE_SP: f64 = 820.0;
+
 struct ButtonsState {
     outputs: RefCell<[Output; BUTTON_COUNT]>,
     selected: Cell<Option<Button>>,
+}
+
+/// The picture shows `b` (and the Front/Back/Top switcher follows) without touching the selection:
+/// only a view that lacks the button is left, so moving over the list does not make it flicker.
+fn show_in_art(art: &Art, toggles: &[gtk::ToggleButton], b: Button) {
+    art.show(b);
+    toggles[match art.view() {
+        View::Front => 0,
+        View::Back => 1,
+        View::Top => 2,
+    }]
+    .set_active(true);
 }
 
 fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
@@ -210,7 +226,7 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
 
     let art = Art::new(&ctl.model, true);
     ctl.arts.borrow_mut().push(art.clone());
-    art.area.set_content_width(340);
+    art.area.set_content_width(240);
     art.area.set_hexpand(true);
     let front = gtk::ToggleButton::builder().label("Front").active(true).build();
     let back = gtk::ToggleButton::builder().label("Back").group(&front).build();
@@ -223,23 +239,13 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
     toggles.append(&front);
     toggles.append(&back);
     toggles.append(&top);
-    {
+    // A toggle that is already the shown view (the page itself switched it) must not run again:
+    // switching would drop a selected button that the new view does not show.
+    for (btn, view) in [(&front, View::Front), (&back, View::Back), (&top, View::Top)] {
         let a = art.clone();
-        top.connect_toggled(move |b| {
-            if b.is_active() {
-                a.switch_view(View::Top);
-            }
-        });
-        let a = art.clone();
-        front.connect_toggled(move |b| {
-            if b.is_active() {
-                a.switch_view(View::Front);
-            }
-        });
-        let a = art.clone();
-        back.connect_toggled(move |b| {
-            if b.is_active() {
-                a.switch_view(View::Back);
+        btn.connect_toggled(move |b| {
+            if b.is_active() && a.view() != view {
+                a.switch_view(view);
             }
         });
     }
@@ -253,12 +259,11 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
         .build();
     let left = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .hexpand(true)
         .valign(gtk::Align::Start)
         .css_classes(["card"])
         .build();
     left.append(&toggles);
-    // The picture grows with the width (up to 700 px), keeping its aspect ratio.
+    // The picture grows with the width (up to the clamp), keeping its aspect ratio.
     let frame = gtk::AspectFrame::builder()
         .ratio(1.3)
         .obey_child(false)
@@ -270,214 +275,218 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
     left.append(&clamp);
     left.append(&hint);
 
-    // Detail panel
-    let detail = group("A", "");
-    let choice = ChoiceCombo::new("Acts as", &model::output_labels(model::OUTPUT_CHOICES));
-    let combo = choice.row.clone();
-    let reset = gtk::Button::builder()
-        .label("Reset")
-        .valign(gtk::Align::Center)
-        .tooltip_text("Back to the factory setting")
-        .build();
-    combo.add_suffix(&reset);
-    detail.add(&combo);
     if let Some(display) = gtk::gdk::Display::default() {
         let css = gtk::CssProvider::new();
-        css.load_from_string("row.compact-row { min-height: 0; } row.compact-row > box.header { min-height: 0; padding-top: 0; padding-bottom: 0; }\nrow.compact-row > box.header > box.title { margin-top: 8px; margin-bottom: 8px; }");
+        css.load_from_string(
+            "row.compact-row { min-height: 0; } row.compact-row > box.header { min-height: 0; padding-top: 0; padding-bottom: 0; }\n\
+             row.compact-row > box.header > box.title { margin-top: 6px; margin-bottom: 6px; }\n\
+             row.button-selected { background-color: alpha(@accent_bg_color, 0.22); }",
+        );
         gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
     }
-    // Compact list, grouped; rows show a subtitle only when the button differs from factory.
-    let mut rows_by_button: Vec<Option<adw::ActionRow>> = vec![None; BUTTON_COUNT];
+    // The list is the editor: every row has its own "Acts as" dropdown.
+    let labels = model::output_labels(model::OUTPUT_CHOICES);
+    let mut choices_by_button: Vec<Option<Rc<ChoiceCombo>>> = vec![None; BUTTON_COUNT];
+    let mut resets_by_button: Vec<Option<gtk::Button>> = vec![None; BUTTON_COUNT];
     let mut dots_by_button: Vec<Option<gtk::Image>> = vec![None; BUTTON_COUNT];
     let mut groups: Vec<adw::PreferencesGroup> = Vec::new();
     for (title, members) in model::BUTTON_GROUPS {
         let g = group(title, "");
         for b in *members {
-            let r = plain_row(model::button_short(*b), "");
-            r.add_css_class("compact-row");
-            r.set_activatable(true);
+            let choice = ChoiceCombo::new(model::button_short(*b), &labels);
+            choice.row.add_css_class("compact-row");
             let dot = gtk::Image::builder()
                 .icon_name("media-record-symbolic")
                 .css_classes(["warning"])
                 .visible(false)
                 .build();
             dot.set_tooltip_text(Some("Differs from the factory setting"));
-            r.add_suffix(&dot);
-            r.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-            g.add(&r);
-            rows_by_button[b.index()] = Some(r);
+            let reset = flat_button("edit-undo-symbolic", "Back to the factory setting");
+            reset.set_visible(false);
+            choice.row.add_suffix(&dot);
+            choice.row.add_suffix(&reset);
+            g.add(&choice.row);
+            choices_by_button[b.index()] = Some(choice);
+            resets_by_button[b.index()] = Some(reset);
             dots_by_button[b.index()] = Some(dot);
         }
         groups.push(g);
     }
-    let rows: Vec<adw::ActionRow> = rows_by_button.into_iter().map(|r| r.expect("every button grouped")).collect();
+    let choices: Vec<Rc<ChoiceCombo>> =
+        choices_by_button.into_iter().map(|r| r.expect("every button grouped")).collect();
+    let resets: Vec<gtk::Button> = resets_by_button.into_iter().map(|r| r.expect("every button grouped")).collect();
     let dots: Vec<gtk::Image> = dots_by_button.into_iter().map(|r| r.expect("every button grouped")).collect();
 
-    // Left: the picture with the editor of the selected button right under it. Right: the grouped
-    // list, scrolling on its own.
-    let left_col = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(12)
-        .hexpand(true)
-        .valign(gtk::Align::Start)
-        .build();
-    left_col.append(&left);
-    left_col.append(&detail);
-    // Shown instead of the editor while nothing is selected.
-    let placeholder = gtk::Label::builder()
-        .label("Select a button on the controller or in the list")
-        .wrap(true)
-        .css_classes(["dim-label", "card"])
-        .margin_top(6)
-        .margin_bottom(6)
-        .build();
-    placeholder.set_height_request(96);
-    left_col.append(&placeholder);
-    let left_scroll = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .hexpand(true)
-        .vexpand(true)
-        .child(&left_col)
-        .build();
-
-    let right = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).build();
-    for g in &groups {
-        right.append(g);
+    // Two columns of groups (A: face, shoulders, sticks; B: D-pad, system, extra buttons).
+    let col = || {
+        gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(12)
+            .hexpand(true)
+            .valign(gtk::Align::Start)
+            .build()
+    };
+    let (col_a, col_b) = (col(), col());
+    for (i, g) in groups.iter().enumerate() {
+        if i < 3 { &col_a } else { &col_b }.append(g);
     }
-    let right_scroll = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .width_request(340)
-        .hexpand(false)
-        .vexpand(true)
-        .child(&right)
-        .build();
+    let cols = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(18).hexpand(true).build();
+    cols.append(&col_a);
+    cols.append(&col_b);
 
-    let outer =
-        gtk::Box::builder().spacing(18).margin_top(18).margin_bottom(18).margin_start(18).margin_end(18).build();
-    outer.append(&left_scroll);
-    outer.append(&right_scroll);
-    // Wide: the two columns scroll on their own. Narrow: one column, the page scrolls as a whole.
+    let outer = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(18)
+        .margin_top(18)
+        .margin_bottom(18)
+        .margin_start(18)
+        .margin_end(18)
+        .build();
+    outer.append(&left);
+    outer.append(&cols);
     let scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
-        .vscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::Automatic)
         .child(&outer)
         .build();
+    // Narrow: one column under the picture. Medium: smaller picture on top, two columns below.
+    // Wide: the picture on the left, the two columns to its right.
     let bin = adw::BreakpointBin::new();
     bin.set_width_request(300);
     bin.set_height_request(300);
-    let bp = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-        adw::BreakpointConditionLengthType::MaxWidth,
-        760.0,
-        adw::LengthUnit::Sp,
-    ));
-    bp.add_setter(&outer, "orientation", Some(&gtk::Orientation::Vertical.to_value()));
-    bp.add_setter(&right_scroll, "width-request", Some(&(-1i32).to_value()));
-    for w in [&left_scroll, &right_scroll] {
-        bp.add_setter(w, "vscrollbar-policy", Some(&gtk::PolicyType::Never.to_value()));
-        bp.add_setter(w, "propagate-natural-height", Some(&true.to_value()));
-    }
-    bp.add_setter(&scroll, "vscrollbar-policy", Some(&gtk::PolicyType::Automatic.to_value()));
-    bin.add_breakpoint(bp);
+    let width_at_least = |sp: f64| {
+        adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MinWidth,
+            sp,
+            adw::LengthUnit::Sp,
+        ))
+    };
+    let medium = width_at_least(MEDIUM_SP);
+    medium.add_setter(&cols, "orientation", Some(&gtk::Orientation::Horizontal.to_value()));
+    medium.add_setter(&left, "halign", Some(&gtk::Align::Center.to_value()));
+    medium.add_setter(&left, "width-request", Some(&400i32.to_value()));
+    medium.add_setter(&clamp, "maximum-size", Some(&400i32.to_value()));
+    bin.add_breakpoint(medium);
+    let wide = width_at_least(WIDE_SP);
+    // Only the last matching breakpoint applies, so it repeats the medium setters.
+    wide.add_setter(&cols, "orientation", Some(&gtk::Orientation::Horizontal.to_value()));
+    wide.add_setter(&outer, "orientation", Some(&gtk::Orientation::Horizontal.to_value()));
+    // The picture takes its share of the spare width, so it grows with the window instead of
+    // leaving empty space; the two columns keep their compact rows.
+    wide.add_setter(&left, "halign", Some(&gtk::Align::Fill.to_value()));
+    wide.add_setter(&left, "hexpand", Some(&true.to_value()));
+    wide.add_setter(&left, "width-request", Some(&240i32.to_value()));
+    // Columns need ~250 px to show a label and its dropdown; below that the picture gives way.
+    wide.add_setter(&col_a, "width-request", Some(&250i32.to_value()));
+    wide.add_setter(&col_b, "width-request", Some(&250i32.to_value()));
+    wide.add_setter(&clamp, "maximum-size", Some(&900i32.to_value()));
+    wide.add_setter(&clamp, "tightening-threshold", Some(&900i32.to_value()));
+    bin.add_breakpoint(wide);
     bin.set_child(Some(&scroll));
-    *ctl.buttons_art.borrow_mut() = Some((art.clone(), vec![front.clone(), back.clone(), top.clone()]));
+    let toggle_set = vec![front.clone(), back.clone(), top.clone()];
+    *ctl.buttons_art.borrow_mut() = Some((art.clone(), vec![front, back, top]));
 
     // Refresh everything that shows the mapping.
     let refresh_all: Rc<dyn Fn()> = {
-        let (st, art, rows, dots, detail, choice, reset, placeholder) = (
-            st.clone(),
-            art.clone(),
-            rows.clone(),
-            dots.clone(),
-            detail.clone(),
-            choice.clone(),
-            reset.clone(),
-            placeholder.clone(),
-        );
+        let (st, art, choices, resets, dots) = (st.clone(), art.clone(), choices.clone(), resets.clone(), dots.clone());
         Rc::new(move || {
             let outs = *st.outputs.borrow();
             let mut changed = HashSet::new();
             for (i, b) in Button::ALL.iter().enumerate() {
-                let o = outs[i];
-                let differs = o != model::default_output(*b);
-                rows[i].set_subtitle(&if differs {
-                    format!("Acts as {}", model::output_label(o))
-                } else {
-                    String::new()
-                });
+                let cur = outs[i];
+                let differs = cur != model::default_output(*b);
+                choices[i].show(model::OUTPUT_CHOICES.iter().position(|c| *c == cur), &model::output_label(cur));
+                let tip =
+                    differs.then(|| format!("Factory setting: {}", model::output_label(model::default_output(*b))));
+                choices[i].row.set_tooltip_text(tip.as_deref());
                 dots[i].set_visible(differs);
+                resets[i].set_visible(differs);
                 if differs {
                     changed.insert(*b);
                 }
             }
             art.set_changed(changed);
-            let selected = st.selected.get();
-            detail.set_visible(selected.is_some());
-            placeholder.set_visible(selected.is_none());
-            let Some(b) = selected else { return };
-            detail.set_title(&glib::markup_escape_text(model::button_label(b)));
-            let cur = outs[b.index()];
-            choice.show(model::OUTPUT_CHOICES.iter().position(|c| *c == cur), &model::output_label(cur));
-            let def = model::default_output(b);
-            choice.row.set_subtitle(&if cur == def {
-                String::new()
-            } else {
-                format!("Factory setting: {}", model::output_label(def))
-            });
-            reset.set_visible(cur != def);
         })
     };
 
     {
-        let (st, art2, refresh) = (st.clone(), art.clone(), refresh_all.clone());
+        let (st, art2, choices_sel, toggles_sel) = (st.clone(), art.clone(), choices.clone(), toggle_set.clone());
         let st_keys = st.clone();
-        let (front, back, top) = (front.clone(), back.clone(), top.clone());
-        let sel: Rc<dyn Fn(Option<Button>)> = Rc::new(move |b| {
-            st.selected.set(b);
+        // `focus`: the selection came from the picture, so the row is brought into view and its
+        // dropdown gets the keyboard focus (the scrolled window follows the focus). A click in the
+        // list needs neither.
+        let sel: Rc<dyn Fn(Option<Button>, bool)> = Rc::new(move |b, focus| {
+            if let Some(old) = st.selected.replace(b) {
+                choices_sel[old.index()].row.remove_css_class("button-selected");
+            }
             art2.set_selected(b);
             if let Some(b) = b {
-                art2.show(b);
-                match art2.view() {
-                    View::Front => front.set_active(true),
-                    View::Back => back.set_active(true),
-                    View::Top => top.set_active(true),
+                show_in_art(&art2, &toggles_sel, b);
+                let row = &choices_sel[b.index()].row;
+                row.add_css_class("button-selected");
+                if focus {
+                    row.grab_focus();
                 }
             }
-            refresh();
         });
         let s = sel.clone();
-        art.connect_selected(move |b| s(b));
-        for (i, r) in rows.iter().enumerate() {
-            let (s, st) = (sel.clone(), st_keys.clone());
-            r.connect_activated(move |_| s(after_click(st.selected.get(), Some(Button::ALL[i]))));
+        art.connect_selected(move |b| s(b, true));
+        for (i, c) in choices.iter().enumerate() {
+            let b = Button::ALL[i];
+            // Hovering a row points at its button in the picture.
+            let motion = gtk::EventControllerMotion::new();
+            let (a, t) = (art.clone(), toggle_set.clone());
+            motion.connect_enter(move |_, _, _| {
+                show_in_art(&a, &t, b);
+                a.set_hover(Some(b));
+            });
+            let a = art.clone();
+            motion.connect_leave(move |_| a.set_hover(None));
+            c.row.add_controller(motion);
         }
+        // A click on a row selects it, a click anywhere else but the picture clears the selection
+        // (the picture handles its own clicks). The gesture only watches: the click goes on.
+        let click = gtk::GestureClick::new();
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let (s, st, bin2, left2, choices2) = (sel.clone(), st_keys.clone(), bin.clone(), left.clone(), choices.clone());
+        click.connect_pressed(move |_, _, x, y| {
+            let Some(hit) = bin2.pick(x, y, gtk::PickFlags::DEFAULT) else { return };
+            if hit == *left2.upcast_ref::<gtk::Widget>() || hit.is_ancestor(&left2) {
+                return;
+            }
+            let row =
+                choices2.iter().position(|c| hit == *c.row.upcast_ref::<gtk::Widget>() || hit.is_ancestor(&c.row));
+            let new = row.map(|i| Button::ALL[i]);
+            if new != st.selected.get() {
+                s(new, false);
+            }
+        });
+        bin.add_controller(click);
         // Esc anywhere on the page (the picture handles it itself when it has the focus).
         let keys = gtk::EventControllerKey::new();
         let s = sel.clone();
         let st = st_keys;
         keys.connect_key_pressed(move |_, key, _, _| {
             if key == gtk::gdk::Key::Escape && st.selected.get().is_some() {
-                s(None);
+                s(None, false);
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
         });
         bin.add_controller(keys);
     }
-    {
-        let (st, page, refresh) = (st.clone(), page.clone(), refresh_all.clone());
-        choice.connect_changed(move |i| {
-            let Some(b) = st.selected.get() else { return };
+    for (i, c) in choices.iter().enumerate() {
+        let b = Button::ALL[i];
+        let (st1, page1, refresh1) = (st.clone(), page.clone(), refresh_all.clone());
+        c.connect_changed(move |i| {
             if let Some(o) = model::OUTPUT_CHOICES.get(i) {
-                st.outputs.borrow_mut()[b.index()] = *o;
-                page.mark();
-                refresh();
+                st1.outputs.borrow_mut()[b.index()] = *o;
+                page1.mark();
+                refresh1();
             }
         });
-    }
-    {
         let (st, page, refresh) = (st.clone(), page.clone(), refresh_all.clone());
-        reset.connect_clicked(move |_| {
-            let Some(b) = st.selected.get() else { return };
+        resets[i].connect_clicked(move |_| {
             st.outputs.borrow_mut()[b.index()] = model::default_output(b);
             page.mark();
             refresh();

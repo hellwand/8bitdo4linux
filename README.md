@@ -15,7 +15,7 @@ Unofficial: 8BitDo is a trademark of its owner; this project is not affiliated w
 comes from our own reverse engineering; writes are read back and verified, and the firmware's factory
 and bootloader commands are never sent.
 
-![The Buttons page in a dark theme: the controller picture with A selected and the list of buttons](docs/screenshots/buttons-dark.png)
+![The Buttons page in a dark theme: the controller picture and the list of buttons, each with its own dropdown](docs/screenshots/buttons-dark.png)
 
 <p>
 <img src="docs/screenshots/overview.png" width="48%" alt="The Overview page in a dark theme: the controller picture with name, connection and battery, firmware and serial"> <img src="docs/screenshots/sticks.png" width="48%" alt="The Sticks and Triggers page in a light theme: dead zone, outer limit and invert switches">

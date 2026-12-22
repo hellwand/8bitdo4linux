@@ -20,6 +20,11 @@ app) clears all profiles, ends with "No profile" and sets the lighting back to t
 
 - Sticks & Triggers uses a wide window: left and right stick side by side, triggers and the stick swap
   below; narrow windows keep one column (#16). The trigger rows are titled LT/RT so the two pairs can be told apart. The other pages are short and stay in one column.
+- Buttons page: the list is the editor. Every button has its own "Acts as" dropdown (with a reset
+  button when it differs from the factory setting), so all mappings are visible at once. The groups sit in
+  two columns next to the controller picture, which grows with the window; a 1200x800 window shows
+  everything without scrolling. Clicking a button on the picture selects and focuses its row; hovering a
+  row marks the button on the picture (#23).
 
 ## [0.1.1] - 2026-12-22
 
