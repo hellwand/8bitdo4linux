@@ -134,7 +134,7 @@ impl ScaleRow {
         let row = plain_row(title, subtitle);
         row.add_suffix(&scale);
         row.add_suffix(&label);
-        let mark = FactoryMark::on(&row);
+        let mark = FactoryMark::on(&row, true);
         let sr = Rc::new(ScaleRow { row, scale, label, show });
         sr.label.set_text(&show(sr.scale.value()));
         mark.show(model::scale_differs(sr.scale.value(), factory));
@@ -267,34 +267,49 @@ fn flat_button(icon: &str, tooltip: &str) -> gtk::Button {
 struct FactoryMark {
     dot: gtk::Image,
     reset: gtk::Button,
+    /// Keep the space of a hidden mark (the row then never changes width), or collapse it.
+    reserve: bool,
 }
 
 impl FactoryMark {
     /// Adds the pair as the last suffixes of `row`.
-    fn on(row: &impl IsA<adw::ActionRow>) -> FactoryMark {
+    fn on(row: &impl IsA<adw::ActionRow>, reserve: bool) -> FactoryMark {
         let dot = gtk::Image::builder()
             .icon_name("media-record-symbolic")
             .css_classes(["changed-dot"])
             .valign(gtk::Align::Center)
-            .visible(false)
             .build();
         dot.set_tooltip_text(Some("Differs from the factory setting"));
         dot.update_property(&[gtk::accessible::Property::Label("Changed from the factory setting")]);
         let reset = flat_button("edit-clear-symbolic", "Reset to factory setting");
-        reset.set_visible(false);
         row.add_suffix(&dot);
         row.add_suffix(&reset);
-        FactoryMark { dot, reset }
+        let mark = FactoryMark { dot, reset, reserve };
+        mark.show(false);
+        mark
     }
     fn show(&self, differs: bool) {
-        self.dot.set_visible(differs);
-        self.reset.set_visible(differs);
+        if self.reserve {
+            fade(&self.dot, differs);
+            fade(&self.reset, differs);
+        } else {
+            self.dot.set_visible(differs);
+            self.reset.set_visible(differs);
+        }
     }
+}
+
+/// Shows or hides a mark but keeps its space, so a row does not change width when a mark appears
+/// (a hidden mark is transparent, cannot be focused or clicked and is not announced).
+fn fade(w: &(impl IsA<gtk::Widget> + IsA<gtk::Accessible>), on: bool) {
+    w.set_opacity(if on { 1.0 } else { 0.0 });
+    w.set_sensitive(on);
+    w.update_state(&[gtk::accessible::State::Hidden(!on)]);
 }
 
 /// Marks a switch row that is not at its factory state; reset flips it back.
 fn track_switch(row: &adw::SwitchRow, factory: bool) {
-    let mark = FactoryMark::on(row);
+    let mark = FactoryMark::on(row, true);
     let r = row.clone();
     mark.reset.connect_clicked(move |_| r.set_active(factory));
     row.connect_active_notify(move |r| mark.show(r.is_active() != factory));
@@ -302,7 +317,7 @@ fn track_switch(row: &adw::SwitchRow, factory: bool) {
 
 /// Marks a combo row that does not show its factory entry; reset selects it again.
 fn track_combo(row: &adw::ComboRow, factory: u32) {
-    let mark = FactoryMark::on(row);
+    let mark = FactoryMark::on(row, true);
     let r = row.clone();
     mark.reset.connect_clicked(move |_| r.set_selected(factory));
     mark.show(row.selected() != factory);
@@ -430,7 +445,7 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
         for b in *members {
             let choice = ChoiceCombo::new(model::button_short(*b), &labels);
             choice.row.add_css_class("compact-row");
-            let mark = FactoryMark::on(&choice.row);
+            let mark = FactoryMark::on(&choice.row, false);
             g.add(&choice.row);
             choices_by_button[b.index()] = Some(choice);
             resets_by_button[b.index()] = Some(mark.reset);
@@ -673,7 +688,7 @@ fn sticks(ctl: &Rc<Ctl>) -> gtk::Widget {
 
     // Three columns fit beside each other only with narrower sliders.
     for r in [&ls_s, &ls_e, &rs_s, &rs_e, &lt_s, &lt_e, &rt_s, &rt_e] {
-        r.scale.set_width_request(70);
+        r.scale.set_width_request(48);
         r.label.set_width_chars(4);
     }
     for (d, l) in [(&ls_s, &ls_e), (&rs_s, &rs_e), (&lt_s, &lt_e), (&rt_s, &rt_e)] {
@@ -698,20 +713,22 @@ fn sticks(ctl: &Rc<Ctl>) -> gtk::Widget {
     gr.add(&ry);
     let gs = group("Sticks", "");
     gs.add(&swap_sticks);
-    let gt = group("Triggers", ranges);
-    for (r, title) in [
-        (&lt_s.row, "LT dead zone"),
-        (&lt_e.row, "LT outer limit"),
-        (&rt_s.row, "RT dead zone"),
-        (&rt_e.row, "RT outer limit"),
-    ] {
-        r.set_title(title);
+    // The live bars and the swap on top, then one group per trigger with the same two rows as a stick.
+    let gb = group("Triggers", "");
+    gb.add(&live.triggers([&lt_s.scale, &lt_e.scale, &rt_s.scale, &rt_e.scale]));
+    gb.add(&swap_trig);
+    let glt = group("Left trigger (LT)", ranges);
+    let grt = group("Right trigger (RT)", ranges);
+    for (g, rows) in [(&glt, [&lt_s.row, &lt_e.row]), (&grt, [&rt_s.row, &rt_e.row])] {
+        for r in rows {
+            g.add(r);
+        }
     }
-    gt.add(&live.triggers([&lt_s.scale, &lt_e.scale, &rt_s.scale, &rt_e.scale]));
-    for r in [&lt_s.row, &lt_e.row, &rt_s.row, &rt_e.row] {
-        gt.add(r);
+    let gt = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(18).build();
+    for g in [&gb, &glt, &grt] {
+        gt.append(g);
     }
-    gt.add(&swap_trig);
+    let [gl, gr, gs, gt] = [gl.upcast::<gtk::Widget>(), gr.upcast(), gs.upcast(), gt.upcast()];
     // Wide: Left stick | Right stick | Triggers, the stick swap under both sticks. Medium: the
     // sticks side by side, triggers below. Narrow: one column. The live views replace the picture.
     let grid = gtk::Grid::builder().column_spacing(24).row_spacing(18).column_homogeneous(true).build();
@@ -736,7 +753,7 @@ fn sticks(ctl: &Rc<Ctl>) -> gtk::Widget {
     bin.set_width_request(300);
     bin.set_height_request(300);
     let lm = grid.layout_manager().expect("grid layout");
-    let place = |bp: &adw::Breakpoint, at: [(&adw::PreferencesGroup, i32, i32, i32); 4]| {
+    let place = |bp: &adw::Breakpoint, at: [(&gtk::Widget, i32, i32, i32); 4]| {
         for (g, col, row, span) in at {
             let c = lm.layout_child(g);
             bp.add_setter(&c, "column", Some(&col.to_value()));
@@ -911,7 +928,7 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     colour_row.set_activatable_widget(Some(&colour_btn));
     // The lighting effect has no known factory value in the model, so only the colour is marked.
     {
-        let mark = FactoryMark::on(&colour_row);
+        let mark = FactoryMark::on(&colour_row, true);
         let (r, g, b) = model::default_slot(0).single.colours[0].rgb();
         let factory = gtk::gdk::RGBA::new(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, 1.0);
         let differs = move |c: &gtk::ColorDialogButton| rgb8(&c.rgba()) != (r, g, b);
