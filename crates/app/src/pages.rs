@@ -21,7 +21,7 @@ pub fn build(ctl: &Rc<Ctl>) -> Vec<(&'static str, gtk::Widget)> {
     vec![
         ("profiles", profiles(ctl).upcast()),
         ("buttons", buttons(ctl)),
-        ("sticks", sticks(ctl).upcast()),
+        ("sticks", sticks(ctl)),
         ("vibration", vibration(ctl).upcast()),
         ("lighting", lighting(ctl).upcast()),
         ("motion", motion(ctl).upcast()),
@@ -504,13 +504,9 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
 // ---------------------------------------------------------------------------------------------
 // Sticks and triggers
 
-fn sticks(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
+fn sticks(ctl: &Rc<Ctl>) -> gtk::Widget {
     let page = EditPage::new(ctl, "sticks");
-    let pp = adw::PreferencesPage::new();
     let (card, _art) = art_card(ctl, &[Button::L3, Button::R3, Button::Lt, Button::Rt]);
-    let g = group("", "");
-    g.add(&card);
-    pp.add(&g);
 
     let dz = "Ignores small movements around the centre.";
     let lim = "Where full deflection is reached. Lower values reach it sooner.";
@@ -555,9 +551,43 @@ fn sticks(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
         gt.add(r);
     }
     gt.add(&swap_trig);
-    for g in [&gl, &gr, &gs, &gt] {
-        pp.add(g);
+    // Two groups per row on a wide window, one column when it is narrow (see the breakpoint below).
+    let row = |a: &adw::PreferencesGroup, b: &adw::PreferencesGroup| {
+        let r = gtk::Box::builder().spacing(24).homogeneous(true).build();
+        a.set_valign(gtk::Align::Start);
+        b.set_valign(gtk::Align::Start);
+        r.append(a);
+        r.append(b);
+        r
+    };
+    let (sticks_row, triggers_row) = (row(&gl, &gr), row(&gt, &gs));
+    let col = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(24).build();
+    col.append(&card);
+    col.append(&sticks_row);
+    col.append(&triggers_row);
+    let clamp = adw::Clamp::builder()
+        .maximum_size(1100)
+        .tightening_threshold(1100)
+        .margin_top(24)
+        .margin_bottom(24)
+        .margin_start(12)
+        .margin_end(12)
+        .child(&col)
+        .build();
+    let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&clamp).build();
+    let bin = adw::BreakpointBin::new();
+    bin.set_width_request(300);
+    bin.set_height_request(300);
+    let bp = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MaxWidth,
+        900.0,
+        adw::LengthUnit::Sp,
+    ));
+    for r in [&sticks_row, &triggers_row] {
+        bp.add_setter(r, "orientation", Some(&gtk::Orientation::Vertical.to_value()));
     }
+    bin.add_breakpoint(bp);
+    bin.set_child(Some(&scroll));
     let w = Rc::new((ls_s, ls_e, rs_s, rs_e, lt_s, lt_e, rt_s, rt_e, lx, ly, rx, ry, swap_sticks, swap_trig));
     let w1 = w.clone();
     let w2 = w;
@@ -622,7 +652,7 @@ fn sticks(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
             Ok(vec![commands::settings_set(CURRENT_SLOT, &patch)])
         },
     );
-    pp
+    bin.upcast()
 }
 
 // ---------------------------------------------------------------------------------------------

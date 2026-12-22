@@ -11,8 +11,15 @@ app) clears all profiles, ends with "No profile" and sets the lighting back to t
 
 ### Fixed
 
+- Scrollbars in the app are always visible instead of overlay scrollbars that only appear while the
+  pointer moves, so a page that continues below the window edge is recognisable (#15).
 - "Calibrate sticks and triggers" was offered twice (Overview and Sticks & Triggers). Calibration and
   "Reset to defaults" now have their own last sidebar page, Maintenance (#18).
+
+### Changed
+
+- Sticks & Triggers uses a wide window: left and right stick side by side, triggers and the stick swap
+  below; narrow windows keep one column (#16). The other pages are short and stay in one column.
 
 ## [0.1.1] - 2026-12-22
 
