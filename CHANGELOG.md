@@ -14,8 +14,10 @@ app) clears all profiles, ends with "No profile" and sets the lighting back to t
 - Live stick view on the Sticks & Triggers page: a circle per stick with the current position as a
   dot and the page's dead zone and outer limit as rings, and both triggers as bars with their start
   and end marks. The positions are what games see with the active profile (the controller applies
-  dead zone and outer limit itself); the view names that profile and says so when another one is
-  being edited. New daemon request `input watch` (CLI `8bitdo4linux input`) streams them (#17).
+  dead zone and outer limit itself). One line at the top of the page names that profile, says when
+  another one is being edited and offers to activate it, says that unsaved changes show only after
+  Apply, and that "No profile" means the controller's factory settings. New daemon request
+  `input watch` (CLI `8bitdo4linux input`) streams the positions (#17).
 
 ### Fixed
 
@@ -26,8 +28,11 @@ app) clears all profiles, ends with "No profile" and sets the lighting back to t
 
 ### Changed
 
-- Sticks & Triggers uses a wide window: left and right stick side by side, triggers and the stick swap
-  below; narrow windows keep one column (#16). The trigger rows are titled LT/RT so the two pairs can be told apart. The other pages are short and stay in one column.
+- Sticks & Triggers fits a wide window without scrolling: left stick, right stick and triggers in
+  three columns with the stick swap under the sticks; two columns (triggers below) on a medium window,
+  one column on a narrow one. The live views replace the controller picture on this page, and the
+  trigger rows are titled LT/RT so the two pairs can be told apart (#16, #17). The other pages are
+  short and stay in one column.
 - Buttons page: the list is the editor. Every button has its own "Acts as" dropdown (with a reset
   button when it differs from the factory setting), so all mappings are visible at once. The groups sit in
   two columns next to the controller picture, which grows with the window; a 1200x800 window shows

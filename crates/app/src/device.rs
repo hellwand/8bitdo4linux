@@ -133,6 +133,8 @@ pub struct Ctl {
     pub edit_pages: RefCell<Vec<Rc<EditPage>>>,
     /// Called after every (re)load of the profile data.
     pub listeners: RefCell<Vec<Hook>>,
+    /// Called whenever the unsaved-changes state may have changed (see [`Ctl::update_chrome`]).
+    pub chrome_listeners: RefCell<Vec<Box<dyn Fn()>>>,
     /// The controller disappeared from the state (set by the window).
     pub gone: Cell<bool>,
     busy: Cell<bool>,
@@ -436,6 +438,8 @@ impl Ctl {
         for (k, dot) in self.dots.borrow().iter() {
             dot.set_visible(pages.iter().any(|p| p.key == *k && p.dirty.get()));
         }
+        drop(pages);
+        self.chrome_listeners.borrow().iter().for_each(|l| l());
     }
 
     /// Makes a saved slot (or none) the active profile on the controller, persistently.
@@ -766,6 +770,7 @@ impl DeviceView {
             buttons_art: RefCell::new(None),
             edit_pages: RefCell::new(Vec::new()),
             listeners: RefCell::new(Vec::new()),
+            chrome_listeners: RefCell::new(Vec::new()),
             gone: Cell::new(false),
             busy: Cell::new(false),
             unsaved: unsaved.clone(),

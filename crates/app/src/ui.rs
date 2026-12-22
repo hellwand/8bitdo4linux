@@ -29,7 +29,8 @@ struct OpenDevice {
 }
 
 /// Debug aid for reviewing the UI without a desktop: renders the window to a PNG and quits.
-/// `EIGHTBITDO4LINUX_SHOT="page=buttons;scheme=dark;view=back;select=P1;dirty=1;size=700x800;out=/path.png"`
+/// `EIGHTBITDO4LINUX_SHOT="page=buttons;scheme=dark;view=back;select=P1;dirty=1;slot=1;size=700x800;out=/path.png"`
+/// (`slot`: the profile to edit, 0-based)
 struct Shot {
     page: String,
     dark: bool,
@@ -39,6 +40,7 @@ struct Shot {
     apply: bool,
     poke: bool,
     wizard: Option<String>,
+    slot: Option<usize>,
     size: Option<(i32, i32)>,
     out: String,
 }
@@ -55,6 +57,7 @@ fn parse_shot() -> Option<Shot> {
         apply: get("apply").is_some(),
         poke: get("poke").is_some(),
         wizard: get("wizard"),
+        slot: get("slot").and_then(|s| s.parse().ok()),
         size: get("size").and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))),
         out: get("out")?,
     })
@@ -298,10 +301,13 @@ impl Ui {
         let Some(shot) = self.shot.as_ref() else { return };
         let (page, view, select, dirty, apply) =
             (shot.page.clone(), shot.view.clone(), shot.select.clone(), shot.dirty, shot.apply);
-        let (wizard, poke) = (shot.wizard.clone(), shot.poke);
+        let (wizard, poke, slot) = (shot.wizard.clone(), shot.poke, shot.slot);
         let ui = self.clone();
         glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
             if let Some(p) = ui.page.borrow().as_ref() {
+                if let Some(n) = slot {
+                    p.view.ctl.select_slot(n);
+                }
                 p.view.show(&page);
                 if poke {
                     // Debug: change every control of the page once, to catch handler loops (a hang here

@@ -515,10 +515,9 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
 
 fn sticks(ctl: &Rc<Ctl>) -> gtk::Widget {
     let page = EditPage::new(ctl, "sticks");
-    let (card, _art) = art_card(ctl, &[Button::L3, Button::R3, Button::Lt, Button::Rt]);
 
-    let dz = "Ignores small movements around the centre.";
-    let lim = "Where full deflection is reached. Lower values reach it sooner.";
+    let dz = "Ignores small movements.";
+    let lim = "Where full deflection is reached.";
     let mk = |title: &str, max: f64, show: fn(f64) -> String| {
         (
             ScaleRow::new(&page, "Dead zone", dz, 0.0, max, show),
@@ -541,6 +540,10 @@ fn sticks(ctl: &Rc<Ctl>) -> gtk::Widget {
     let swap_sticks = inv("Swap left and right stick", "Each stick does the other one's job.");
     let swap_trig = inv("Swap left and right trigger", "LT and RT trade places.");
 
+    // Three columns fit beside each other only with narrower sliders.
+    for r in [&ls_s, &ls_e, &rs_s, &rs_e, &lt_s, &lt_e, &rt_s, &rt_e] {
+        r.scale.set_width_request(110);
+    }
     let live = crate::live::Live::new(ctl);
     let gl = group("Left stick", "");
     gl.add(&live.stick(&ls_s.scale, &ls_e.scale, false));
@@ -558,7 +561,7 @@ fn sticks(ctl: &Rc<Ctl>) -> gtk::Widget {
     gr.add(&ry);
     let gs = group("Sticks", "");
     gs.add(&swap_sticks);
-    let gt = group("Triggers", "How far a trigger must be pulled to start, and where it reads full.");
+    let gt = group("Triggers", "");
     for (r, title) in [
         (&lt_s.row, "LT dead zone"),
         (&lt_e.row, "LT outer limit"),
@@ -572,25 +575,21 @@ fn sticks(ctl: &Rc<Ctl>) -> gtk::Widget {
         gt.add(r);
     }
     gt.add(&swap_trig);
-    // Two groups per row on a wide window, one column when it is narrow (see the breakpoint below).
-    let row = |a: &adw::PreferencesGroup, b: &adw::PreferencesGroup| {
-        let r = gtk::Box::builder().spacing(24).homogeneous(true).build();
-        a.set_valign(gtk::Align::Start);
-        b.set_valign(gtk::Align::Start);
-        r.append(a);
-        r.append(b);
-        r
-    };
-    let (sticks_row, triggers_row) = (row(&gl, &gr), row(&gt, &gs));
-    let col = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(24).build();
-    col.append(&card);
-    col.append(&sticks_row);
-    col.append(&triggers_row);
+    // Wide: Left stick | Right stick | Triggers, the stick swap under both sticks. Medium: the
+    // sticks side by side, triggers below. Narrow: one column. The live views replace the picture.
+    let grid = gtk::Grid::builder().column_spacing(24).row_spacing(18).column_homogeneous(true).build();
+    for (g, col, row, span, rows) in [(&gl, 0, 0, 1, 1), (&gr, 1, 0, 1, 1), (&gs, 0, 1, 2, 1), (&gt, 2, 0, 1, 2)] {
+        g.set_valign(gtk::Align::Start);
+        grid.attach(g, col, row, span, rows);
+    }
+    let col = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(18).build();
+    col.append(&live.caption());
+    col.append(&grid);
     let clamp = adw::Clamp::builder()
-        .maximum_size(1100)
-        .tightening_threshold(1100)
-        .margin_top(24)
-        .margin_bottom(24)
+        .maximum_size(1400)
+        .tightening_threshold(1400)
+        .margin_top(18)
+        .margin_bottom(18)
         .margin_start(12)
         .margin_end(12)
         .child(&col)
@@ -599,15 +598,32 @@ fn sticks(ctl: &Rc<Ctl>) -> gtk::Widget {
     let bin = adw::BreakpointBin::new();
     bin.set_width_request(300);
     bin.set_height_request(300);
-    let bp = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+    let lm = grid.layout_manager().expect("grid layout");
+    let place = |bp: &adw::Breakpoint, at: [(&adw::PreferencesGroup, i32, i32, i32); 4]| {
+        for (g, col, row, span) in at {
+            let c = lm.layout_child(g);
+            bp.add_setter(&c, "column", Some(&col.to_value()));
+            bp.add_setter(&c, "row", Some(&row.to_value()));
+            bp.add_setter(&c, "column-span", Some(&span.to_value()));
+            bp.add_setter(&c, "row-span", Some(&1.to_value()));
+        }
+    };
+    // Widths of this page itself; the sidebar takes up to 280 sp beside it, so these are windows of
+    // about 1250 and 900 sp.
+    let medium = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
         adw::BreakpointConditionLengthType::MaxWidth,
-        900.0,
+        970.0,
         adw::LengthUnit::Sp,
     ));
-    for r in [&sticks_row, &triggers_row] {
-        bp.add_setter(r, "orientation", Some(&gtk::Orientation::Vertical.to_value()));
-    }
-    bin.add_breakpoint(bp);
+    place(&medium, [(&gl, 0, 0, 1), (&gr, 1, 0, 1), (&gs, 0, 1, 2), (&gt, 0, 2, 2)]);
+    let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MaxWidth,
+        700.0,
+        adw::LengthUnit::Sp,
+    ));
+    place(&narrow, [(&gl, 0, 0, 1), (&gr, 0, 1, 1), (&gs, 0, 2, 1), (&gt, 0, 3, 1)]);
+    bin.add_breakpoint(medium);
+    bin.add_breakpoint(narrow);
     bin.set_child(Some(&scroll));
     let w = Rc::new((ls_s, ls_e, rs_s, rs_e, lt_s, lt_e, rt_s, rt_e, lx, ly, rx, ry, swap_sticks, swap_trig));
     let w1 = w.clone();

@@ -21,20 +21,43 @@ struct State {
     /// Latest position; `None` while not subscribed or the controller is not connected.
     sample: Cell<Option<InputSample>>,
     areas: RefCell<Vec<gtk::DrawingArea>>,
-    captions: RefCell<Vec<gtk::Label>>,
+    /// Caption and its "Activate" button, one pair per live view.
+    captions: RefCell<Vec<(gtk::Label, gtk::Button)>>,
     mapped: Cell<u32>,
     watch: RefCell<Option<InputWatch>>,
     /// Counts subscriptions, so a closed one cannot overwrite the samples of its successor.
     generation: Cell<u64>,
 }
 
-/// The caption under each live view: whose settings the dot reflects.
-fn caption(live: bool, active: Option<&str>, editing_active: bool) -> String {
-    match (live, active) {
-        (false, _) => "No live input from the controller.".into(),
-        (true, None) => "Live, as games see it with the active profile.".into(),
-        (true, Some(a)) if editing_active => format!("Live, as games see it with {a}, the active profile."),
-        (true, Some(a)) => format!("Live, as games see it with the active profile, {a}, not the one you are editing."),
+/// Which profile the controller uses, as far as the app knows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Active<'a> {
+    /// The profile list is not read yet.
+    Unknown,
+    /// "No profile": the controller's built-in factory settings.
+    None,
+    Slot(&'a str),
+}
+
+/// The caption under each live view: whose settings the dot reflects. `dirty`: the edited profile
+/// has unsaved changes (they reach the controller only with Apply).
+fn caption(live: bool, active: Active, editing_active: bool, dirty: bool) -> String {
+    let text = match (live, active) {
+        (false, _) => return "No live input from the controller.".into(),
+        (true, Active::Unknown) => "Live, as games see it with the active profile.".into(),
+        (true, Active::None) => {
+            "Live, as games see it with no profile, the controller's factory settings, not the one you are editing."
+                .into()
+        }
+        (true, Active::Slot(a)) if editing_active => format!("Live, as games see it with {a}, the active profile."),
+        (true, Active::Slot(a)) => {
+            format!("Live, as games see it with the active profile, {a}, not the one you are editing.")
+        }
+    };
+    if dirty && editing_active {
+        format!("{text} It shows the saved settings until you apply your changes.")
+    } else {
+        text
     }
 }
 
@@ -58,13 +81,19 @@ impl Live {
         // The device page owns the state through this listener; the widgets only hold weak refs.
         let keep = st.clone();
         ctl.listeners.borrow_mut().push(Box::new(move |_| keep.update_captions()));
+        let w = Rc::downgrade(&st);
+        ctl.chrome_listeners.borrow_mut().push(Box::new(move || {
+            if let Some(st) = w.upgrade() {
+                st.update_captions();
+            }
+        }));
         Live(st)
     }
 
     /// The circle of one stick, as the first row of its group.
     pub fn stick(&self, dead: &gtk::Scale, limit: &gtk::Scale, right: bool) -> adw::PreferencesRow {
         let area =
-            gtk::DrawingArea::builder().content_width(160).content_height(160).halign(gtk::Align::Center).build();
+            gtk::DrawingArea::builder().content_width(180).content_height(180).halign(gtk::Align::Center).build();
         let (d, l, w) = (dead.clone(), limit.clone(), Rc::downgrade(&self.0));
         area.set_draw_func(move |a, cr, wd, ht| {
             let pos = w.upgrade().and_then(|st| st.sample.get()).map(|s| if right { s.right } else { s.left });
@@ -119,26 +148,33 @@ impl Live {
     }
 
     fn row(&self, child: &impl IsA<gtk::Widget>, label: &str) -> adw::PreferencesRow {
-        let caption = gtk::Label::builder()
-            .wrap(true)
-            .justify(gtk::Justification::Center)
-            .css_classes(["caption", "dim-label"])
-            .build();
-        let col = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(8)
-            .margin_top(12)
-            .margin_bottom(10)
-            .margin_start(12)
-            .margin_end(12)
-            .build();
-        col.append(child);
-        col.append(&caption);
-        self.0.captions.borrow_mut().push(caption);
-        self.0.update_captions();
-        let row = adw::PreferencesRow::builder().activatable(false).selectable(false).child(&col).build();
+        let bin =
+            adw::Bin::builder().margin_top(8).margin_bottom(8).margin_start(12).margin_end(12).child(child).build();
+        let row = adw::PreferencesRow::builder().activatable(false).selectable(false).child(&bin).build();
         row.upcast_ref::<gtk::Widget>().update_property(&[gtk::accessible::Property::Label(label)]);
         row
+    }
+
+    /// The one caption of the page: whose settings the live views reflect, with "Activate" when
+    /// another profile is being edited.
+    pub fn caption(&self) -> gtk::Widget {
+        let caption = gtk::Label::builder().wrap(true).xalign(0.0).hexpand(true).css_classes(["dim-label"]).build();
+        // Makes the edited profile the active one, the same way the header's "Active" menu does.
+        let activate = gtk::Button::builder().label("Activate").valign(gtk::Align::Center).build();
+        activate.set_tooltip_text(Some("Make the profile you are editing the active one"));
+        let w = self.0.ctl.clone();
+        activate.connect_clicked(move |_| {
+            if let Some(c) = w.upgrade() {
+                c.activate(Some(c.slot.get()));
+            }
+        });
+        let line = gtk::Box::builder().spacing(12).build();
+        line.append(&gtk::Image::from_icon_name("find-location-symbolic"));
+        line.append(&caption);
+        line.append(&activate);
+        self.0.captions.borrow_mut().push((caption, activate));
+        self.0.update_captions();
+        line.upcast()
     }
 }
 
@@ -180,17 +216,30 @@ impl State {
 
     fn update_captions(&self) {
         let Some(ctl) = self.ctl.upgrade() else { return };
-        let (active, editing_active) = match ctl.list.borrow().as_ref() {
-            None => (None, false),
+        let (title, active, editing_active) = match ctl.list.borrow().as_ref() {
+            None => (String::new(), None, false),
             Some(l) if l.cur_slot < 3 => {
                 let i = usize::from(l.cur_slot);
                 let name = l.slots.get(i).and_then(|s| s.name.as_deref());
-                (Some(model::slot_title(i, name, true)), i == ctl.slot.get())
+                (model::slot_title(i, name, true), Some(true), i == ctl.slot.get())
             }
-            Some(_) => (Some("no profile (factory defaults)".to_owned()), false),
+            Some(_) => (String::new(), Some(false), false),
         };
-        let text = caption(self.sample.get().is_some(), active.as_deref(), editing_active);
-        self.captions.borrow().iter().for_each(|c| c.set_text(&text));
+        let active = match active {
+            None => Active::Unknown,
+            Some(false) => Active::None,
+            Some(true) => Active::Slot(&title),
+        };
+        let per_profile = |k: &str| crate::device::SECTIONS.iter().any(|s| s.key == k && s.per_profile);
+        let dirty = ctl.edit_pages.borrow().iter().any(|p| per_profile(p.key) && p.dirty.get());
+        let live = self.sample.get().is_some();
+        let text = caption(live, active, editing_active, dirty);
+        // Only a saved profile can be activated (the header menu offers no others either).
+        let offer = live && active != Active::Unknown && !editing_active && ctl.slot_valid();
+        for (c, b) in self.captions.borrow().iter() {
+            c.set_text(&text);
+            b.set_visible(offer);
+        }
     }
 }
 
@@ -297,10 +346,26 @@ mod tests {
     /// edited the caption must say so, or a user tunes the wrong slot by what he sees.
     #[test]
     fn caption_names_the_active_profile_and_warns_when_editing_another() {
-        let same = caption(true, Some("Profile 1: GTA"), true);
-        assert!(same.contains("Profile 1: GTA") && !same.contains("not the one"));
-        let other = caption(true, Some("Profile 1: GTA"), false);
+        let same = caption(true, Active::Slot("Profile 1: GTA"), true, false);
+        assert_eq!(same, "Live, as games see it with Profile 1: GTA, the active profile.");
+        let other = caption(true, Active::Slot("Profile 1: GTA"), false, false);
         assert!(other.contains("Profile 1: GTA") && other.contains("not the one you are editing"));
-        assert_eq!(caption(false, Some("Profile 1"), true), "No live input from the controller.");
+        assert_eq!(caption(false, Active::Slot("Profile 1"), true, false), "No live input from the controller.");
+    }
+
+    /// "No profile" cannot be edited: the dot then shows the factory settings, never the edited slot.
+    #[test]
+    fn caption_for_no_profile_names_the_factory_settings() {
+        let t = caption(true, Active::None, false, false);
+        assert!(t.contains("factory settings") && t.contains("not the one you are editing"));
+    }
+
+    /// Unsaved slider values are not on the controller yet; the dot must not be read as showing them.
+    #[test]
+    fn caption_says_the_live_view_shows_saved_values_while_edits_are_unsaved() {
+        let t = caption(true, Active::Slot("Profile 1"), true, true);
+        assert!(t.contains("saved settings until you apply"));
+        // Editing another profile: the dot never shows it, saved or not; no extra sentence.
+        assert!(!caption(true, Active::Slot("Profile 1"), false, true).contains("apply"));
     }
 }
