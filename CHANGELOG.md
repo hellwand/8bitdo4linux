@@ -6,6 +6,24 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Changed
+
+- Consistent page layout: Overview, Profiles, Vibration, Lighting, Motion, Macros and Maintenance
+  use the width of the window (two columns from about 760 sp, one centred column otherwise)
+  instead of a 575 px strip; the decorative picture on Vibration and Lighting is gone, on Motion it
+  marks the stick that follows the tilt. Buttons: shorter names ("L3 click", "P1 (right paddle)")
+  so nothing is cut off or wraps at 1200x800, and the back view is lettered P1/P2 like the list.
+  Sticks & Triggers: the dead zone and outer limit explanation moved into the group descriptions,
+  sliders grow. Maintenance has the groups Calibration and Reset; Lighting and Motion say "Applies
+  to every profile."; the sidebar order is Overview, Profiles, Buttons, Sticks & Triggers,
+  Vibration, Macros, Lighting, Motion, Firmware, Maintenance; the row reset button is a clear icon
+  with the tooltip "Reset to factory setting" (#29).
+- Wording: an empty slot is "Profile 3 (empty)" and no profile is "No profile (factory settings)"
+  everywhere; the delete dialog names the profile; the macro import names the 8BitDo Ultimate
+  Software and says "Import" throughout; Motion texts explain their ranges; the Firmware page
+  shows the installed version; the "daemon not running" page has the start command selectable with
+  a Copy button; no space before "%"; American spelling ("color") (#30).
+
 ## [0.1.2] - 2026-12-22
 
 The desktop app fits a 1200x800 window and gets a live stick view. Tested on a real Ultimate 2
