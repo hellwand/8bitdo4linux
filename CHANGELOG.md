@@ -8,6 +8,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Added
 
+- Overview shows the active profile (or "Factory default"); it follows the controller's own profile
+  button.
 - Main menu (the "hamburger" button at the end of the controller list's header and of the device
   sidebar's header) with Keyboard Shortcuts and About 8BitDo4Linux (version, developer, website,
   issue tracker, license, and the note that the app is unofficial). Shortcuts: Ctrl+S Apply and

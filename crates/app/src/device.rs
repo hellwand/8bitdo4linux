@@ -347,15 +347,7 @@ impl Ctl {
             }
             Status::Saved => "Saved to the controller.".to_owned(),
             Status::Idle => {
-                let active = self.list.borrow().as_ref().map(|l| usize::from(l.cur_slot)).map(|s| {
-                    if s < 3 {
-                        let name =
-                            self.list.borrow().as_ref().and_then(|l| l.slots.get(s).and_then(|i| i.name.clone()));
-                        format!("{} active", model::slot_title(s, name.as_deref(), true))
-                    } else {
-                        format!("{} active", model::NO_PROFILE)
-                    }
-                });
+                let active = self.active_name().map(|n| format!("{n} active"));
                 let info = self.device_info.borrow();
                 idle_line(&[active.as_deref().unwrap_or(""), &info.0, &info.1])
             }
@@ -523,6 +515,19 @@ impl Ctl {
             ctl.stack.set_sensitive(true);
             ctl.after_load();
         });
+    }
+
+    /// What the controller runs, as the menus name it ("Profile 1: GTA", "Factory default");
+    /// `None` before the list is read.
+    pub fn active_name(&self) -> Option<String> {
+        let list = self.list.borrow();
+        let l = list.as_ref()?;
+        let s = usize::from(l.cur_slot);
+        Some(if s < 3 {
+            model::slot_title(s, l.slots.get(s).and_then(|i| i.name.as_deref()), true)
+        } else {
+            model::NO_PROFILE.to_owned()
+        })
     }
 
     /// The slot that carries the global records (motion, lighting colours): the active one.
@@ -961,6 +966,7 @@ struct Overview {
     art: Art,
     name: gtk::Label,
     connection: gtk::Label,
+    active: adw::ActionRow,
     firmware: adw::ActionRow,
     id: adw::ActionRow,
     battery: Battery,
@@ -1172,6 +1178,15 @@ impl DeviceView {
         // Overview
         let overview = build_overview(dev);
         ctl.arts.borrow_mut().push(overview.art.clone());
+        {
+            // Follows the controller: loads, its own profile button, activations from the app.
+            let (c, row) = (Rc::downgrade(&ctl), overview.active.clone());
+            ctl.chrome_listeners.borrow_mut().push(Box::new(move || {
+                if let Some(n) = c.upgrade().and_then(|c| c.active_name()) {
+                    row.set_subtitle(&n);
+                }
+            }));
+        }
         stack.add_named(&overview.page, Some("overview"));
         for (key, w) in pages::build(&ctl) {
             stack.add_named(&w, Some(key));
@@ -1406,14 +1421,16 @@ fn build_overview(dev: &Device) -> Overview {
     toggles.set_margin_bottom(14);
     hero.append(&toggles);
 
-    let (firmware, id) = (info_row("Firmware"), info_row("Serial number"));
+    let (active, firmware, id) = (info_row("Active profile"), info_row("Firmware"), info_row("Serial number"));
+    active.set_subtitle("Reading…");
     let g = adw::PreferencesGroup::new();
+    g.add(&active);
     g.add(&firmware);
     g.add(&id);
     // The picture and the facts side by side on wide windows, stacked on narrow ones.
     hero.set_valign(gtk::Align::Start);
     let page = pages::columns(&[hero.upcast_ref()], &[g.upcast_ref()]);
-    Overview { page, art, name, connection, firmware, id, battery }
+    Overview { page, art, name, connection, active, firmware, id, battery }
 }
 
 impl Overview {
