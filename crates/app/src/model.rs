@@ -199,7 +199,8 @@ pub const BUTTON_GROUPS: &[(&str, &[Button])] = &[
 
 /// Factory mapping of an input: the four face buttons are crossed in the vendor's code names
 /// (A -> output B ...), the rest map to themselves, and the extra buttons (P1..P4) do nothing
-/// (seen on a factory-fresh controller). [?] unverified on hardware, see the proto docs.
+/// (seen on a factory-fresh controller; on the hardware, with no profile active, P1, P2, L4 and R4
+/// send no input at all).
 pub fn default_output(b: Button) -> Output {
     match b {
         Button::A => Output::B,

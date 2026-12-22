@@ -71,6 +71,7 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
+- `profile list` shows a slot with a profile but no name as "(no name)", not "(empty)".
 - The Lighting page follows the controller's star button: the daemon reads the LED effect with the
   active profile every few seconds while the app is open. The controller's "off" (6, its colour
   variant's value) reads as Off instead of an unknown value.

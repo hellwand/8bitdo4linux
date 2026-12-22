@@ -321,6 +321,7 @@ fn render_list(v: &Value) {
         let mark = if sl["slot"] == v["cur_slot"] { "*" } else { " " };
         match sl["name"].as_str() {
             Some(n) if sl["valid"] == true => println!("{mark} slot {}: {n}  ({} macros)", sl["slot"], sl["macros"]),
+            None if sl["valid"] == true => println!("{mark} slot {}: (no name)  ({} macros)", sl["slot"], sl["macros"]),
             _ => println!("{mark} slot {}: (empty)", sl["slot"]),
         }
     }
