@@ -25,6 +25,18 @@ app) clears all profiles, ends with "No profile" and sets the lighting back to t
   pointer moves, so a page that continues below the window edge is recognisable (#15).
 - "Calibrate sticks and triggers" was offered twice (Overview and Sticks & Triggers). Calibration and
   "Reset to defaults" now have their own last sidebar page, Maintenance (#18).
+- Unsaved edits are no longer lost without warning. Switching the profile you are editing, Back to the
+  controller list and closing the window ask first ("Discard unsaved changes?", naming the pages,
+  with Apply when one page has changes). Apply on one page keeps the unsaved edits of the others,
+  and the Unsaved bar and sidebar dot go away together with the "Saved" message. While the app
+  writes or reads, the Apply bar, the Editing dropdown and the Active menu are disabled. A
+  controller that disconnects with unsaved edits leaves the message "Controller disconnected.
+  Unsaved changes were not written." (#26).
+- Buttons page: the arrow keys step through the picture button by button and Enter or Space moves
+  to that button's dropdown; screen readers hear the selected button and what it acts as. The list's
+  "differs from the factory setting" dots are the same orange as the picture's in the light theme
+  too. Slider values (for example "30 %") are no longer dimmed, so they are readable in light mode
+  (#27).
 
 ### Changed
 

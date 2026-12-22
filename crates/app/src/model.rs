@@ -179,6 +179,14 @@ pub fn button_short(b: Button) -> &'static str {
     }
 }
 
+/// What the Buttons picture tells a screen reader: the selected input and what it acts as.
+pub fn selection_description(sel: Option<(Button, Output)>) -> String {
+    match sel {
+        Some((b, o)) => format!("Selected: {}, acts as {}", button_short(b), output_label(o)),
+        None => "No button selected. Use the arrow keys to choose one.".into(),
+    }
+}
+
 /// Groups of the button list: title and members.
 pub const BUTTON_GROUPS: &[(&str, &[Button])] = &[
     ("Face buttons", &[Button::A, Button::B, Button::X, Button::Y]),
@@ -447,6 +455,15 @@ mod tests {
 
     fn slot0() -> Slot {
         Config::from_slice(include_bytes!("../../proto/tests/fixtures/img_17_R_972.bin")).unwrap().slots[0].clone()
+    }
+
+    /// A screen reader hears the same names the list shows: the crossed face-button codes are
+    /// spoken by position (factory B acts as B), never by their raw vendor names.
+    #[test]
+    fn selection_description_uses_the_shown_labels() {
+        assert_eq!(selection_description(Some((Button::B, default_output(Button::B)))), "Selected: B, acts as B");
+        assert_eq!(selection_description(Some((Button::B, Output::B))), "Selected: B, acts as A");
+        assert!(selection_description(None).starts_with("No button selected"));
     }
 
     #[test]

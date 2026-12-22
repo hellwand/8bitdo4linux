@@ -1,6 +1,6 @@
 //! The pages of a device: profiles, buttons, sticks and triggers, vibration, lighting, motion, macros.
 
-use crate::art::{Art, View};
+use crate::art::{Art, Pick, View};
 use crate::client::RpcError;
 use crate::commands::{self, Args};
 use crate::device::{CURRENT_SLOT, Ctl, EditPage, GLOBAL_SLOT, plain_row};
@@ -128,7 +128,7 @@ impl ScaleRow {
         scale.set_valign(gtk::Align::Center);
         scale.set_width_request(200);
         scale.update_property(&[gtk::accessible::Property::Label(title)]);
-        let label = gtk::Label::builder().width_chars(5).xalign(1.0).css_classes(["numeric", "dim-label"]).build();
+        let label = gtk::Label::builder().width_chars(5).xalign(1.0).css_classes(["numeric"]).build();
         let row = plain_row(title, subtitle);
         row.add_suffix(&scale);
         row.add_suffix(&label);
@@ -217,6 +217,12 @@ fn show_in_art(art: &Art, toggles: &[gtk::ToggleButton], b: Button) {
     .set_active(true);
 }
 
+/// The picture's accessible description: which button is selected and what it acts as.
+fn describe(art: &Art, b: Option<Button>, outs: &[Output; BUTTON_COUNT]) {
+    let text = model::selection_description(b.map(|b| (b, outs[b.index()])));
+    art.area.update_property(&[gtk::accessible::Property::Description(&text)]);
+}
+
 fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
     let page = EditPage::new(ctl, "buttons");
     let st = Rc::new(ButtonsState {
@@ -280,7 +286,10 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
         css.load_from_string(
             "row.compact-row { min-height: 0; } row.compact-row > box.header { min-height: 0; padding-top: 0; padding-bottom: 0; }\n\
              row.compact-row > box.header > box.title { margin-top: 6px; margin-bottom: 6px; }\n\
-             row.button-selected { background-color: alpha(@accent_bg_color, 0.22); }",
+             row.button-selected { background-color: alpha(@accent_bg_color, 0.22); }\n\
+             image.changed-dot { color: CHANGED; }"
+                .replace("CHANGED", &crate::art::css_rgb(crate::art::CHANGED_DOT))
+                .as_str(),
         );
         gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
     }
@@ -297,7 +306,7 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
             choice.row.add_css_class("compact-row");
             let dot = gtk::Image::builder()
                 .icon_name("media-record-symbolic")
-                .css_classes(["warning"])
+                .css_classes(["changed-dot"])
                 .visible(false)
                 .build();
             dot.set_tooltip_text(Some("Differs from the factory setting"));
@@ -406,6 +415,7 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
                 }
             }
             art.set_changed(changed);
+            describe(&art, st.selected.get(), &outs);
         })
     };
 
@@ -420,6 +430,7 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
                 choices_sel[old.index()].row.remove_css_class("button-selected");
             }
             art2.set_selected(b);
+            describe(&art2, b, &st.outputs.borrow());
             if let Some(b) = b {
                 show_in_art(&art2, &toggles_sel, b);
                 let row = &choices_sel[b.index()].row;
@@ -430,7 +441,8 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
             }
         });
         let s = sel.clone();
-        art.connect_selected(move |b| s(b, true));
+        // Arrow keys keep the focus in the picture; a click or Enter moves it to the row.
+        art.connect_selected(move |b, how| s(b, how != Pick::Arrow));
         for (i, c) in choices.iter().enumerate() {
             let b = Button::ALL[i];
             // Hovering a row points at its button in the picture.

@@ -2,7 +2,7 @@
 
 use crate::art::Art;
 use crate::client::{self, ClientEvent, Device, Problem, State};
-use crate::device::{Battery, DeviceView, connection_text, display_name};
+use crate::device::{Battery, DeviceView, Leave, connection_text, display_name};
 use adw::prelude::*;
 use gtk::glib;
 use serde_json::Value;
@@ -12,6 +12,8 @@ use std::rc::Rc;
 struct Ui {
     window: adw::ApplicationWindow,
     nav: adw::NavigationView,
+    /// Over every page; the device list's messages (a device page has its own).
+    toasts: adw::ToastOverlay,
     stack: gtk::Stack,
     status: adw::StatusPage,
     list: gtk::ListBox,
@@ -38,6 +40,8 @@ struct Shot {
     select: Option<String>,
     dirty: bool,
     apply: bool,
+    /// Switch to the next profile after `dirty`, and render the discard dialog it opens.
+    guard: bool,
     poke: bool,
     wizard: Option<String>,
     slot: Option<usize>,
@@ -53,8 +57,9 @@ fn parse_shot() -> Option<Shot> {
         dark: get("scheme").as_deref() == Some("dark"),
         view: get("view"),
         select: get("select"),
-        dirty: get("dirty").is_some() || get("apply").is_some(),
+        dirty: get("dirty").is_some() || get("apply").is_some() || get("guard").is_some(),
         apply: get("apply").is_some(),
+        guard: get("guard").is_some(),
         poke: get("poke").is_some(),
         wizard: get("wizard"),
         slot: get("slot").and_then(|s| s.parse().ok()),
@@ -81,6 +86,19 @@ pub fn activate(app: &adw::Application) {
         settings.set_gtk_overlay_scrolling(false);
     }
     let ui = Rc::new(build(app));
+    let weak = Rc::downgrade(&ui);
+    ui.window.connect_close_request(move |w| {
+        let ctl = weak.upgrade().and_then(|ui| ui.page.borrow().as_ref().map(|p| p.view.ctl.clone()));
+        match ctl {
+            Some(c) if c.any_dirty() => {
+                let w = w.clone();
+                // Discard and a successful Apply clear the edits, so this close goes through.
+                c.guard(Leave::Device, move |_| w.close(), |_| {});
+                glib::Propagation::Stop
+            }
+            _ => glib::Propagation::Proceed,
+        }
+    });
     let rx = client::spawn(client::socket_path());
     glib::spawn_future_local(async move {
         while let Ok(ev) = rx.recv().await {
@@ -116,6 +134,8 @@ fn build(app: &adw::Application) -> Ui {
     let root = adw::NavigationPage::builder().title("Controllers").tag("devices").child(&toolbar).build();
     let nav = adw::NavigationView::new();
     nav.add(&root);
+    let toasts = adw::ToastOverlay::new();
+    toasts.set_child(Some(&nav));
 
     // The shot size has to be set before the first present; later it is ignored.
     let (w, h) = parse_shot().and_then(|s| s.size).unwrap_or((1100, 760));
@@ -126,13 +146,14 @@ fn build(app: &adw::Application) -> Ui {
         .default_height(h)
         .width_request(360)
         .height_request(360)
-        .content(&nav)
+        .content(&toasts)
         .build();
     window.present();
 
     let ui = Ui {
         window,
         nav,
+        toasts,
         stack,
         status,
         list,
@@ -214,6 +235,15 @@ impl Ui {
                 None => {
                     if let Some(p) = self.page.borrow_mut().take() {
                         p.view.ctl.gone.set(true);
+                        if p.view.has_unsaved() {
+                            // Nothing can be written any more; at least say so.
+                            self.toasts.add_toast(
+                                adw::Toast::builder()
+                                    .title("Controller disconnected. Unsaved changes were not written.")
+                                    .timeout(0)
+                                    .build(),
+                            );
+                        }
                         self.nav.pop_to_page(&self.nav.find_page("devices").expect("root page"));
                     }
                 }
@@ -301,7 +331,7 @@ impl Ui {
         let Some(shot) = self.shot.as_ref() else { return };
         let (page, view, select, dirty, apply) =
             (shot.page.clone(), shot.view.clone(), shot.select.clone(), shot.dirty, shot.apply);
-        let (wizard, poke, slot) = (shot.wizard.clone(), shot.poke, shot.slot);
+        let (wizard, poke, slot, guard) = (shot.wizard.clone(), shot.poke, shot.slot, shot.guard);
         let ui = self.clone();
         glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
             if let Some(p) = ui.page.borrow().as_ref() {
@@ -342,6 +372,14 @@ impl Ui {
             }
             if apply && let Some(p) = ui.page.borrow().as_ref() {
                 p.view.ctl.apply();
+            }
+            if guard && let Some(p) = ui.page.borrow().as_ref() {
+                let c = p.view.ctl.clone();
+                c.select_slot((c.slot.get() + 1) % 3);
+                *ui.shot_target.borrow_mut() = gtk::Window::list_toplevels()
+                    .into_iter()
+                    .find_map(|w| w.downcast::<adw::MessageDialog>().ok())
+                    .map(|d| d.upcast());
             }
             let ui2 = ui.clone();
             glib::timeout_add_local_once(

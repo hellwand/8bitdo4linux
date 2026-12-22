@@ -182,6 +182,36 @@ impl ViewArt {
     }
 }
 
+/// How a selection was made. The Buttons page moves the keyboard focus to the list for a click or
+/// Enter, but not for the arrow keys: they must keep stepping through the picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pick {
+    Pointer,
+    Arrow,
+    Enter,
+}
+
+/// What a key does in the picture; `None`: not ours (focus navigation goes on).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyAction {
+    Move(Dir),
+    Enter,
+    Clear,
+}
+
+fn key_action(key: gtk::gdk::Key, has_selection: bool) -> Option<KeyAction> {
+    use gtk::gdk::Key;
+    Some(match key {
+        Key::Left => KeyAction::Move(Dir::Left),
+        Key::Right => KeyAction::Move(Dir::Right),
+        Key::Up => KeyAction::Move(Dir::Up),
+        Key::Down => KeyAction::Move(Dir::Down),
+        Key::Return | Key::KP_Enter | Key::space if has_selection => KeyAction::Enter,
+        Key::Escape if has_selection => KeyAction::Clear,
+        _ => return None,
+    })
+}
+
 /// Selection after a click: the selected button again, or an empty spot (`None`), deselects.
 pub fn after_click(current: Option<Button>, hit: Option<Button>) -> Option<Button> {
     hit.filter(|b| current != Some(*b))
@@ -294,6 +324,8 @@ fn svg_bytes(view: View, dark: bool) -> &'static [u8] {
     }
 }
 
+type OnSelect = Rc<dyn Fn(Option<Button>, Pick)>;
+
 /// View, dark, lit LED, pixel width, pixel height.
 type RasterKey = (View, bool, Option<usize>, i32, i32);
 
@@ -305,7 +337,7 @@ struct ArtState {
     selected: Option<Button>,
     changed: HashSet<Button>,
     highlight: Vec<Button>,
-    on_select: Option<Rc<dyn Fn(Option<Button>)>>,
+    on_select: Option<OnSelect>,
     /// Rasterised art: (view, dark, pixel width, pixel height) and the picture.
     /// Active profile 0..2: its LED is lit in the front view; `None` lights none.
     active_profile: Option<usize>,
@@ -321,6 +353,14 @@ pub struct Art {
 
 pub(crate) const ACCENT_LIGHT: (f64, f64, f64) = (0.21, 0.52, 0.89);
 pub(crate) const ACCENT_DARK: (f64, f64, f64) = (0.38, 0.63, 0.92);
+/// The "differs from the factory setting" dot, in the picture and in the list, in both themes.
+pub(crate) const CHANGED_DOT: (f64, f64, f64) = (0.96, 0.62, 0.07);
+
+/// A colour as CSS `rgb(r, g, b)`.
+pub(crate) fn css_rgb(c: (f64, f64, f64)) -> String {
+    let b = |v: f64| (v * 255.0).round() as u8;
+    format!("rgb({}, {}, {})", b(c.0), b(c.1), b(c.2))
+}
 
 impl Art {
     pub fn new(model: &str, interactive: bool) -> Art {
@@ -374,7 +414,7 @@ impl Art {
                     art.area.grab_focus();
                     let (cur, hit) = (art.st.borrow().selected, art.hit_at(x, y));
                     match after_click(cur, hit) {
-                        Some(b) => art.select(b),
+                        Some(b) => art.pick(b, Pick::Pointer),
                         None => art.deselect(),
                     }
                 });
@@ -384,16 +424,20 @@ impl Art {
             {
                 let art = art.clone();
                 keys.connect_key_pressed(move |_, key, _, _| {
-                    let dir = match key {
-                        gtk::gdk::Key::Escape if art.st.borrow().selected.is_some() => {
+                    let selected = art.st.borrow().selected;
+                    let dir = match key_action(key, selected.is_some()) {
+                        None => return glib::Propagation::Proceed,
+                        Some(KeyAction::Clear) => {
                             art.deselect();
                             return glib::Propagation::Stop;
                         }
-                        gtk::gdk::Key::Left => Dir::Left,
-                        gtk::gdk::Key::Right => Dir::Right,
-                        gtk::gdk::Key::Up => Dir::Up,
-                        gtk::gdk::Key::Down => Dir::Down,
-                        _ => return glib::Propagation::Proceed,
+                        Some(KeyAction::Enter) => {
+                            if let Some(b) = selected {
+                                art.pick(b, Pick::Enter);
+                            }
+                            return glib::Propagation::Stop;
+                        }
+                        Some(KeyAction::Move(d)) => d,
                     };
                     let (view, cur, art_ref) = {
                         let s = art.st.borrow();
@@ -405,7 +449,7 @@ impl Art {
                         None => v.hotspots.iter().find(|h| h.visual).map(|h| h.button),
                     };
                     if let Some(n) = next {
-                        art.select(n);
+                        art.pick(n, Pick::Arrow);
                     }
                     glib::Propagation::Stop
                 });
@@ -435,6 +479,10 @@ impl Art {
 
     /// Selects an input and calls the selection callback.
     pub fn select(&self, b: Button) {
+        self.pick(b, Pick::Pointer);
+    }
+
+    fn pick(&self, b: Button, how: Pick) {
         let cb = {
             let mut s = self.st.borrow_mut();
             s.selected = Some(b);
@@ -444,7 +492,7 @@ impl Art {
         self.show(b);
         self.area.queue_draw();
         if let Some(cb) = cb {
-            cb(Some(b));
+            cb(Some(b), how);
         }
     }
 
@@ -459,7 +507,7 @@ impl Art {
         };
         self.area.queue_draw();
         if let Some(cb) = cb {
-            cb(None);
+            cb(None, Pick::Pointer);
         }
     }
 
@@ -475,7 +523,7 @@ impl Art {
         }
     }
 
-    pub fn connect_selected(&self, f: impl Fn(Option<Button>) + 'static) {
+    pub fn connect_selected(&self, f: impl Fn(Option<Button>, Pick) + 'static) {
         self.st.borrow_mut().on_select = Some(Rc::new(f));
     }
 
@@ -629,7 +677,7 @@ fn draw(area: &gtk::DrawingArea, cr: &cairo::Context, w: i32, h: i32, st: &mut A
             let (cx, cy) = (bx + bw - 2.0 * px * 3.0, by + 2.0 * px * 3.0);
             cr.new_sub_path();
             cr.arc(cx, cy, 6.0 * px, 0.0, std::f64::consts::TAU);
-            cr.set_source_rgb(0.96, 0.62, 0.07);
+            cr.set_source_rgb(CHANGED_DOT.0, CHANGED_DOT.1, CHANGED_DOT.2);
             let _ = cr.fill_preserve();
             let bg = if dark { 0.15 } else { 1.0 };
             cr.set_source_rgb(bg, bg, bg);
@@ -745,6 +793,28 @@ mod tests {
         assert_eq!(after_view_switch(Some(Button::P3), &art.front), None);
         assert_eq!(after_view_switch(Some(Button::Lt), &art.back), Some(Button::Lt));
         assert_eq!(after_view_switch(None, &art.top), None);
+    }
+
+    /// Arrow keys step through the picture; only Enter or Space hands the focus to the list, and
+    /// only when there is a selection (otherwise Space and Enter keep their usual meaning).
+    #[test]
+    fn keys_in_the_picture() {
+        use gtk::gdk::Key;
+        assert_eq!(key_action(Key::Left, true), Some(KeyAction::Move(Dir::Left)));
+        assert_eq!(key_action(Key::Down, false), Some(KeyAction::Move(Dir::Down)));
+        assert_eq!(key_action(Key::Return, true), Some(KeyAction::Enter));
+        assert_eq!(key_action(Key::space, true), Some(KeyAction::Enter));
+        assert_eq!(key_action(Key::Return, false), None);
+        assert_eq!(key_action(Key::Escape, true), Some(KeyAction::Clear));
+        assert_eq!(key_action(Key::Escape, false), None);
+        assert_eq!(key_action(Key::Tab, true), None);
+    }
+
+    /// The list's dots are styled from the same constant as the picture's, so the CSS must say the
+    /// same colour.
+    #[test]
+    fn changed_dot_css_is_the_picture_colour() {
+        assert_eq!(css_rgb(CHANGED_DOT), "rgb(245, 158, 18)");
     }
 
     #[test]

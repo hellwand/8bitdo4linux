@@ -40,6 +40,49 @@ pub const SECTIONS: &[Section] = &[
     Section { key: "maintenance", title: "Maintenance", icon: "emblem-system-symbolic", per_profile: false },
 ];
 
+fn per_profile(key: &str) -> bool {
+    SECTIONS.iter().any(|s| s.key == key && s.per_profile)
+}
+
+fn section_title(key: &str) -> &'static str {
+    SECTIONS.iter().find(|s| s.key == key).map_or("", |s| s.title)
+}
+
+/// What an action leaves behind; decides which unsaved edits it would drop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Leave {
+    /// Another profile to edit: the pages of the edited profile. Lighting and Motion are global on
+    /// the controller and keep their edits.
+    Slot,
+    /// Back to the device list or closing the window: every page.
+    Device,
+}
+
+/// The pages with unsaved edits (key, dirty) that `leave` would drop.
+fn lost_pages(pages: &[(&'static str, bool)], leave: Leave) -> Vec<&'static str> {
+    pages.iter().filter(|(k, d)| *d && (leave == Leave::Device || per_profile(k))).map(|(k, _)| *k).collect()
+}
+
+/// Pages that are filled again after reading the controller: never one with unsaved edits, so an
+/// Apply on one page (or any other reload) keeps what is pending on the others.
+fn pages_to_reload(pages: &[(&'static str, bool)]) -> Vec<&'static str> {
+    pages.iter().filter(|(_, d)| !*d).map(|(k, _)| *k).collect()
+}
+
+/// The text of the discard dialog for the given page titles.
+fn guard_body(titles: &[&str]) -> String {
+    let names = match titles {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    if titles.len() > 1 {
+        format!("Your changes on {names} are not written to the controller yet. To keep them, apply each page first.")
+    } else {
+        format!("Your changes on {names} are not written to the controller yet.")
+    }
+}
+
 type Hook = Box<dyn Fn(&Rc<Ctl>)>;
 type CmdHook = Box<dyn Fn(&Rc<Ctl>) -> Result<Vec<Args>, String>>;
 
@@ -191,6 +234,11 @@ impl Ctl {
         self.busy_bar.set_fraction(0.0);
         self.busy_box.set_reveal_child(on);
         self.content_area.set_sensitive(!on);
+        for w in
+            [self.apply_bar.upcast_ref::<gtk::Widget>(), self.slot_drop.upcast_ref(), self.active_menu.upcast_ref()]
+        {
+            w.set_sensitive(!on);
+        }
     }
 
     /// Runs requests in order on a worker; shows busy state and progress; `then` gets the results.
@@ -349,7 +397,9 @@ impl Ctl {
             a.set_active_profile(active);
         }
         let pages: Vec<_> = self.edit_pages.borrow().clone();
-        for p in pages {
+        let flags: Vec<_> = pages.iter().map(|p| (p.key, p.dirty.get())).collect();
+        let keep = pages_to_reload(&flags);
+        for p in pages.iter().filter(|p| keep.contains(&p.key)) {
             p.reload(self);
         }
         let n = self.listeners.borrow().len();
@@ -379,6 +429,71 @@ impl Ctl {
         }
         self.slot_drop.set_selected(self.slot.get() as u32);
         self.syncing.set(false);
+    }
+
+    /// Shows the edited slot in the header drop-down without loading it.
+    fn show_slot(&self) {
+        self.syncing.set(true);
+        self.slot_drop.set_selected(self.slot.get() as u32);
+        self.syncing.set(false);
+    }
+
+    /// Runs `go` now, or asks first when it would drop unsaved edits (see [`Leave`]). Discard
+    /// reverts those pages, then runs `go`; Apply (offered when one page has edits) writes them and
+    /// runs `go` once the write succeeded; Cancel and Apply run `cancel` right away.
+    pub fn guard(
+        self: &Rc<Self>,
+        leave: Leave,
+        go: impl FnOnce(&Rc<Ctl>) + 'static,
+        cancel: impl FnOnce(&Rc<Ctl>) + 'static,
+    ) {
+        let flags: Vec<_> = self.edit_pages.borrow().iter().map(|p| (p.key, p.dirty.get())).collect();
+        let lost = lost_pages(&flags, leave);
+        if lost.is_empty() {
+            return go(self);
+        }
+        let titles: Vec<_> = lost.iter().map(|k| section_title(k)).collect();
+        let d =
+            adw::MessageDialog::new(Some(&self.window), Some("Discard unsaved changes?"), Some(&guard_body(&titles)));
+        d.add_response("cancel", "Cancel");
+        d.add_response("discard", "Discard");
+        d.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+        // Apply writes one page; several at once could overwrite each other on an empty slot.
+        if lost.len() == 1 {
+            d.add_response("apply", "Apply");
+            d.set_response_appearance("apply", adw::ResponseAppearance::Suggested);
+        }
+        d.set_default_response(Some("cancel"));
+        d.set_close_response("cancel");
+        let (c, go, cancel) = (self.clone(), Cell::new(Some(go)), Cell::new(Some(cancel)));
+        d.connect_response(None, move |_, r| {
+            let pages: Vec<_> = c.edit_pages.borrow().iter().filter(|p| lost.contains(&p.key)).cloned().collect();
+            match r {
+                "discard" => {
+                    for p in &pages {
+                        p.reload(&c);
+                    }
+                    c.update_chrome();
+                    if let Some(g) = go.take() {
+                        g(&c);
+                    }
+                }
+                "apply" => {
+                    if let Some(f) = cancel.take() {
+                        f(&c);
+                    }
+                    if let (Some(p), Some(g)) = (pages.into_iter().next(), go.take()) {
+                        c.apply_page(p, g);
+                    }
+                }
+                _ => {
+                    if let Some(f) = cancel.take() {
+                        f(&c);
+                    }
+                }
+            }
+        });
+        d.present();
     }
 
     /// Rows of the sidebar and the apply bar follow the pages' dirty flags.
@@ -522,13 +637,20 @@ impl Ctl {
     pub fn apply(self: &Rc<Self>) {
         let key = *self.current.borrow();
         let Some(page) = self.edit_pages.borrow().iter().find(|p| p.key == key).cloned() else { return };
+        self.apply_page(page, |c| c.load(false));
+    }
+
+    /// Writes one page's edits; `next` runs after a successful write and reloads what it needs
+    /// (pages with unsaved edits keep them, see [`pages_to_reload`]).
+    fn apply_page(self: &Rc<Self>, page: Rc<EditPage>, next: impl FnOnce(&Rc<Ctl>) + 'static) {
         let cmds = match page.build_commands(self) {
             Ok(c) => c,
             Err(m) => return self.toast(&m),
         };
         if cmds.is_empty() {
             page.reload(self);
-            return self.update_chrome();
+            self.update_chrome();
+            return next(self);
         }
         let cmds = cmds.into_iter().map(|c| self.fill_slot(c)).collect();
         self.run("Writing to the controller", cmds, true, move |ctl, res| {
@@ -548,7 +670,8 @@ impl Ctl {
                 "Saved to the controller."
             });
             page.dirty.set(false);
-            ctl.load(false);
+            ctl.update_chrome();
+            next(ctl);
         });
     }
 }
@@ -883,8 +1006,16 @@ impl DeviceView {
                 }
                 let n = d.selected() as usize;
                 if n < 3 && n != c.slot.get() {
-                    c.slot.set(n);
-                    c.load_slot();
+                    // After an Apply from the dialog the list is read again (the write may have
+                    // created the profile); `load` keeps the chosen slot.
+                    c.guard(
+                        Leave::Slot,
+                        move |c| {
+                            c.slot.set(n);
+                            c.load(false);
+                        },
+                        |c| c.show_slot(),
+                    );
                 }
             });
         }
@@ -931,6 +1062,11 @@ impl DeviceView {
         split.set_show_content(false);
 
         let side_header = adw::HeaderBar::new();
+        // With unsaved edits the page cannot be popped (no back button, gesture or shortcut);
+        // this button stands in for the back button then and asks first.
+        let back = gtk::Button::builder().icon_name("go-previous-symbolic").tooltip_text("Back").visible(false).build();
+        back.update_property(&[gtk::accessible::Property::Label("Back")]);
+        side_header.pack_start(&back);
         let side_tb = adw::ToolbarView::new();
         side_tb.add_top_bar(&side_header);
         side_tb.set_content(Some(
@@ -955,6 +1091,28 @@ impl DeviceView {
         bin.add_breakpoint(bp);
         bin.set_child(Some(&split));
         let nav_page = adw::NavigationPage::builder().title(display_name(dev)).tag("device").child(&bin).build();
+        {
+            let (c, page, b) = (Rc::downgrade(&ctl), nav_page.downgrade(), back.clone());
+            ctl.chrome_listeners.borrow_mut().push(Box::new(move || {
+                let (Some(c), Some(page)) = (c.upgrade(), page.upgrade()) else { return };
+                let dirty = c.any_dirty();
+                page.set_can_pop(!dirty);
+                b.set_visible(dirty);
+            }));
+            let (c, page) = (Rc::downgrade(&ctl), nav_page.downgrade());
+            back.connect_clicked(move |_| {
+                let (Some(c), Some(page)) = (c.upgrade(), page.upgrade()) else { return };
+                c.guard(
+                    Leave::Device,
+                    move |_| {
+                        if let Some(nav) = page.parent().and_downcast::<adw::NavigationView>() {
+                            nav.pop();
+                        }
+                    },
+                    |_| {},
+                );
+            });
+        }
 
         let view = DeviceView { nav_page, ctl, side_list, overview };
         view.update(dev, multi);
@@ -1071,5 +1229,41 @@ impl Overview {
         self.firmware.set_subtitle(d.firmware.as_deref().unwrap_or("Unknown"));
         self.id.set_subtitle(&d.id);
         self.battery.set(d);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Lighting and Motion are global on the controller: switching the edited profile does not
+    /// touch them, so only the per-profile pages count as lost; leaving the device loses all.
+    #[test]
+    fn switching_the_profile_loses_only_the_profile_pages() {
+        let pages = [("buttons", true), ("sticks", false), ("lighting", true), ("motion", false)];
+        assert_eq!(lost_pages(&pages, Leave::Slot), vec!["buttons"]);
+        assert_eq!(lost_pages(&pages, Leave::Device), vec!["buttons", "lighting"]);
+        assert!(lost_pages(&[("lighting", true)], Leave::Slot).is_empty(), "no dialog needed");
+        assert!(lost_pages(&[("buttons", false)], Leave::Device).is_empty());
+    }
+
+    /// After Apply on Buttons (its flag is cleared first) the reload must not overwrite the
+    /// unsaved edits of Sticks & Triggers.
+    #[test]
+    fn reload_after_apply_keeps_other_pages_edits() {
+        let pages = [("buttons", false), ("sticks", true), ("vibration", false)];
+        assert_eq!(pages_to_reload(&pages), vec!["buttons", "vibration"]);
+    }
+
+    /// The dialog names every page that would lose edits; with several it says how to keep them,
+    /// since its Apply writes only one page.
+    #[test]
+    fn guard_text_names_the_pages() {
+        assert_eq!(guard_body(&["Buttons"]), "Your changes on Buttons are not written to the controller yet.");
+        let two = guard_body(&["Buttons", "Sticks & Triggers"]);
+        assert!(
+            two.starts_with("Your changes on Buttons and Sticks & Triggers are") && two.contains("apply each page")
+        );
+        assert!(guard_body(&["Buttons", "Vibration", "Lighting"]).contains("Buttons, Vibration and Lighting"));
     }
 }
