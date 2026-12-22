@@ -83,8 +83,9 @@ zero (the app sends uninitialised 0xCC). Read-request CRCs are computed over the
 
 ## Proposed socket commands
 
-Added to `docs/socket-protocol.md` when wired. Device selection: optional `--device <id>` args
-pair is omitted here; with one device it is implied. Slots are 0-based in the API (the app shows
+Implemented in the daemon (summary in `docs/socket-protocol.md`, which also lists `profile active`
+and `rumble test`). Device selection: an optional trailing `--device <id>` args pair is omitted here;
+with one device it is implied. Slots are 0-based in the API (the app shows
 "slot 1" for 0). Complex values travel as one JSON string argument. JSON of the types is the
 `serde` form of the proto types (`Slot`, `MacroUpload`): names are strings, `Output`/`Button`/
 `MotionTarget`/... are variant names (`"A"`, `"RightStick"`, unknown values `{"Other": 123}`),
@@ -102,6 +103,14 @@ markers and colours are plain numbers.
 | `["macro","read","<slot>","<index>"]` | `{"steps":[...]}` |
 
 Long operations (full write, macro erase) send `progress` events as in the socket protocol.
+Implementation notes (deviations from the first draft, all additive): `profile delete` sets the markers
+of slot, rumble, sticks, triggers, special, button map, macros and X-input vibration range to 0 and leaves
+motion and LED as the app does; `led set` also returns `verified`; `macro read` returns name, trigger,
+cycles and interval besides `steps`; reads send no `14` bank select (the bank is only known from the
+read itself); `macro upload` executes `profile` then `data` and verifies both (object compare and
+macro read-back); `rumble test` sends `81 04 08` with left in byte 6 and right in byte 7, waits
+`ms`, then sends `0 0`. The firmware runs the motors for a fixed time of its own (about 100, unit
+untested), so a long `ms` may buzz only briefly. [H]
 Errors: `bad_args` for index/name/step-count violations, `device_error` for missing acks (timeout)
 or a read-back that differs from what was written.
 

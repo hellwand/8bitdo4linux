@@ -28,8 +28,9 @@ controller --2.4G--> dongle (2dc8:310b) --hidraw (vendor config interface)--> da
   `ID_INPUT_JOYSTICK` and UPower lists it as `gaming-input`.
 - Games must not see this fake pad: `packaging/udev/72-8bitdo4linux.rules` makes its nodes root-only,
   removes the `uaccess` tag and sets `LIBINPUT_IGNORE_DEVICE=1`.
-- One worker thread owns all device I/O; future commands (profiles, firmware) run through it and
-  pause battery polling.
+- One worker thread owns all device I/O; profile, settings, macro and rumble commands run through
+  it and pause battery polling. Every write is read back and compared (`verified` in the result);
+  a missing acknowledgement stops the operation, nothing is retried.
 - Over the USB cable the status reply is untested: without a reply the device is listed without a
   percentage and no virtual battery is created. Dongle vs cable cannot be told apart by the
   read-only query, so `connection` is `unknown` in this version.
@@ -50,9 +51,17 @@ Everyone else gets one `access_denied` error line.
 
 ```
 8bitdo4linux status [--json]      # via the daemon
-8bitdo4linux status --direct      # one raw read of the hidraw, no daemon (needs access to the node)
+8bitdo4linux status --direct      # one raw read of the hidraw, no daemon (root: it must hold the input nodes open)
 8bitdo4linux watch                # state events as JSON lines
 8bitdo4linux refresh              # sample now
+8bitdo4linux profile list|active  # slots, names, active slot
+8bitdo4linux profile get 0 [--json]        # one slot (or `all`)
+8bitdo4linux profile set 0 '<Slot JSON>'   # write a slot; `profile delete 0` clears it
+8bitdo4linux settings set 0 '{"sticks":{"left_start":38}}'   # JSON merge patch on a slot
+8bitdo4linux settings led get|dynamic|hotwheel|custom|off
+8bitdo4linux macro upload 0 1 jump P1 jump.ini   # slot index name trigger file; `macro read 0 1`
+8bitdo4linux rumble test 128 128 500   # left, right (0-255), ms
+# the device commands take --json (raw result) and --device <id> (several controllers)
 8bitdo4linux daemon [--group G] [--no-uhid] [--socket PATH]
 ```
 
