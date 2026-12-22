@@ -819,6 +819,7 @@ pub struct DeviceView {
     pub ctl: Rc<Ctl>,
     side_list: gtk::ListBox,
     overview: Overview,
+    side_title: adw::WindowTitle,
 }
 
 struct Overview {
@@ -865,6 +866,16 @@ pub fn display_name(d: &Device) -> String {
         (false, _) => d.name.clone(),
         (true, false) => d.model.clone(),
         _ => d.id.clone(),
+    }
+}
+
+/// Title and subtitle of the sidebar header, which is only 180-210 px wide: "8BitDo Ultimate 2
+/// Wireless" does not fit on one line, so the brand goes into the subtitle and the model stays
+/// readable. Names without the brand prefix stay whole.
+pub fn split_brand(name: &str) -> (&str, &str) {
+    match name.strip_prefix("8BitDo ") {
+        Some(rest) if !rest.trim().is_empty() => (rest, "8BitDo"),
+        _ => (name, ""),
     }
 }
 
@@ -1158,11 +1169,16 @@ impl DeviceView {
         split.set_show_content(false);
 
         let side_header = adw::HeaderBar::new();
-        // With unsaved edits the page cannot be popped (no back button, gesture or shortcut);
-        // this button stands in for the back button then and asks first.
-        let back = gtk::Button::builder().icon_name("go-previous-symbolic").tooltip_text("Back").visible(false).build();
+        // Own Back button instead of the header's: the standard one activates `navigation.pop`,
+        // which the split view takes first and only uses to hide its content (invisible while not
+        // collapsed), so going back took two clicks. This one pops the device page directly and,
+        // with unsaved edits (the page then cannot be popped by gesture or shortcut), asks first.
+        side_header.set_show_back_button(false);
+        let back = gtk::Button::builder().icon_name("go-previous-symbolic").tooltip_text("Controllers").build();
         back.update_property(&[gtk::accessible::Property::Label("Back")]);
         side_header.pack_start(&back);
+        let side_title = adw::WindowTitle::new("", "");
+        side_header.set_title_widget(Some(&side_title));
         let side_tb = adw::ToolbarView::new();
         side_tb.add_top_bar(&side_header);
         side_tb.set_content(Some(
@@ -1173,6 +1189,8 @@ impl DeviceView {
         split.set_content(Some(&content_page));
         split.set_min_sidebar_width(180.0);
         split.set_max_sidebar_width(210.0);
+        // Side by side, the sidebar's Back is the only one; collapsed, the content's leads to the sidebar.
+        split.bind_property("collapsed", &header, "show-back-button").sync_create().build();
 
         // Collapse into a navigation stack on narrow widths, decided by the page's own width.
         let bin = adw::BreakpointBin::new();
@@ -1188,12 +1206,10 @@ impl DeviceView {
         bin.set_child(Some(&split));
         let nav_page = adw::NavigationPage::builder().title(display_name(dev)).tag("device").child(&bin).build();
         {
-            let (c, page, b) = (Rc::downgrade(&ctl), nav_page.downgrade(), back.clone());
+            let (c, page) = (Rc::downgrade(&ctl), nav_page.downgrade());
             ctl.chrome_listeners.borrow_mut().push(Box::new(move || {
                 let (Some(c), Some(page)) = (c.upgrade(), page.upgrade()) else { return };
-                let dirty = c.any_dirty();
-                page.set_can_pop(!dirty);
-                b.set_visible(dirty);
+                page.set_can_pop(!c.any_dirty());
             }));
             let (c, page) = (Rc::downgrade(&ctl), nav_page.downgrade());
             back.connect_clicked(move |_| {
@@ -1210,7 +1226,7 @@ impl DeviceView {
             });
         }
 
-        let view = DeviceView { nav_page, ctl, side_list, overview };
+        let view = DeviceView { nav_page, ctl, side_list, overview, side_title };
         view.update(dev, multi);
         view.ctl.load(true);
         view
@@ -1219,7 +1235,12 @@ impl DeviceView {
     pub fn update(&self, d: &Device, multi: bool) {
         self.ctl.multi.set(multi);
         *self.ctl.dev_id.borrow_mut() = d.id.clone();
-        self.nav_page.set_title(&display_name(d));
+        let name = display_name(d);
+        let (title, subtitle) = split_brand(&name);
+        self.side_title.set_title(title);
+        self.side_title.set_subtitle(subtitle);
+        self.side_title.set_tooltip_text(Some(&name));
+        self.nav_page.set_title(&name);
         self.overview.update(d);
         *self.ctl.device_info.borrow_mut() = (
             connection_text(&d.connection).to_owned(),
@@ -1336,6 +1357,16 @@ impl Overview {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The brand moves to the subtitle so the model name fits the narrow sidebar; other names
+    /// (a renamed controller, another brand) are never cut apart.
+    #[test]
+    fn sidebar_title_puts_the_brand_in_the_subtitle() {
+        assert_eq!(split_brand("8BitDo Ultimate 2 Wireless"), ("Ultimate 2 Wireless", "8BitDo"));
+        assert_eq!(split_brand("My Pad"), ("My Pad", ""));
+        assert_eq!(split_brand("8BitDoUltimate"), ("8BitDoUltimate", ""), "only the word 8BitDo");
+        assert_eq!(split_brand("8BitDo "), ("8BitDo ", ""), "never an empty title");
+    }
 
     /// Lighting and Motion are global on the controller: switching the edited profile does not
     /// touch them, so only the per-profile pages count as lost; leaving the device loses all.

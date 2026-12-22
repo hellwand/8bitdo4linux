@@ -22,6 +22,10 @@ struct Ui {
     shot: Option<Shot>,
     shot_scheduled: std::cell::Cell<bool>,
     shot_target: RefCell<Option<gtk::Window>>,
+    /// Controllers in the last state (0 without a daemon connection).
+    last_count: std::cell::Cell<usize>,
+    /// Cleared once the user goes back to the list themselves; then the list stays.
+    auto_open: std::cell::Cell<bool>,
 }
 
 struct OpenDevice {
@@ -165,6 +169,8 @@ fn build(app: &adw::Application) -> Ui {
         shot: parse_shot(),
         shot_scheduled: Default::default(),
         shot_target: RefCell::new(None),
+        last_count: Default::default(),
+        auto_open: std::cell::Cell::new(true),
     };
     ui.show_problem_text("Connecting", "Waiting for the 8bitdo4linux daemon.", true);
     ui
@@ -222,7 +228,15 @@ impl Ui {
                 self.stack.set_visible_child_name("devices");
             }
         }
+        let before = self.last_count.replace(devices.len());
         let open = self.page.borrow().as_ref().map(|p| p.id.clone());
+        if open.is_none()
+            && self.shot.is_none()
+            && let [d] = devices
+            && should_auto_open(self.auto_open.get(), before, devices.len())
+        {
+            self.open_device(&d.id.clone());
+        }
         if let Some(id) = open {
             match devices.iter().find(|d| d.id == id) {
                 Some(d) => {
@@ -319,11 +333,13 @@ impl Ui {
         self.nav.push(&nav_page);
         let weak = Rc::downgrade(self);
         nav_page.connect_hidden(move |p| {
-            // Back navigation closes the page; stop updating it.
+            // Back navigation closes the page; stop updating it. A disconnect takes the page out
+            // before it pops, so only the user's own Back gets here with the page still registered.
             if let Some(ui) = weak.upgrade() {
                 let mut cur = ui.page.borrow_mut();
                 if cur.as_ref().is_some_and(|c| &c.view.nav_page == p) {
                     *cur = None;
+                    ui.auto_open.set(false);
                 }
             }
         });
@@ -420,6 +436,13 @@ impl Ui {
     }
 }
 
+/// Opens the controller page directly when exactly one controller appears (at startup or after the
+/// last one was unplugged): a one-row list is a pointless extra click. Never once the user went back
+/// to the list themselves, and never when a second controller goes away (the user is choosing).
+fn should_auto_open(allowed: bool, before: usize, now: usize) -> bool {
+    allowed && before == 0 && now == 1
+}
+
 fn problem_text(p: &Problem) -> (&'static str, String) {
     match p {
         Problem::NotRunning => (
@@ -443,5 +466,31 @@ fn problem_text(p: &Problem) -> (&'static str, String) {
             ),
         ),
         Problem::Other(e) => ("Connection problem", format!("{e}\nThe app keeps retrying.")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_auto_open;
+
+    #[test]
+    fn one_controller_opens_directly() {
+        // Startup and replugging the only controller: skip the one-row list.
+        assert!(should_auto_open(true, 0, 1));
+    }
+
+    #[test]
+    fn going_back_keeps_the_list() {
+        // The user asked for the list; replugging must not push them forward again.
+        assert!(!should_auto_open(false, 0, 1));
+    }
+
+    #[test]
+    fn several_controllers_need_a_choice() {
+        assert!(!should_auto_open(true, 0, 2));
+        // One of two unplugged while the list shows: the user is choosing, leave it.
+        assert!(!should_auto_open(true, 2, 1));
+        // A state update with the same single controller is not an appearance.
+        assert!(!should_auto_open(true, 1, 1));
     }
 }

@@ -21,6 +21,13 @@ app) clears all profiles, ends with "No profile" and sets the lighting back to t
 
 ### Fixed
 
+- Going back from a controller to the list takes one click again, and there is only one Back button.
+  Both header bars showed one; each click first went to the sidebar's split view, which only hid
+  its content (not visible while side by side), so the second click went back. The content header
+  shows its Back button only when the window is narrow and the sidebar is a page of its own. The
+  sidebar header shows the model ("Ultimate 2 Wireless") with "8BitDo" below it instead of a cut-off
+  "8BitDo Ultimate …"; the full name is the tooltip. With exactly one controller, the app opens it
+  directly instead of a list with one row; after going back to the list it stays there (#40).
 - The page no longer jumps while the controller is written. The progress bar at the top and the
   "Unsaved changes" bar at the bottom are replaced by one status bar of constant height at the bottom
   of the device view: the idle line (active profile, connection, battery), "Unsaved changes on <page>"
