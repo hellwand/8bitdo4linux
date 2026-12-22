@@ -1004,6 +1004,8 @@ impl DeviceView {
         toolbar.add_top_bar(&header);
         toolbar.add_top_bar(&overlay_col);
         toolbar.add_bottom_bar(&status_inner);
+        // Raised: the status bar stands out from the page like the header bar does.
+        toolbar.set_bottom_bar_style(adw::ToolbarStyle::Raised);
         let toasts = adw::ToastOverlay::new();
         toolbar.set_content(Some(&content_area));
         toasts.set_child(Some(&toolbar));
