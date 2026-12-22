@@ -17,8 +17,10 @@ and bootloader commands are never sent.
 
 ![The Buttons page in a dark theme: the controller picture and the list of buttons, each with its own dropdown](docs/screenshots/buttons-dark.png)
 
-<p>
-<img src="docs/screenshots/overview.png" width="48%" alt="The Overview page in a dark theme: the controller picture with name, connection and battery, firmware and serial"> <img src="docs/screenshots/sticks.png" width="48%" alt="The Sticks and Triggers page in a light theme: live stick views, dead zone, outer limit and invert switches">
+<p align="center">
+<img src="docs/screenshots/overview.png" width="47%" alt="The Overview page in a dark theme: the controller picture with name, connection and battery, firmware and serial">
+&nbsp;&nbsp;&nbsp;
+<img src="docs/screenshots/sticks.png" width="47%" alt="The Sticks and Triggers page in a light theme: live stick views, dead zone, outer limit and invert switches">
 </p>
 
 ## How it works
