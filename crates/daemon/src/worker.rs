@@ -6,6 +6,8 @@
 //! Device operations (profiles, settings, macros, rumble) are [`Job::Op`]s executed here, one at a
 //! time; while one runs the device is marked busy and no sample is scheduled for it, and sampling
 //! resumes only after a short quiet time ([`OP_QUIET`]).
+//! While at least one client watches the state, the active slot is read every [`ACTIVE_POLL`]
+//! so that a profile switch with the controller's own button reaches the clients.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -46,6 +48,10 @@ const BLAME_WINDOW: Duration = Duration::from_secs(10);
 const SETTLE_MAX: Duration = Duration::from_secs(300);
 /// No battery query this soon after a device operation.
 const OP_QUIET: Duration = Duration::from_secs(2);
+/// Spacing of the active-slot reads while a client watches (the header read of `profile active`),
+/// and the pause after a failed one.
+const ACTIVE_POLL: Duration = Duration::from_secs(3);
+const ACTIVE_POLL_BACKOFF: Duration = Duration::from_secs(60);
 /// A calibration session ends without saving if no `calibrate save` arrives within this time.
 const CALIBRATION_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -81,8 +87,13 @@ pub struct Handle {
 impl Handle {
     pub fn submit(&self, job: Job) {
         if self.tx.send(job).is_ok() {
-            let _ = (&self.wake).write(&[1]);
+            self.wake();
         }
+    }
+
+    /// Makes the worker look at its deadlines again (e.g. a client started watching).
+    pub fn wake(&self) {
+        let _ = (&self.wake).write(&[1]);
     }
 }
 
@@ -114,6 +125,8 @@ struct Dev {
     /// A device operation is running: no sampling.
     busy: bool,
     profiles: Option<ProfilesSummary>,
+    /// Next read of the active slot (only while a client watches).
+    next_poll: Instant,
     /// Open calibration session: no battery queries, other commands refused.
     calibration: Option<Calibration>,
 }
@@ -141,6 +154,7 @@ impl Dev {
             uhid_failed: false,
             busy: false,
             profiles: None,
+            next_poll: ready_at,
             calibration: None,
         }
     }
@@ -150,8 +164,20 @@ impl Dev {
         !self.busy && self.calibration.is_none() && self.next <= now && self.ready_at <= now
     }
 
+    /// May the active slot be read now? Only while someone watches, once the profile summary
+    /// exists (the first profile read made it), and never inside an operation or calibration.
+    fn poll_due(&self, now: Instant, watched: bool) -> bool {
+        watched
+            && self.profiles.is_some()
+            && !self.busy
+            && self.calibration.is_none()
+            && self.ready_at <= now
+            && self.next_poll <= now
+    }
+
     /// Runs a device operation exclusively: no sampling while `f` runs, and none for
-    /// [`OP_QUIET`] afterwards. A drop of the link soon after is blamed on us like for a query.
+    /// [`OP_QUIET`] afterwards (no active-slot read for [`ACTIVE_POLL`]). A drop of the link soon
+    /// after is blamed on us like for a query.
     fn exec<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         self.busy = true;
         self.last_query = Some(Instant::now());
@@ -160,7 +186,33 @@ impl Dev {
         let now = Instant::now();
         self.last_query = Some(now);
         self.next = self.next.max(now + OP_QUIET);
+        self.next_poll = self.next_poll.max(now + ACTIVE_POLL);
         r
+    }
+
+    /// One read of the active slot (see [`Dev::poll_due`]).
+    fn poll_active(&mut self) {
+        let r = match hidraw::open(&self.node) {
+            Ok(file) => {
+                let mut t = HidrawTransport(file);
+                self.exec(|_| ops::run(&Op::ProfileActive, &mut t, &mut |_, _, _| {}))
+            }
+            Err(e) => Err(OpError::device(format!("open {}: {e}", self.node.display()))),
+        };
+        self.polled(r, Instant::now());
+    }
+
+    /// Takes a poll's result: a different slot changes the state (so watchers get an event), the
+    /// same one changes nothing. A failure only delays the next poll; unlike a failed write it
+    /// cannot have changed the device, so no revision bump.
+    fn polled(&mut self, r: Result<Outcome, OpError>, now: Instant) {
+        match r {
+            Ok(o) => self.note(&o),
+            Err(e) => {
+                eprintln!("8bitdo4linux: {}: reading the active profile failed: {}", self.id, e.msg);
+                self.next_poll = self.next_poll.max(now + ACTIVE_POLL_BACKOFF);
+            }
+        }
     }
 
     /// Keeps the state's profile summary in step with what the operation saw or changed.
@@ -314,16 +366,24 @@ impl Worker {
             self.rescan_if_due();
             self.expire_calibrations();
             self.sample_due();
+            self.poll_due();
             self.finish_refreshes();
             self.publish();
         }
     }
 
     fn next_deadline(&self) -> Option<Instant> {
+        let watched = self.hub.watched();
         self.devs
             .values()
             .map(|d| d.next)
             .chain(self.devs.values().filter_map(|d| d.calibration.map(|c| c.deadline)))
+            .chain(
+                self.devs
+                    .values()
+                    .filter(|d| watched && d.profiles.is_some() && d.calibration.is_none())
+                    .map(|d| d.next_poll.max(d.ready_at)),
+            )
             .chain(self.rescan_at)
             .chain(std::iter::once(self.next_full_rescan))
             .min()
@@ -523,6 +583,16 @@ impl Worker {
         }
     }
 
+    /// Device operations ran before this in the same loop pass (jobs are drained first), and
+    /// [`Dev::exec`] holds the poll off for a while after each.
+    fn poll_due(&mut self) {
+        let now = Instant::now();
+        let watched = self.hub.watched();
+        for d in self.devs.values_mut().filter(|d| d.poll_due(now, watched)) {
+            d.poll_active();
+        }
+    }
+
     fn finish_refreshes(&mut self) {
         if !self.waiting.is_empty() && self.devs.values().all(|d| !d.sampling) {
             self.waiting.drain(..).for_each(|s| {
@@ -692,6 +762,52 @@ mod tests {
         d.note(&Outcome { active: Some(2), ..Outcome::default() });
         assert_eq!(d.profiles.as_ref().unwrap().active, Some(2));
         assert_eq!(d.profiles.as_ref().unwrap().rev, 1);
+    }
+
+    fn dev_with_profiles(active: Option<u8>) -> Dev {
+        let mut d = test_dev();
+        d.profiles = Some(ProfilesSummary { active, names: vec![Some("GTA".into()), None, None], rev: 4 });
+        d.next_poll = Instant::now();
+        d
+    }
+
+    /// A profile switch with the controller's button is only noticed by reading; but every read
+    /// is radio traffic to a battery device, so it is done only while a client watches, and
+    /// never inside or right after an operation (the worker serialises all I/O).
+    #[test]
+    fn active_slot_is_polled_only_for_watchers_and_never_during_an_operation() {
+        let mut d = dev_with_profiles(Some(0));
+        let now = Instant::now() + Duration::from_millis(10);
+        assert!(d.poll_due(now, true), "watched: due");
+        assert!(!d.poll_due(now, false), "nobody watches: no poll");
+        assert!(!test_dev().poll_due(now, true), "no profile summary yet: nothing to keep up to date");
+        let during = d.exec(|d| d.poll_due(now + Duration::from_secs(3600), true));
+        assert!(!during, "not inside an operation");
+        assert!(!d.poll_due(Instant::now(), true), "not right after one");
+        assert!(d.poll_due(Instant::now() + ACTIVE_POLL + Duration::from_millis(50), true), "every few seconds");
+        assert!(!calibrating_dev().poll_due(now + Duration::from_secs(3600), true), "not during calibration");
+    }
+
+    /// Watchers get a state event when the slot differs, none when it is the same (the poll must
+    /// not flood clients), and a failed read neither changes the state nor retries soon.
+    #[test]
+    fn a_polled_slot_change_is_broadcast_once() {
+        let hub = Arc::new(Hub::new());
+        let publish = |d: &Dev| hub.set(State { protocol: PROTOCOL, devices: vec![d.state()] });
+        let mut d = dev_with_profiles(Some(0));
+        publish(&d);
+        let now = Instant::now();
+        d.polled(Ok(Outcome { active: Some(1), ..Outcome::default() }), now);
+        assert!(publish(&d), "switched on the controller: event");
+        assert_eq!(d.profiles.as_ref().unwrap().active, Some(1));
+        d.polled(Ok(Outcome { active: Some(1), ..Outcome::default() }), now);
+        assert!(!publish(&d), "same slot: no event");
+        d.polled(Ok(Outcome { active: Some(3), ..Outcome::default() }), now);
+        assert!(publish(&d), "switched to no profile: event");
+        assert_eq!(d.profiles.as_ref().unwrap().active, None);
+        d.polled(Err(OpError::device("no ack")), now);
+        assert!(!publish(&d), "a failed read changes nothing");
+        assert!(!d.poll_due(now + ACTIVE_POLL * 2, true) && d.poll_due(now + ACTIVE_POLL_BACKOFF, true));
     }
 
     fn calibrating_dev() -> Dev {

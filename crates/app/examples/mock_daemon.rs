@@ -13,7 +13,9 @@
 //! Environment: MOCK_NO_DEVICES=1 empty state, MOCK_DENY=1 access_denied for every client,
 //! MOCK_FRESH=1 starts like a factory-fresh controller (all three slots empty, no active slot),
 //! MOCK_FAIL_WRITES=1 every write fails with `device_error`, MOCK_NO_PROFILES=1 answers the profile
-//! commands with `unknown_command` (an old daemon), MOCK_SLOW_MS=n pause per progress step, MOCK_CAL_MS=n centering time, MOCK_CAL_LIMIT=s session limit.
+//! commands with `unknown_command` (an old daemon), MOCK_SLOW_MS=n pause per progress step, MOCK_CAL_MS=n centering time, MOCK_CAL_LIMIT=s session limit,
+//! MOCK_SWITCH_EVERY=s switches the active profile to the next saved one every s seconds while a
+//! client watches, like the controller's profile button (the daemon notices it by polling).
 
 use eightbitdo_proto::macros::{MAX_STEPS, MacroUpload};
 use eightbitdo_proto::plan::{self, Diff};
@@ -110,6 +112,15 @@ impl Mock {
         let limit: u64 = std::env::var("MOCK_CAL_LIMIT").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
         if self.calibration.as_ref().is_some_and(|(_, since)| Self::now() >= since + limit) {
             self.calibration = None;
+        }
+    }
+
+    /// The controller's profile button: the next saved slot becomes active (wrapping).
+    pub fn press_profile_button(&mut self) {
+        let cur = usize::from(self.config.cur_slot);
+        let next = (1..=SLOT_COUNT).map(|k| (cur + k) % SLOT_COUNT).find(|&i| self.config.slots[i].marker.is_enabled());
+        if let Some(n) = next {
+            self.config.cur_slot = n as u16;
         }
     }
 
@@ -647,12 +658,25 @@ fn serve(stream: UnixStream, shared: Arc<Mutex<Shared>>) {
 pub fn run(listener: UnixListener) {
     let shared = Arc::new(Mutex::new(Shared { watchers: Vec::new(), started: Instant::now(), mock: Mock::new() }));
     let bg = shared.clone();
+    let switch_every = std::env::var("MOCK_SWITCH_EVERY")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|&s| s > 0)
+        .map(Duration::from_secs);
     std::thread::spawn(move || {
         let mut last = Value::Null;
+        let mut switched = Instant::now();
         loop {
             std::thread::sleep(Duration::from_millis(500));
             let mut sh = bg.lock().unwrap();
             sh.mock.tick();
+            if let Some(every) = switch_every
+                && !sh.watchers.is_empty()
+                && switched.elapsed() >= every
+            {
+                switched = Instant::now();
+                sh.mock.press_profile_button();
+            }
             let st = state(&sh);
             if st == last {
                 continue;

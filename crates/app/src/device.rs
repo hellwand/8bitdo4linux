@@ -111,6 +111,31 @@ fn idle_line(parts: &[&str]) -> String {
     parts.iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(" \u{b7} ")
 }
 
+/// The rows of the header menu: title and whether the controller uses that profile.
+fn profile_rows(l: &ProfileList) -> Vec<(String, bool)> {
+    (0..3)
+        .map(|i| {
+            let s = l.slots.get(i);
+            (
+                model::slot_title(i, s.and_then(|s| s.name.as_deref()), s.is_some_and(|s| s.valid)),
+                usize::from(l.cur_slot) == i,
+            )
+        })
+        .collect()
+}
+
+/// Below the list: with no active profile no row is marked, so say what the controller uses.
+fn none_active_note(l: &ProfileList) -> Option<&'static str> {
+    (l.cur_slot >= 3).then_some("Active: No profile (factory settings)")
+}
+
+/// Below the list: "Activate Profile N" for the edited profile, if it is saved and not active
+/// (an empty slot would only apply defaults, so the daemon refuses it).
+fn activate_offer(l: &ProfileList, edited: usize) -> Option<String> {
+    let saved = l.slots.get(edited).is_some_and(|s| s.valid);
+    (saved && usize::from(l.cur_slot) != edited).then(|| format!("Activate Profile {}", edited + 1))
+}
+
 type Hook = Box<dyn Fn(&Rc<Ctl>)>;
 type CmdHook = Box<dyn Fn(&Rc<Ctl>) -> Result<Vec<Args>, String>>;
 
@@ -221,19 +246,16 @@ pub struct Ctl {
     recently_saved: Cell<bool>,
     saved_gen: Cell<u32>,
     slot_chosen: Cell<bool>,
-    syncing: Cell<bool>,
     current: RefCell<&'static str>,
     // chrome
     banner: adw::Banner,
     busy_bar: gtk::ProgressBar,
     content_area: gtk::Box,
     stack: gtk::Stack,
-    slot_drop: gtk::DropDown,
-    active_menu: gtk::MenuButton,
+    /// The header's one profile menu: which profile the pages edit; its list marks the active one.
+    profile_menu: gtk::MenuButton,
     /// The menu button's text; ellipsized so the header fits narrow windows (full text in the tooltip).
-    active_label: gtk::Label,
-    editing: gtk::Label,
-    slot_model: gtk::StringList,
+    profile_label: gtk::Label,
     dots: RefCell<Vec<(&'static str, gtk::Image)>>,
     content_page: adw::NavigationPage,
     split: adw::NavigationSplitView,
@@ -250,9 +272,23 @@ impl Ctl {
         self.toasts.add_toast(t);
     }
 
-    /// Picks the profile slot to edit (0-based); loads it.
-    pub fn select_slot(&self, n: usize) {
-        self.slot_drop.set_selected(n as u32);
+    /// Picks the profile slot to edit (0-based) and loads it; asks first when that would drop
+    /// unsaved edits of the edited profile (see [`Ctl::guard`]).
+    pub fn select_slot(self: &Rc<Self>, n: usize) {
+        if n >= 3 || n == self.slot.get() || self.busy.get() {
+            return;
+        }
+        // After an Apply from the dialog the list is read again (the write may have created the
+        // profile); `load` keeps the chosen slot.
+        self.guard(
+            Leave::Slot,
+            move |c| {
+                c.slot.set(n);
+                c.rebuild_profile_menu();
+                c.load(false);
+            },
+            |_| {},
+        );
     }
 
     pub fn slot_valid(&self) -> bool {
@@ -268,9 +304,7 @@ impl Ctl {
         *self.busy_text.borrow_mut() = text.to_owned();
         self.busy_bar.set_fraction(0.0);
         self.content_area.set_sensitive(!on);
-        for w in [self.slot_drop.upcast_ref::<gtk::Widget>(), self.active_menu.upcast_ref()] {
-            w.set_sensitive(!on);
-        }
+        self.profile_menu.set_sensitive(!on);
         self.refresh_status();
         self.chrome_listeners.borrow().iter().for_each(|l| l());
     }
@@ -423,7 +457,7 @@ impl Ctl {
                     ctl.slot_chosen.set(true);
                 }
                 *ctl.list.borrow_mut() = Some(list);
-                ctl.sync_slot_dropdown();
+                ctl.rebuild_profile_menu();
                 ctl.load_slot();
             },
         );
@@ -502,40 +536,39 @@ impl Ctl {
         for p in pages.iter().filter(|p| keep.contains(&p.key)) {
             p.reload(self);
         }
+        self.notify_listeners();
+        self.rebuild_profile_menu();
+        self.update_chrome();
+    }
+
+    fn notify_listeners(self: &Rc<Self>) {
         let n = self.listeners.borrow().len();
         for i in 0..n {
             let l = std::mem::replace(&mut self.listeners.borrow_mut()[i], Box::new(|_| {}));
             l(self);
             self.listeners.borrow_mut()[i] = l;
         }
-        self.rebuild_active_menu();
-        self.update_chrome();
     }
 
-    fn sync_slot_dropdown(&self) {
-        self.syncing.set(true);
-        while self.slot_model.n_items() > 0 {
-            self.slot_model.remove(0);
-        }
-        if let Some(l) = self.list.borrow().as_ref() {
-            for i in 0..3 {
-                let s = l.slots.get(i);
-                self.slot_model.append(&crate::model::slot_title(
-                    i,
-                    s.and_then(|s| s.name.as_deref()),
-                    s.is_some_and(|s| s.valid),
-                ));
+    /// The controller reports another active profile (switched with its own button, or by another
+    /// client): header, status bar, live caption, pictures and the Profiles page follow at once,
+    /// also while pages hold unsaved edits (those are kept).
+    pub fn follow_active(self: &Rc<Self>, active: Option<usize>) {
+        {
+            let mut list = self.list.borrow_mut();
+            let Some(l) = list.as_mut() else { return };
+            let now = (l.cur_slot < 3).then_some(usize::from(l.cur_slot));
+            if now == active {
+                return;
             }
+            l.cur_slot = active.map_or(3, |s| s as u16);
         }
-        self.slot_drop.set_selected(self.slot.get() as u32);
-        self.syncing.set(false);
-    }
-
-    /// Shows the edited slot in the header drop-down without loading it.
-    fn show_slot(&self) {
-        self.syncing.set(true);
-        self.slot_drop.set_selected(self.slot.get() as u32);
-        self.syncing.set(false);
+        for a in self.arts.borrow().iter() {
+            a.set_active_profile(active);
+        }
+        self.notify_listeners();
+        self.rebuild_profile_menu();
+        self.update_chrome();
     }
 
     /// Runs `go` now, or asks first when it would drop unsaved edits (see [`Leave`]). Discard
@@ -596,23 +629,25 @@ impl Ctl {
         d.present();
     }
 
-    /// Rows of the sidebar and the apply bar follow the pages' dirty flags.
-    /// The header menu "Active: Profile 1": which profile the controller uses, switchable from every
-    /// page. Only saved profiles and "No profile (default)" are offered.
-    fn rebuild_active_menu(self: &Rc<Self>) {
+    /// The header menu: the edited profile on the button; in the list all three slots (check mark =
+    /// edited, "Active" = the one the controller uses) and, for a saved profile that is not the
+    /// active one, "Activate Profile N" below.
+    fn rebuild_profile_menu(self: &Rc<Self>) {
         let Some(l) = self.list.borrow().clone() else { return };
-        let active = (l.cur_slot < 3).then_some(usize::from(l.cur_slot));
-        let title_of = |s: usize| {
-            let i = l.slots.get(s);
-            crate::model::slot_title(s, i.and_then(|i| i.name.as_deref()), true)
-        };
-        let text = match active {
-            Some(s) => format!("Active: {}", title_of(s)),
-            None => "Active: No profile".to_owned(),
-        };
-        self.active_label.set_text(&text);
-        self.active_menu.set_tooltip_text(Some(&format!("{text} (the profile the controller uses)")));
-        let pop = gtk::Popover::new();
+        let edited = self.slot.get();
+        let rows = profile_rows(&l);
+        let Some((title, edited_active)) = rows.get(edited).cloned() else { return };
+        self.profile_label.set_text(&title);
+        let tip =
+            if edited_active { format!("Editing {title}, the active profile") } else { format!("Editing {title}") };
+        self.profile_menu.set_tooltip_text(Some(&tip));
+        self.profile_menu.update_property(&[gtk::accessible::Property::Label(&format!("Profile: {tip}"))]);
+        // The same popover with new content: an open menu stays open when the active profile changes.
+        let pop = self.profile_menu.popover().unwrap_or_else(|| {
+            let p = gtk::Popover::new();
+            self.profile_menu.set_popover(Some(&p));
+            p
+        });
         let col = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(2)
@@ -621,29 +656,77 @@ impl Ctl {
             .margin_start(4)
             .margin_end(4)
             .build();
-        let mut entries: Vec<(Option<usize>, String)> = vec![(None, model::NO_PROFILE.to_owned())];
-        entries.extend((0..3).filter(|s| l.slots.get(*s).is_some_and(|i| i.valid)).map(|s| (Some(s), title_of(s))));
-        for (slot, text) in entries {
+        for (slot, (text, active)) in rows.into_iter().enumerate() {
             let row = gtk::Box::builder().spacing(8).build();
             let check = gtk::Image::from_icon_name("object-select-symbolic");
-            check.set_opacity(if slot == active { 1.0 } else { 0.0 });
+            check.set_opacity(if slot == edited { 1.0 } else { 0.0 });
             // Opacity hides it only visually: a screen reader still finds it.
-            check.update_state(&[gtk::accessible::State::Hidden(slot != active)]);
-            check.update_property(&[gtk::accessible::Property::Label("Active on the controller")]);
+            check.update_state(&[gtk::accessible::State::Hidden(slot != edited)]);
+            check.update_property(&[gtk::accessible::Property::Label("Editing")]);
             row.append(&check);
-            row.append(&gtk::Label::builder().label(text).xalign(0.0).hexpand(true).build());
+            // Regular weight like menu items; a button would make its label bold.
+            row.append(&gtk::Label::builder().label(&text).xalign(0.0).hexpand(true).css_classes(["body"]).build());
+            if active {
+                row.append(&gtk::Label::builder().label("Active").css_classes(["body", "dim-label"]).build());
+            }
             let btn = gtk::Button::builder().child(&row).css_classes(["flat"]).build();
+            let name = match (slot == edited, active) {
+                (true, true) => format!("{text}, editing, active"),
+                (true, false) => format!("{text}, editing"),
+                (false, true) => format!("{text}, active"),
+                (false, false) => text,
+            };
+            btn.update_property(&[gtk::accessible::Property::Label(&name)]);
             let (c, pop2) = (Rc::downgrade(self), pop.clone());
             btn.connect_clicked(move |_| {
                 pop2.popdown();
                 if let Some(c) = c.upgrade() {
-                    c.activate(slot);
+                    c.select_slot(slot);
+                }
+            });
+            col.append(&btn);
+        }
+        let note = none_active_note(&l);
+        let offer = activate_offer(&l, edited);
+        if note.is_some() || offer.is_some() {
+            col.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        }
+        if let Some(n) = note {
+            col.append(
+                &gtk::Label::builder()
+                    .label(n)
+                    .xalign(0.0)
+                    .wrap(true)
+                    .margin_start(8)
+                    .margin_end(8)
+                    .margin_top(4)
+                    .margin_bottom(4)
+                    .css_classes(["dim-label"])
+                    .build(),
+            );
+        }
+        if let Some(text) = offer {
+            // Indented like the rows' names (behind the check mark column).
+            let row = gtk::Box::builder().spacing(8).build();
+            let spacer = gtk::Image::from_icon_name("object-select-symbolic");
+            spacer.set_opacity(0.0);
+            row.append(&spacer);
+            row.append(&gtk::Label::builder().label(&text).xalign(0.0).css_classes(["body"]).build());
+            let btn = gtk::Button::builder()
+                .child(&row)
+                .css_classes(["flat"])
+                .tooltip_text("Make the profile you are editing the one the controller uses")
+                .build();
+            let (c, pop2) = (Rc::downgrade(self), pop.clone());
+            btn.connect_clicked(move |_| {
+                pop2.popdown();
+                if let Some(c) = c.upgrade() {
+                    c.activate(Some(edited));
                 }
             });
             col.append(&btn);
         }
         pop.set_child(Some(&col));
-        self.active_menu.set_popover(Some(&pop));
     }
 
     pub fn update_chrome(&self) {
@@ -725,8 +808,7 @@ impl Ctl {
         self.stack.set_visible_child_name(key);
         let s = SECTIONS.iter().find(|s| s.key == key).expect("section");
         self.content_page.set_title(s.title);
-        self.slot_drop.set_visible(s.per_profile);
-        self.editing.set_visible(s.per_profile);
+        self.profile_menu.set_visible(s.per_profile);
         self.split.set_show_content(true);
         self.update_chrome();
     }
@@ -857,30 +939,6 @@ pub struct Battery {
     pub label: gtk::Label,
 }
 
-/// Labels for a drop-down of strings; `max` chars ellipsizes them (the button), `None` shows them in full (the list).
-fn label_factory(max: Option<i32>) -> gtk::SignalListItemFactory {
-    let f = gtk::SignalListItemFactory::new();
-    f.connect_setup(move |_, item| {
-        let l = gtk::Label::builder().xalign(0.0).build();
-        if let Some(n) = max {
-            l.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            l.set_max_width_chars(n);
-        }
-        if let Some(i) = item.downcast_ref::<gtk::ListItem>() {
-            i.set_child(Some(&l));
-        }
-    });
-    f.connect_bind(|_, item| {
-        let Some(i) = item.downcast_ref::<gtk::ListItem>() else { return };
-        if let (Some(l), Some(s)) =
-            (i.child().and_downcast::<gtk::Label>(), i.item().and_downcast::<gtk::StringObject>())
-        {
-            l.set_text(&s.string());
-        }
-    });
-    f
-}
-
 pub fn display_name(d: &Device) -> String {
     match (d.name.is_empty(), d.model.is_empty()) {
         (false, _) => d.name.clone(),
@@ -1004,29 +1062,17 @@ impl DeviceView {
         status_inner.append(&status_end);
         status_inner.add_css_class("toolbar");
 
-        let slot_model = gtk::StringList::new(&[]);
-        let slot_drop = gtk::DropDown::builder()
-            .model(&slot_model)
-            .factory(&label_factory(Some(14)))
-            .list_factory(&label_factory(None))
-            .tooltip_text("Profile you are editing")
-            .build();
-        slot_drop.update_property(&[gtk::accessible::Property::Label("Profile you are editing")]);
-
-        let active_label = gtk::Label::builder()
-            .label("Active: \u{2026}")
+        let profile_label = gtk::Label::builder()
+            .label("\u{2026}")
             .ellipsize(gtk::pango::EllipsizeMode::End)
-            .max_width_chars(16)
+            .max_width_chars(20)
             .build();
-        let active_box = gtk::Box::builder().spacing(6).build();
-        active_box.append(&active_label);
-        active_box.append(&gtk::Image::from_icon_name("pan-down-symbolic"));
-        let active_menu = gtk::MenuButton::builder()
-            .child(&active_box)
-            .css_classes(["flat"])
-            .tooltip_text("Which profile is active on the controller")
-            .build();
-        let editing = gtk::Label::builder().label("Editing:").css_classes(["dim-label"]).build();
+        let profile_box = gtk::Box::builder().spacing(6).build();
+        profile_box.append(&profile_label);
+        profile_box.append(&gtk::Image::from_icon_name("pan-down-symbolic"));
+        let profile_menu =
+            gtk::MenuButton::builder().child(&profile_box).tooltip_text("Profile you are editing").build();
+        profile_menu.update_property(&[gtk::accessible::Property::Label("Profile you are editing")]);
 
         let content_area = gtk::Box::new(gtk::Orientation::Vertical, 0);
         content_area.set_vexpand(true);
@@ -1034,9 +1080,7 @@ impl DeviceView {
         stack.set_vexpand(true);
 
         let header = adw::HeaderBar::new();
-        header.pack_end(&slot_drop);
-        header.pack_end(&editing);
-        header.pack_end(&active_menu);
+        header.pack_end(&profile_menu);
         let overlay_col = gtk::Box::new(gtk::Orientation::Vertical, 0);
         overlay_col.append(&banner);
         let toolbar = adw::ToolbarView::new();
@@ -1080,17 +1124,13 @@ impl DeviceView {
             recently_saved: Cell::new(false),
             saved_gen: Cell::new(0),
             slot_chosen: Cell::new(false),
-            syncing: Cell::new(false),
             current: RefCell::new("overview"),
             banner,
             busy_bar,
             content_area,
             stack: stack.clone(),
-            slot_drop: slot_drop.clone(),
-            active_menu: active_menu.clone(),
-            active_label,
-            editing: editing.clone(),
-            slot_model,
+            profile_menu,
+            profile_label,
             dots: RefCell::new(Vec::new()),
             content_page: content_page.clone(),
             split: split.clone(),
@@ -1124,26 +1164,6 @@ impl DeviceView {
             ctl.banner.connect_button_clicked(move |_| {
                 if let Some(c) = c.upgrade() {
                     c.load(false);
-                }
-            });
-            let c = Rc::downgrade(&ctl);
-            slot_drop.connect_selected_notify(move |d| {
-                let Some(c) = c.upgrade() else { return };
-                if c.syncing.get() || c.busy.get() {
-                    return;
-                }
-                let n = d.selected() as usize;
-                if n < 3 && n != c.slot.get() {
-                    // After an Apply from the dialog the list is read again (the write may have
-                    // created the profile); `load` keeps the chosen slot.
-                    c.guard(
-                        Leave::Slot,
-                        move |c| {
-                            c.slot.set(n);
-                            c.load(false);
-                        },
-                        |c| c.show_slot(),
-                    );
                 }
             });
         }
@@ -1211,7 +1231,7 @@ impl DeviceView {
         split.set_sidebar(Some(&side_page));
         split.set_content(Some(&content_page));
         split.set_min_sidebar_width(180.0);
-        split.set_max_sidebar_width(235.0);
+        split.set_max_sidebar_width(265.0);
         // Side by side, the sidebar's Back is the only one; collapsed, the content's leads to the sidebar.
         split.bind_property("collapsed", &header, "show-back-button").sync_create().build();
 
@@ -1286,8 +1306,12 @@ impl DeviceView {
         self.ctl.any_dirty()
     }
 
-    /// Reloads the profile data (state events with a changed profile summary).
-    pub fn reload(&self) {
+    /// A state event with a changed profile summary: the active marker follows at once; the data
+    /// is read again unless pages hold unsaved edits (Lighting and Motion show the active profile).
+    pub fn profiles_changed(&self, summary: Option<&Value>) {
+        if let Some(a) = summary.and_then(|p| p.get("active")) {
+            self.ctl.follow_active(a.as_u64().map(|n| n as usize).filter(|n| *n < 3));
+        }
         if !self.ctl.any_dirty() {
             self.ctl.load(false);
         }
@@ -1371,6 +1395,58 @@ impl Overview {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn list(cur_slot: u16, slots: [(bool, Option<&str>); 3]) -> ProfileList {
+        let v = serde_json::json!({
+            "gamepad_mode": "Windows",
+            "cur_slot": cur_slot,
+            "slots": slots.iter().enumerate().map(|(i, (valid, name))| serde_json::json!({"slot": i, "valid": valid, "name": name})).collect::<Vec<_>>(),
+        });
+        commands::parse_profile_list(&v).unwrap()
+    }
+
+    /// One header control without a prefix: the old "Editing: Profile 1: GTA" stacked two colons,
+    /// and an empty slot had several names (#30 wording: "Profile 3 (empty)"). The header uses the
+    /// same names as the status bar and the Profiles page.
+    #[test]
+    fn header_names_slots_without_a_prefix_or_double_colon() {
+        assert_eq!(model::slot_title(0, Some("GTA"), true), "Profile 1: GTA");
+        assert_eq!(model::slot_title(1, Some("Profile 2"), true), "Profile 2", "the default name is not repeated");
+        assert_eq!(model::slot_title(1, None, true), "Profile 2");
+        assert_eq!(
+            model::slot_title(2, Some("old"), false),
+            "Profile 3 (empty)",
+            "a deleted slot's leftover name is not shown"
+        );
+        for t in profile_rows(&list(0, [(true, Some("GTA")), (true, Some("Racing")), (false, None)])) {
+            assert!(t.0.matches(':').count() <= 1, "{}", t.0);
+        }
+    }
+
+    /// The one menu edits; the profile the controller uses must still be recognisable in it, and
+    /// exactly one row (or, for "No profile", none plus a note) carries that mark.
+    #[test]
+    fn header_menu_marks_the_active_profile() {
+        let l = list(1, [(true, Some("GTA")), (true, Some("Racing")), (false, None)]);
+        let marks: Vec<bool> = profile_rows(&l).into_iter().map(|r| r.1).collect();
+        assert_eq!(marks, [false, true, false]);
+        assert_eq!(none_active_note(&l), None);
+        let none = list(3, [(true, Some("GTA")), (true, Some("Racing")), (false, None)]);
+        assert!(profile_rows(&none).iter().all(|r| !r.1));
+        assert_eq!(none_active_note(&none), Some("Active: No profile (factory settings)"));
+    }
+
+    /// "Activate" in the menu is for the edited profile only when that changes something and the
+    /// daemon would accept it: not for the active one, not for an empty slot.
+    #[test]
+    fn header_menu_offers_activate_for_a_saved_inactive_profile() {
+        let l = list(0, [(true, Some("GTA")), (true, Some("Racing")), (false, None)]);
+        assert_eq!(activate_offer(&l, 1).as_deref(), Some("Activate Profile 2"));
+        assert_eq!(activate_offer(&l, 0), None, "already active");
+        assert_eq!(activate_offer(&l, 2), None, "empty slot");
+        let none = list(3, [(true, Some("GTA")), (false, None), (false, None)]);
+        assert_eq!(activate_offer(&none, 0).as_deref(), Some("Activate Profile 1"));
+    }
 
     /// The brand moves to the subtitle so the model name fits the narrow sidebar; other names
     /// (a renamed controller, another brand) are never cut apart.

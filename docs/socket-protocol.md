@@ -119,7 +119,12 @@ Rules for every device command:
   `{"active":0,"names":["GTA",null,null],"rev":2}`. `active` is 0..2 or `null`; `names` has one entry per
   slot, `null` for a slot without a valid profile; `rev` increases after every write operation (also
   a failed one, which may have changed something), so a `state` event follows each change even when
-  active slot and names stay the same. The daemon never reads the configuration on its own.
+  active slot and names stay the same. The daemon never reads the configuration on its own, with one
+  exception: while at least one connection is subscribed with `watch` and `profiles` is not `null`, it
+  reads the active slot every 3 s (the `profile active` header read: `07 00`, one 20-byte read, `07 01`;
+  never during or within 3 s of another operation or during calibration; after a failed read it waits
+  60 s), so `active` follows a switch made with the controller's own profile button. Without watchers
+  nothing is polled.
 - `calibration`: `null`, or `{"target":"both","since":1766400000}` (`since` = unix seconds) while a
   calibration session is open for this controller.
 - Fields may be added; clients ignore unknown fields. A breaking change raises `protocol`.

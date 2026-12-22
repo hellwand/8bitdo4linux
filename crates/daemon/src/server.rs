@@ -157,6 +157,10 @@ fn connection(stream: UnixStream, ctx: &Arc<Ctx>) -> io::Result<()> {
 
 fn spawn_watcher(ctx: Arc<Ctx>, w: Arc<Writer>, closed: Arc<AtomicBool>) {
     std::thread::spawn(move || {
+        // Counted while subscribed: the worker polls the active slot only for watchers, and
+        // starts at once instead of at its next deadline.
+        ctx.hub.add_watcher();
+        ctx.worker.wake();
         let mut seen = 0;
         let mut first = true;
         while !closed.load(Ordering::Relaxed) {
@@ -169,6 +173,7 @@ fn spawn_watcher(ctx: Arc<Ctx>, w: Arc<Writer>, closed: Arc<AtomicBool>) {
                 }
             }
         }
+        ctx.hub.remove_watcher();
     });
 }
 

@@ -18,6 +18,11 @@ All notable changes to this project are documented in this file. The format foll
   assistive technology on inactive rows (it was only transparent and still announced "Active on the
   controller"); the orange "differs from the factory setting" dots and the sidebar's unsaved dots
   have an accessible name instead of only a tooltip (#34).
+- The app follows a profile switch made with the controller's own profile button: the active mark in
+  the header menu, the Profiles page, the status bar and the live caption change within a few
+  seconds. While at least one client watches (`watch`, as the app does), the daemon reads the active
+  slot every 3 s (the short `profile active` read) and sends a state event when it changed; never
+  during or right after another operation or a calibration, and not at all without watchers (#36).
 
 ### Changed
 
@@ -42,6 +47,12 @@ All notable changes to this project are documented in this file. The format foll
   controller icon, no duplicate title, fits without scrolling and has Cancel in the header (#32).
 - Live view: the active profile's saved dead zone and outer limit are drawn solid, the values of the
   sliders (unsaved, or another profile) dashed, only where they differ (#33).
+- The device header has one profile menu instead of "Active: …" and "Editing: …": the button shows
+  the profile you are editing ("Profile 1: GTA", "Profile 3 (empty)"); the list marks it with a
+  check mark and the profile the controller uses with "Active", and offers "Activate Profile N" for
+  a saved profile that is not active ("Active: No profile (factory settings)" when none is). Switching
+  still asks first when it would drop unsaved edits. The menu shows on the pages that edit one
+  profile; Profiles activates any profile from every row (#28).
 
 ### Fixed
 

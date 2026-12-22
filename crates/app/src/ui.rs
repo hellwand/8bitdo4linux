@@ -311,7 +311,7 @@ impl Ui {
                         p.view.update(d, devices.len() > 1);
                         if p.profiles != d.profiles {
                             p.profiles = d.profiles.clone();
-                            p.view.reload();
+                            p.view.profiles_changed(d.profiles.as_ref());
                         }
                     }
                 }
