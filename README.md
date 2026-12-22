@@ -95,9 +95,10 @@ seconds), asks you to rotate both sticks fully several times and press both trig
 saves on Enter. While it runs the daemon refuses other commands for that controller; a session
 without save ends after 120 s. **Calibration replaces the factory centres and nothing restores
 them; a bad calibration is fixed by calibrating again.** `calibrate abort` only ends the daemon's
-session: the controller may stay in calibration mode until saved or power-cycled. Alternative on
-the controller itself: hold LB+RB+View+Menu for more than 7 s, rotate the sticks, press the
-triggers, press the combo again briefly.
+session: the controller may stay in calibration mode until saved or power-cycled. Calibrate over
+the USB cable: over the 2.4 GHz dongle the controller's answer to `save` does not arrive (the app
+asks for the cable). Alternative on the controller itself: hold LB+RB+View+Menu for 8 s (the status
+LED blinks), rotate the sticks, press the triggers, press the combo again briefly.
 
 `reset` returns slots, macros, motion and lighting to the never-written state of a new controller
 (details in docs/profile-protocol.md); it uses only normal profile writes, never the firmware's

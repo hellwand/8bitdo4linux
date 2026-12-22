@@ -215,7 +215,7 @@ pub fn open(ctl: &Rc<Ctl>) {
             Some(
                 "Calibration needs the controller connected with a USB cable; over the 2.4 GHz \
                  dongle saving cannot be confirmed.\n\nWithout a computer: hold LB + RB + View + Menu \
-                 for more than 7 seconds, leave the sticks alone for a moment, rotate both sticks \
+                 for 8 seconds (the status LED blinks), leave the sticks alone for a moment, rotate both sticks \
                  along their edge and press both triggers fully, then press the four buttons again.",
             ),
         );
@@ -306,7 +306,7 @@ pub fn open_at(ctl: &Rc<Ctl>, step: Option<&str>) -> adw::Window {
         .description(esc("This replaces the factory calibration stored in the controller. \
              It can always be redone if the result is worse. \
              Only continue if a stick drifts or a trigger does not reach 100%.\n\n\
-             You can also calibrate on the controller: hold LB + RB + View + Menu for more than 7 seconds."))
+             You can also calibrate on the controller: hold LB + RB + View + Menu for 8 seconds."))
         .build();
     let choose = adw::ComboRow::builder()
         .title("What to calibrate")
