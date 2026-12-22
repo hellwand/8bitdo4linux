@@ -14,7 +14,8 @@
 //! MOCK_FRESH=1 starts like a factory-fresh controller (all three slots empty, no active slot),
 //! MOCK_FAIL_WRITES=1 every write fails with `device_error`, MOCK_NO_PROFILES=1 answers the profile
 //! commands with `unknown_command` (an old daemon), MOCK_SLOW_MS=n pause per progress step, MOCK_CAL_MS=n centering time, MOCK_CAL_LIMIT=s session limit,
-//! MOCK_SWITCH_EVERY=s switches the active profile to the next saved one every s seconds while a
+//! MOCK_FULL_INPUT=1 streams both sticks at the edge and both triggers fully pressed (for the
+//! calibration wizard), MOCK_SWITCH_EVERY=s switches the active profile to the next saved one every s seconds while a
 //! client watches, like the controller's profile button (the daemon notices it by polling).
 
 use eightbitdo_proto::macros::{MAX_STEPS, MacroUpload};
@@ -555,6 +556,14 @@ fn state(sh: &Shared) -> Value {
 /// The synthetic `input` event at `t` seconds.
 pub fn input_event(t: f64) -> Value {
     let r3 = |v: f64| (v * 1000.0).round() / 1000.0;
+    if std::env::var_os("MOCK_FULL_INPUT").is_some() {
+        // Both sticks circling at the edge and both triggers pressed all the way, in turn: what
+        // the calibration wizard asks for, so its Save step can be reached.
+        let (c, s) = ((t * 2.0).cos(), (t * 2.0).sin());
+        return json!({"event": "input", "device": DEVICE_ID, "connected": true,
+            "left": [r3(0.98 * c), r3(0.98 * s)], "right": [r3(0.98 * s), r3(0.98 * c)],
+            "lt": r3(0.5 + 0.5 * (t * 1.5).sin()), "rt": r3(0.5 - 0.5 * (t * 1.5).sin())});
+    }
     json!({"event": "input", "device": DEVICE_ID, "connected": true,
         "left": [r3(0.55 * (t * 0.7).cos()), r3(0.55 * (t * 0.7).sin())],
         "right": [r3(0.05 + 0.02 * (t * 0.31).sin()), r3(-0.04 + 0.015 * (t * 0.23).cos())],

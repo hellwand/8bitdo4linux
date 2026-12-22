@@ -209,7 +209,7 @@ fn build(app: &adw::Application) -> Ui {
     toasts.set_child(Some(&nav));
 
     // The shot size has to be set before the first present; later it is ignored.
-    let (w, h) = parse_shot().and_then(|s| s.size).unwrap_or((1100, 760));
+    let (w, h) = parse_shot().and_then(|s| s.size).unwrap_or((1200, 800));
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("8BitDo4Linux")
