@@ -124,11 +124,6 @@ fn profile_rows(l: &ProfileList) -> Vec<(String, bool)> {
         .collect()
 }
 
-/// Below the list: with no active profile no row is marked, so say what the controller uses.
-fn none_active_note(l: &ProfileList) -> Option<&'static str> {
-    (l.cur_slot >= 3).then_some("Active: No profile (factory settings)")
-}
-
 /// The slot to edit after the controller switched from `before` to `after`: editing follows when
 /// it was on the running profile (or none was running) and nothing is unsaved. A profile picked on
 /// purpose while another runs stays.
@@ -706,24 +701,41 @@ impl Ctl {
             });
             col.append(&btn);
         }
-        let note = none_active_note(&l);
         let offer = activate_offer(&l, edited);
-        if note.is_some() || offer.is_some() {
-            col.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        }
-        if let Some(n) = note {
-            col.append(
-                &gtk::Label::builder()
-                    .label(n)
-                    .xalign(0.0)
-                    .wrap(true)
-                    .margin_start(8)
-                    .margin_end(8)
-                    .margin_top(4)
-                    .margin_bottom(4)
-                    .css_classes(["dim-label"])
-                    .build(),
+        col.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        // "No profile" cannot be edited, only used: a click activates it (the controller's
+        // factory settings), and it carries the "Active" mark when the controller runs it.
+        {
+            let none_active = l.cur_slot >= 3;
+            let row = gtk::Box::builder().spacing(8).build();
+            let spacer = gtk::Image::from_icon_name("object-select-symbolic");
+            spacer.set_opacity(0.0);
+            spacer.update_state(&[gtk::accessible::State::Hidden(true)]);
+            row.append(&spacer);
+            row.append(
+                &gtk::Label::builder().label(model::NO_PROFILE).xalign(0.0).hexpand(true).css_classes(["body"]).build(),
             );
+            if none_active {
+                row.append(&gtk::Label::builder().label("Active").css_classes(["body", "dim-label"]).build());
+            }
+            let btn = gtk::Button::builder()
+                .child(&row)
+                .css_classes(["flat"])
+                .tooltip_text("Use the controller's factory settings (they cannot be edited)")
+                .build();
+            let name =
+                if none_active { format!("{}, active", model::NO_PROFILE) } else { model::NO_PROFILE.to_owned() };
+            btn.update_property(&[gtk::accessible::Property::Label(&name)]);
+            let (c, pop2) = (Rc::downgrade(self), pop.clone());
+            btn.connect_clicked(move |_| {
+                pop2.popdown();
+                if let Some(c) = c.upgrade()
+                    && !none_active
+                {
+                    c.activate(None);
+                }
+            });
+            col.append(&btn);
         }
         if let Some(text) = offer {
             // Indented like the rows' names (behind the check mark column).
@@ -1446,16 +1458,14 @@ mod tests {
     }
 
     /// The one menu edits; the profile the controller uses must still be recognisable in it, and
-    /// exactly one row (or, for "No profile", none plus a note) carries that mark.
+    /// exactly one slot row carries that mark (none when "No profile" runs: its own row has it).
     #[test]
     fn header_menu_marks_the_active_profile() {
         let l = list(1, [(true, Some("GTA")), (true, Some("Racing")), (false, None)]);
         let marks: Vec<bool> = profile_rows(&l).into_iter().map(|r| r.1).collect();
         assert_eq!(marks, [false, true, false]);
-        assert_eq!(none_active_note(&l), None);
         let none = list(3, [(true, Some("GTA")), (true, Some("Racing")), (false, None)]);
         assert!(profile_rows(&none).iter().all(|r| !r.1));
-        assert_eq!(none_active_note(&none), Some("Active: No profile (factory settings)"));
     }
 
     /// A profile switch on the controller takes the editor along only when the user was editing

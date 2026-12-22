@@ -63,7 +63,8 @@ All notable changes to this project are documented in this file. The format foll
   still asks first when it would drop unsaved edits. The menu shows on the pages that edit one
   profile; Profiles activates any profile from every row (#28). When you edit a profile that is not
   the running one, the button says so ("Profile 1 (not active)"); when you edit the running one and
-  switch profiles on the controller with nothing unsaved, editing moves to the new profile.
+  switch profiles on the controller with nothing unsaved, editing moves to the new profile. "No
+  profile (factory settings)" is in the menu too: it cannot be edited, a click activates it.
 
 ### Fixed
 
