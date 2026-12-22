@@ -1,4 +1,10 @@
-//! Desktop app for the 8bitdo4linux daemon. The `client` module is GTK-free and unit-testable.
+//! Desktop app for the 8bitdo4linux daemon. `client`, `commands` and `model` are GTK-free and
+//! unit-testable; `art` draws the controller, `ui`/`device`/`pages` build the windows.
 
+pub mod art;
 pub mod client;
+pub mod commands;
+pub mod device;
+pub mod model;
+pub mod pages;
 pub mod ui;

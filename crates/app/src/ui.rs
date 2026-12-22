@@ -1,50 +1,55 @@
-//! Window, device list, empty states and the device page scaffold.
+//! Window, device list and the empty states.
 
-use crate::client::{self, ClientEvent, Connection, Device, Problem, State};
+use crate::art::Art;
+use crate::client::{self, ClientEvent, Device, Problem, State};
+use crate::device::{Battery, DeviceView, connection_text, display_name};
 use adw::prelude::*;
 use gtk::glib;
+use serde_json::Value;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// Sections of a device page. Only the overview shows real data so far.
-const SECTIONS: &[(&str, &str, &str)] = &[
-    ("profiles", "Profiles", "Slots 1 to 3 with names, load and delete will appear here."),
-    ("buttons", "Buttons", "Button remapping will appear here."),
-    ("sticks", "Sticks & Triggers", "Dead zones and range limits will appear here."),
-    ("vibration", "Vibration", "Rumble strength per motor will appear here."),
-    ("lighting", "Lighting", "LED effects and colours will appear here."),
-    ("motion", "Motion", "Gyro mapping will appear here."),
-    ("macros", "Macros", "Macro recording and binding will appear here."),
-    ("firmware", "Firmware", "Firmware checks and updates will appear here."),
-];
-
 struct Ui {
+    window: adw::ApplicationWindow,
     nav: adw::NavigationView,
     stack: gtk::Stack,
     status: adw::StatusPage,
     list: gtk::ListBox,
-    page: RefCell<Option<DevicePage>>,
+    page: RefCell<Option<OpenDevice>>,
     state: RefCell<Option<State>>,
+    shot: Option<Shot>,
 }
 
-struct DevicePage {
+struct OpenDevice {
     id: String,
-    nav_page: adw::NavigationPage,
-    info: Info,
+    view: DeviceView,
+    profiles: Option<Value>,
 }
 
-/// Widgets of the overview that change with every state event.
-struct Info {
-    model: adw::ActionRow,
-    connection: adw::ActionRow,
-    firmware: adw::ActionRow,
-    id: adw::ActionRow,
-    battery: Battery,
+/// Debug aid for reviewing the UI without a desktop: renders the window to a PNG and quits.
+/// `EIGHTBITDO4LINUX_SHOT="page=buttons;scheme=dark;view=back;select=P1;dirty=1;size=700x800;out=/path.png"`
+struct Shot {
+    page: String,
+    dark: bool,
+    back: bool,
+    select: Option<String>,
+    dirty: bool,
+    size: Option<(i32, i32)>,
+    out: String,
 }
 
-struct Battery {
-    bar: gtk::LevelBar,
-    label: gtk::Label,
+fn parse_shot() -> Option<Shot> {
+    let v = std::env::var("EIGHTBITDO4LINUX_SHOT").ok()?;
+    let get = |k: &str| v.split(';').find_map(|p| p.strip_prefix(&format!("{k}=")).map(str::to_owned));
+    Some(Shot {
+        page: get("page").unwrap_or_else(|| "overview".into()),
+        dark: get("scheme").as_deref() == Some("dark"),
+        back: get("view").as_deref() == Some("back"),
+        select: get("select"),
+        dirty: get("dirty").is_some(),
+        size: get("size").and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))),
+        out: get("out")?,
+    })
 }
 
 pub fn activate(app: &adw::Application) {
@@ -52,7 +57,14 @@ pub fn activate(app: &adw::Application) {
         w.present();
         return;
     }
+    if let Some(s) = parse_shot() {
+        adw::StyleManager::default()
+            .set_color_scheme(if s.dark { adw::ColorScheme::ForceDark } else { adw::ColorScheme::ForceLight });
+    }
     let ui = Rc::new(build(app));
+    if let Some((w, h)) = ui.shot.as_ref().and_then(|s| s.size) {
+        ui.window.set_default_size(w, h);
+    }
     let rx = client::spawn(client::socket_path());
     glib::spawn_future_local(async move {
         while let Ok(ev) = rx.recv().await {
@@ -66,8 +78,8 @@ fn build(app: &adw::Application) -> Ui {
     let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
     let clamp = adw::Clamp::builder()
         .maximum_size(640)
-        .margin_top(12)
-        .margin_bottom(12)
+        .margin_top(24)
+        .margin_bottom(24)
         .margin_start(12)
         .margin_end(12)
         .child(&list)
@@ -88,15 +100,15 @@ fn build(app: &adw::Application) -> Ui {
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("8BitDo4Linux")
-        .default_width(900)
-        .default_height(640)
+        .default_width(1100)
+        .default_height(760)
         .width_request(360)
         .height_request(360)
         .content(&nav)
         .build();
     window.present();
 
-    let ui = Ui { nav, stack, status, list, page: RefCell::new(None), state: RefCell::new(None) };
+    let ui = Ui { window, nav, stack, status, list, page: RefCell::new(None), state: RefCell::new(None), shot: parse_shot() };
     ui.show_problem_text("Connecting", "Waiting for the 8bitdo4linux daemon.", true);
     ui
 }
@@ -118,8 +130,9 @@ impl Ui {
     }
 
     fn show_problem_text(&self, title: &str, text: &str, busy: bool) {
-        self.status.set_title(title);
-        self.status.set_description(Some(text));
+        self.status.set_title(&glib::markup_escape_text(title));
+        // The description is Pango markup: escape what may carry & or <.
+        self.status.set_description(Some(&glib::markup_escape_text(text)));
         if busy {
             let spinner = gtk::Spinner::builder().spinning(true).width_request(32).height_request(32).build();
             self.status.set_child(Some(&spinner));
@@ -156,18 +169,28 @@ impl Ui {
         if let Some(id) = open {
             match devices.iter().find(|d| d.id == id) {
                 Some(d) => {
-                    if let Some(p) = self.page.borrow().as_ref() {
-                        p.info.update(d);
-                        p.nav_page.set_title(&display_name(d));
+                    let mut page = self.page.borrow_mut();
+                    if let Some(p) = page.as_mut() {
+                        p.view.update(d, devices.len() > 1);
+                        if p.profiles != d.profiles {
+                            p.profiles = d.profiles.clone();
+                            p.view.reload();
+                        }
                     }
                 }
                 None => {
-                    if let Some(p) = self.page.borrow_mut().take() {
+                    if self.page.borrow_mut().take().is_some() {
                         self.nav.pop_to_page(&self.nav.find_page("devices").expect("root page"));
-                        drop(p);
                     }
                 }
             }
+        }
+        if self.shot.is_some()
+            && self.page.borrow().is_none()
+            && let Some(d) = devices.first()
+        {
+            self.open_device(&d.id.clone());
+            self.schedule_shot();
         }
     }
 
@@ -175,11 +198,19 @@ impl Ui {
         self.list.remove_all();
         for d in devices {
             let row = adw::ActionRow::builder()
-                .title(glib::markup_escape_text(&display_name(d)))
-                .subtitle(glib::markup_escape_text(&summary(d)))
+                .title(display_name(d))
+                .subtitle(format!("{} \u{b7} {}", connection_text(&d.connection), d.firmware.as_deref().map(|f| format!("Firmware {f}")).unwrap_or_else(|| "Firmware unknown".into())))
+                .use_markup(false)
                 .activatable(true)
                 .build();
-            row.add_prefix(&gtk::Image::from_icon_name("input-gaming-symbolic"));
+            let thumb = Art::new(&d.model, false);
+            thumb.area.set_content_width(104);
+            thumb.area.set_content_height(68);
+            thumb.area.set_hexpand(false);
+            thumb.area.set_margin_top(8);
+            thumb.area.set_margin_bottom(8);
+            thumb.area.set_margin_start(4);
+            row.add_prefix(&thumb.area);
             let battery = Battery::new();
             battery.set(d);
             let bx = gtk::Box::builder().spacing(8).valign(gtk::Align::Center).build();
@@ -199,24 +230,72 @@ impl Ui {
     }
 
     fn open_device(self: &Rc<Self>, id: &str) {
-        let dev = match self.state.borrow().as_ref().and_then(|s| s.devices.iter().find(|d| d.id == id).cloned()) {
-            Some(d) => d,
+        let (dev, multi) = match self.state.borrow().as_ref() {
+            Some(s) => match s.devices.iter().find(|d| d.id == id) {
+                Some(d) => (d.clone(), s.devices.len() > 1),
+                None => return,
+            },
             None => return,
         };
-        let (nav_page, info) = device_page(&dev);
-        info.update(&dev);
+        let view = DeviceView::new(&self.window, client::socket_path(), &dev, multi);
+        let nav_page = view.nav_page.clone();
         self.nav.push(&nav_page);
         let weak = Rc::downgrade(self);
         nav_page.connect_hidden(move |p| {
             // Back navigation closes the page; stop updating it.
             if let Some(ui) = weak.upgrade() {
                 let mut cur = ui.page.borrow_mut();
-                if cur.as_ref().is_some_and(|c| &c.nav_page == p) {
+                if cur.as_ref().is_some_and(|c| &c.view.nav_page == p) {
                     *cur = None;
                 }
             }
         });
-        *self.page.borrow_mut() = Some(DevicePage { id: id.to_owned(), nav_page, info });
+        *self.page.borrow_mut() = Some(OpenDevice { id: id.to_owned(), profiles: dev.profiles.clone(), view });
+    }
+
+    fn schedule_shot(self: &Rc<Self>) {
+        let Some(shot) = self.shot.as_ref() else { return };
+        let (page, back, select, dirty) = (shot.page.clone(), shot.back, shot.select.clone(), shot.dirty);
+        let ui = self.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
+            if let Some(p) = ui.page.borrow().as_ref() {
+                p.view.show(&page);
+                if dirty {
+                    let pages = p.view.ctl.edit_pages.borrow().clone();
+                    for e in pages.iter().filter(|e| e.key == page) {
+                        e.mark();
+                    }
+                }
+                if let Some(art) = p.view.ctl.buttons_art.borrow().as_ref() {
+                    art.set_view(if back { crate::art::View::Back } else { crate::art::View::Front });
+                    let sel = select.as_deref().and_then(|n| {
+                        eightbitdo_proto::profile::Button::ALL.iter().copied().find(|b| format!("{b:?}") == n)
+                    });
+                    if let Some(b) = sel {
+                        art.select(b);
+                    }
+                }
+            }
+            let ui2 = ui.clone();
+            glib::timeout_add_local_once(std::time::Duration::from_millis(900), move || ui2.take_shot());
+        });
+    }
+
+    fn take_shot(&self) {
+        let Some(shot) = self.shot.as_ref() else { return };
+        let (w, h) = (self.window.width(), self.window.height());
+        let paintable = gtk::WidgetPaintable::new(Some(&self.window));
+        let snapshot = gtk::Snapshot::new();
+        gtk::gdk::Paintable::snapshot(paintable.upcast_ref::<gtk::gdk::Paintable>(), &snapshot, f64::from(w), f64::from(h));
+        let ok = snapshot
+            .to_node()
+            .zip(self.window.native().and_then(|n| n.renderer()))
+            .map(|(node, r)| r.render_texture(&node, None).save_to_png(&shot.out).is_ok())
+            .unwrap_or(false);
+        eprintln!("screenshot {}: {}", shot.out, if ok { "ok" } else { "failed" });
+        if let Some(app) = self.window.application() {
+            app.quit();
+        }
     }
 }
 
@@ -244,182 +323,4 @@ fn problem_text(p: &Problem) -> (&'static str, String) {
         ),
         Problem::Other(e) => ("Connection problem", format!("{e}\nThe app keeps retrying.")),
     }
-}
-
-fn display_name(d: &Device) -> String {
-    match (d.name.is_empty(), d.model.is_empty()) {
-        (false, _) => d.name.clone(),
-        (true, false) => d.model.clone(),
-        _ => d.id.clone(),
-    }
-}
-
-fn connection_text(c: &Connection) -> &'static str {
-    match c {
-        Connection::Dongle => "2.4 GHz dongle",
-        Connection::Cable => "USB cable",
-        Connection::Unknown => "Unknown",
-    }
-}
-
-fn summary(d: &Device) -> String {
-    let fw = d.firmware.as_deref().map(|f| format!("Firmware {f}")).unwrap_or_else(|| "Firmware unknown".into());
-    format!("{} \u{b7} {fw}", connection_text(&d.connection))
-}
-
-impl Battery {
-    fn new() -> Self {
-        let bar = gtk::LevelBar::builder()
-            .min_value(0.0)
-            .max_value(100.0)
-            .width_request(80)
-            .valign(gtk::Align::Center)
-            .build();
-        bar.add_offset_value(gtk::LEVEL_BAR_OFFSET_LOW, 20.0);
-        bar.add_offset_value(gtk::LEVEL_BAR_OFFSET_HIGH, 100.0);
-        bar.update_property(&[gtk::accessible::Property::Label("Battery level")]);
-        let label = gtk::Label::builder().width_chars(9).xalign(1.0).css_classes(["numeric"]).build();
-        Battery { bar, label }
-    }
-
-    fn set(&self, d: &Device) {
-        match d.battery_percent {
-            Some(p) => {
-                self.bar.set_value(f64::from(p.min(100)));
-                self.bar.set_sensitive(true);
-                let charging = if d.charging == Some(true) { " \u{26a1}" } else { "" };
-                self.label.set_text(&format!("{p} %{charging}"));
-            }
-            None => {
-                self.bar.set_value(0.0);
-                self.bar.set_sensitive(false);
-                self.label.set_text("Unknown");
-            }
-        }
-    }
-}
-
-impl Info {
-    fn update(&self, d: &Device) {
-        self.model.set_subtitle(&glib::markup_escape_text(&display_name(d)));
-        self.connection.set_subtitle(connection_text(&d.connection));
-        self.firmware.set_subtitle(&glib::markup_escape_text(d.firmware.as_deref().unwrap_or("Unknown")));
-        self.id.set_subtitle(&glib::markup_escape_text(&d.id));
-        self.battery.set(d);
-    }
-}
-
-fn info_row(title: &str) -> adw::ActionRow {
-    let row = adw::ActionRow::builder().title(title).subtitle_selectable(true).build();
-    row.add_css_class("property");
-    row
-}
-
-fn overview(group_rows: &Info) -> adw::PreferencesPage {
-    let page = adw::PreferencesPage::new();
-    let group = adw::PreferencesGroup::new();
-    group.add(&group_rows.model);
-    group.add(&group_rows.connection);
-    let bat = adw::ActionRow::builder().title("Battery").build();
-    let bx = gtk::Box::builder().spacing(8).valign(gtk::Align::Center).build();
-    bx.append(&group_rows.battery.bar);
-    bx.append(&group_rows.battery.label);
-    bat.add_suffix(&bx);
-    group.add(&bat);
-    group.add(&group_rows.firmware);
-    group.add(&group_rows.id);
-    page.add(&group);
-    page
-}
-
-fn placeholder(title: &str, text: &str) -> adw::StatusPage {
-    adw::StatusPage::builder()
-        .icon_name("preferences-system-symbolic")
-        .title(format!("{title}: coming soon"))
-        .description(text)
-        .build()
-}
-
-fn device_page(dev: &Device) -> (adw::NavigationPage, Info) {
-    let info = Info {
-        model: info_row("Model"),
-        connection: info_row("Connection"),
-        firmware: info_row("Firmware"),
-        id: info_row("Serial"),
-        battery: Battery::new(),
-    };
-
-    let content_stack = gtk::Stack::new();
-    content_stack.add_named(&overview(&info), Some("overview"));
-    for (key, title, text) in SECTIONS {
-        content_stack.add_named(&placeholder(title, text), Some(key));
-    }
-    let content_header = adw::HeaderBar::new();
-    let content_tb = adw::ToolbarView::new();
-    content_tb.add_top_bar(&content_header);
-    content_tb.set_content(Some(&content_stack));
-    let content_page = adw::NavigationPage::builder().title("Overview").tag("content").child(&content_tb).build();
-
-    let side_list = gtk::ListBox::builder().css_classes(["navigation-sidebar"]).build();
-    let mut entries = vec![("overview", "Overview")];
-    entries.extend(SECTIONS.iter().map(|(k, t, _)| (*k, *t)));
-    for (key, title) in &entries {
-        let row = adw::ActionRow::builder().title(*title).build();
-        row.set_widget_name(key);
-        side_list.append(&row);
-    }
-    let split = adw::NavigationSplitView::new();
-    {
-        let stack = content_stack.clone();
-        let page = content_page.clone();
-        let split = split.clone();
-        side_list.connect_row_selected(move |_, row| {
-            if let Some(row) = row {
-                let key = row.widget_name();
-                stack.set_visible_child_name(&key);
-                if let Some(r) = row.downcast_ref::<adw::ActionRow>() {
-                    page.set_title(&r.title());
-                }
-                split.set_show_content(true);
-            }
-        });
-    }
-    // Select the overview without forcing the content page on narrow windows.
-    if let Some(first) = side_list.row_at_index(0) {
-        side_list.select_row(Some(&first));
-    }
-    split.set_show_content(false);
-
-    let side_header = adw::HeaderBar::new();
-    let side_tb = adw::ToolbarView::new();
-    side_tb.add_top_bar(&side_header);
-    side_tb.set_content(Some(&gtk::ScrolledWindow::builder().child(&side_list).build()));
-    let side_page = adw::NavigationPage::builder().title(display_name(dev)).tag("sidebar").child(&side_tb).build();
-    split.set_sidebar(Some(&side_page));
-    split.set_content(Some(&content_page));
-    split.set_min_sidebar_width(220.0);
-
-    // Collapse into a navigation stack on narrow windows (GNOME HIG adaptive layout).
-    let wrapper = adw::NavigationPage::builder().title(display_name(dev)).tag("device").child(&split).build();
-    if let Some(win) = wrapper.root().and_downcast::<adw::ApplicationWindow>() {
-        add_breakpoint(&win, &split);
-    } else {
-        let split = split.clone();
-        wrapper.connect_realize(move |w| {
-            if let Some(win) = w.root().and_downcast::<adw::ApplicationWindow>() {
-                add_breakpoint(&win, &split);
-            }
-        });
-    }
-    (wrapper, info)
-}
-
-fn add_breakpoint(win: &adw::ApplicationWindow, split: &adw::NavigationSplitView) {
-    let bp = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-        adw::BreakpointConditionLengthType::MaxWidth,
-        640.0,
-        adw::LengthUnit::Sp,
-    ));
-    bp.add_setter(split, "collapsed", Some(&true.to_value()));
-    win.add_breakpoint(bp);
 }

@@ -1,0 +1,1048 @@
+//! The pages of a device: profiles, buttons, sticks and triggers, vibration, lighting, motion, macros.
+
+use crate::art::{Art, View};
+use crate::client::RpcError;
+use crate::commands::{self, Args};
+use crate::device::{CURRENT_SLOT, Ctl, EditPage, plain_row};
+use crate::model::{self, MotionSettings, StickRanges};
+use adw::prelude::*;
+use eightbitdo_proto::macros::MacroFile;
+use eightbitdo_proto::profile::{BUTTON_COUNT, Button, LedEffect, MotionMethod, MotionTarget, Name, Output, Rumble, feature};
+use gtk::glib;
+use serde_json::Value;
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
+use std::rc::Rc;
+
+/// All pages with their section key.
+pub fn build(ctl: &Rc<Ctl>) -> Vec<(&'static str, gtk::Widget)> {
+    vec![
+        ("profiles", profiles(ctl).upcast()),
+        ("buttons", buttons(ctl)),
+        ("sticks", sticks(ctl).upcast()),
+        ("vibration", vibration(ctl).upcast()),
+        ("lighting", lighting(ctl).upcast()),
+        ("motion", motion(ctl).upcast()),
+        ("macros", macros(ctl).upcast()),
+    ]
+}
+
+// ---------------------------------------------------------------------------------------------
+// Widget helpers
+
+fn group(title: &str, description: &str) -> adw::PreferencesGroup {
+    let g = adw::PreferencesGroup::builder().title(title).build();
+    if !description.is_empty() {
+        g.set_description(Some(description));
+    }
+    g
+}
+
+fn switch_row(title: &str, subtitle: &str) -> adw::SwitchRow {
+    adw::SwitchRow::builder().title(title).subtitle(subtitle).use_markup(false).build()
+}
+
+fn combo_row(title: &str, subtitle: &str, items: &[&str]) -> adw::ComboRow {
+    let m = gtk::StringList::new(items);
+    adw::ComboRow::builder().title(title).subtitle(subtitle).use_markup(false).model(&m).build()
+}
+
+struct ScaleRow {
+    row: adw::ActionRow,
+    scale: gtk::Scale,
+    label: gtk::Label,
+    show: fn(f64) -> String,
+}
+
+impl ScaleRow {
+    fn new(page: &Rc<EditPage>, title: &str, subtitle: &str, min: f64, max: f64, show: fn(f64) -> String) -> Rc<ScaleRow> {
+        let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, min, max, 1.0);
+        scale.set_digits(0);
+        scale.set_draw_value(false);
+        scale.set_hexpand(true);
+        scale.set_valign(gtk::Align::Center);
+        scale.set_width_request(150);
+        scale.update_property(&[gtk::accessible::Property::Label(title)]);
+        let label = gtk::Label::builder().width_chars(5).xalign(1.0).css_classes(["numeric", "dim-label"]).build();
+        let row = plain_row(title, subtitle);
+        row.add_suffix(&scale);
+        row.add_suffix(&label);
+        let sr = Rc::new(ScaleRow { row, scale, label, show });
+        sr.label.set_text(&show(sr.scale.value()));
+        let (p, l) = (page.clone(), sr.label.clone());
+        sr.scale.connect_value_changed(move |s| {
+            l.set_text(&show(s.value()));
+            p.mark();
+        });
+        sr
+    }
+    fn set(&self, v: f64) {
+        self.scale.set_value(v);
+        self.label.set_text(&(self.show)(v));
+    }
+    fn get(&self) -> u8 {
+        self.scale.value().round() as u8
+    }
+}
+
+fn pct_stick(v: f64) -> String {
+    format!("{:.0} %", model::stick_percent(v))
+}
+fn pct_trigger(v: f64) -> String {
+    format!("{:.0} %", model::trigger_percent(v))
+}
+fn plain_num(v: f64) -> String {
+    format!("{v:.0}")
+}
+fn level(v: f64) -> String {
+    if v < 0.5 { "Off".into() } else { format!("{v:.0}") }
+}
+
+/// A card with the controller picture and the given inputs highlighted.
+fn art_card(ctl: &Rc<Ctl>, highlight: &[Button]) -> (gtk::Box, Art) {
+    let art = Art::new(&ctl.model, false);
+    art.area.set_content_height(150);
+    art.area.set_content_width(220);
+    art.set_highlight(highlight);
+    let card = gtk::Box::builder().css_classes(["card"]).build();
+    art.area.set_margin_top(10);
+    art.area.set_margin_bottom(10);
+    card.append(&art.area);
+    (card, art)
+}
+
+fn flat_button(icon: &str, tooltip: &str) -> gtk::Button {
+    let b = gtk::Button::builder().icon_name(icon).tooltip_text(tooltip).valign(gtk::Align::Center).css_classes(["flat"]).build();
+    b.update_property(&[gtk::accessible::Property::Label(tooltip)]);
+    b
+}
+
+fn set_combo_by_value<T: PartialEq + Copy>(row: &adw::ComboRow, list: &[(T, &str)], v: T) {
+    let idx = list.iter().position(|(c, _)| *c == v).unwrap_or(0);
+    row.set_selected(idx as u32);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Buttons
+
+struct ButtonsState {
+    outputs: RefCell<[Output; BUTTON_COUNT]>,
+    selected: Cell<Button>,
+    syncing: Cell<bool>,
+}
+
+fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
+    let page = EditPage::new(ctl, "buttons");
+    let st = Rc::new(ButtonsState {
+        outputs: RefCell::new(std::array::from_fn(|i| model::default_output(Button::ALL[i]))),
+        selected: Cell::new(Button::A),
+        syncing: Cell::new(false),
+    });
+
+    let art = Art::new(&ctl.model, true);
+    art.area.set_content_height(300);
+    art.area.set_content_width(420);
+    art.area.set_vexpand(false);
+    art.set_selected(Some(Button::A));
+    let front = gtk::ToggleButton::builder().label("Front").active(true).build();
+    let back = gtk::ToggleButton::builder().label("Back").group(&front).build();
+    let toggles = gtk::Box::builder().css_classes(["linked"]).halign(gtk::Align::Center).margin_top(12).build();
+    toggles.append(&front);
+    toggles.append(&back);
+    {
+        let a = art.clone();
+        front.connect_toggled(move |b| {
+            if b.is_active() {
+                a.set_view(View::Front);
+            }
+        });
+        let a = art.clone();
+        back.connect_toggled(move |b| {
+            if b.is_active() {
+                a.set_view(View::Back);
+            }
+        });
+    }
+    let hint = gtk::Label::builder()
+        .label("Select a button on the controller, or in the list, to change what it does. Orange dots mark buttons that differ from the factory setting.")
+        .wrap(true)
+        .css_classes(["dim-label", "caption"])
+        .margin_start(12)
+        .margin_end(12)
+        .margin_bottom(12)
+        .build();
+    let left = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).valign(gtk::Align::Start).css_classes(["card"]).build();
+    left.append(&toggles);
+    left.append(&art.area);
+    left.append(&hint);
+
+    // Detail panel
+    let detail = group("A", "");
+    let combo = combo_row("Acts as", "", &[]);
+    let reset = gtk::Button::builder().label("Reset").valign(gtk::Align::Center).tooltip_text("Back to the factory setting").build();
+    combo.add_suffix(&reset);
+    detail.add(&combo);
+    let note = gtk::Label::builder()
+        .label("Output names follow the vendor app. Whether A/B and X/Y match the positions on your controller is still being verified; turbo targets are untested.")
+        .wrap(true)
+        .xalign(0.0)
+        .css_classes(["dim-label", "caption"])
+        .build();
+
+    let all = group("All buttons", "");
+    let rows: Vec<adw::ActionRow> = Button::ALL
+        .iter()
+        .map(|b| {
+            let r = plain_row(model::button_label(*b), "");
+            r.set_activatable(true);
+            r.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+            all.add(&r);
+            r
+        })
+        .collect();
+
+    let right = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).width_request(340).build();
+    right.append(&detail);
+    right.append(&note);
+    right.append(&all);
+
+    let outer = gtk::Box::builder().spacing(18).margin_top(18).margin_bottom(18).margin_start(18).margin_end(18).build();
+    outer.append(&left);
+    outer.append(&right);
+    let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&outer).build();
+    let bin = adw::BreakpointBin::new();
+    bin.set_width_request(300);
+    bin.set_height_request(300);
+    let bp = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MaxWidth,
+        760.0,
+        adw::LengthUnit::Sp,
+    ));
+    bp.add_setter(&outer, "orientation", Some(&gtk::Orientation::Vertical.to_value()));
+    bp.add_setter(&right, "width-request", Some(&(-1i32).to_value()));
+    bin.add_breakpoint(bp);
+    bin.set_child(Some(&scroll));
+    *ctl.buttons_art.borrow_mut() = Some(art.clone());
+
+    // Refresh everything that shows the mapping.
+    let refresh_all: Rc<dyn Fn()> = {
+        let (st, art, rows, detail, combo) = (st.clone(), art.clone(), rows.clone(), detail.clone(), combo.clone());
+        Rc::new(move || {
+            let outs = *st.outputs.borrow();
+            let mut changed = HashSet::new();
+            for (i, b) in Button::ALL.iter().enumerate() {
+                let o = outs[i];
+                rows[i].set_subtitle(&model::output_label(o));
+                if o != model::default_output(*b) {
+                    changed.insert(*b);
+                }
+            }
+            art.set_changed(changed);
+            let b = st.selected.get();
+            detail.set_title(&glib::markup_escape_text(model::button_label(b)));
+            st.syncing.set(true);
+            let cur = outs[b.index()];
+            let mut labels: Vec<String> = model::OUTPUT_CHOICES.iter().map(|(_, l)| (*l).to_owned()).collect();
+            let idx = match model::OUTPUT_CHOICES.iter().position(|(c, _)| *c == cur) {
+                Some(i) => i,
+                None => {
+                    labels.push(model::output_label(cur));
+                    labels.len() - 1
+                }
+            };
+            let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+            combo.set_model(Some(&gtk::StringList::new(&refs)));
+            combo.set_selected(idx as u32);
+            combo.set_subtitle(&format!("Factory setting: {}", model::output_label(model::default_output(b))));
+            st.syncing.set(false);
+        })
+    };
+
+    {
+        let (st, art2, refresh) = (st.clone(), art.clone(), refresh_all.clone());
+        let sel: Rc<dyn Fn(Button)> = Rc::new(move |b| {
+            st.selected.set(b);
+            art2.set_selected(Some(b));
+            refresh();
+        });
+        let s = sel.clone();
+        art.connect_selected(move |b| s(b));
+        for (i, r) in rows.iter().enumerate() {
+            let s = sel.clone();
+            r.connect_activated(move |_| s(Button::ALL[i]));
+        }
+    }
+    {
+        let (st, page, refresh) = (st.clone(), page.clone(), refresh_all.clone());
+        combo.connect_selected_notify(move |c| {
+            if st.syncing.get() {
+                return;
+            }
+            let i = c.selected() as usize;
+            let b = st.selected.get();
+            // An index past the list is the "unknown value" entry: keep the stored value.
+            if let Some((o, _)) = model::OUTPUT_CHOICES.get(i) {
+                st.outputs.borrow_mut()[b.index()] = *o;
+                page.mark();
+                refresh();
+            }
+        });
+    }
+    {
+        let (st, page, refresh) = (st.clone(), page.clone(), refresh_all.clone());
+        reset.connect_clicked(move |_| {
+            let b = st.selected.get();
+            st.outputs.borrow_mut()[b.index()] = model::default_output(b);
+            page.mark();
+            refresh();
+        });
+    }
+    {
+        let (st1, st2, refresh) = (st.clone(), st, refresh_all);
+        page.set_hooks(
+            move |ctl| {
+                if let Some(p) = ctl.profile.borrow().as_ref() {
+                    *st1.outputs.borrow_mut() = p.map.outputs;
+                }
+                refresh();
+            },
+            move |_| {
+                let outs = *st2.outputs.borrow();
+                Ok(vec![commands::settings_set(CURRENT_SLOT, &model::outputs_patch(&outs))])
+            },
+        );
+    }
+    bin.upcast()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sticks and triggers
+
+fn sticks(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
+    let page = EditPage::new(ctl, "sticks");
+    let pp = adw::PreferencesPage::new();
+    let (card, _art) = art_card(ctl, &[Button::L3, Button::R3, Button::Lt, Button::Rt]);
+    let g = group("", "");
+    g.add(&card);
+    pp.add(&g);
+
+    let dz = "Ignores small movements around the centre.";
+    let lim = "Where full deflection is reached. Lower values reach it sooner.";
+    let mk = |title: &str, max: f64, show: fn(f64) -> String| {
+        (
+            ScaleRow::new(&page, "Dead zone", dz, 0.0, max, show),
+            ScaleRow::new(&page, "Outer limit", lim, 0.0, max, show),
+            title.to_owned(),
+        )
+    };
+    let (ls_s, ls_e, _) = mk("Left stick", 128.0, pct_stick);
+    let (rs_s, rs_e, _) = mk("Right stick", 128.0, pct_stick);
+    let (lt_s, lt_e, _) = mk("Left trigger", 255.0, pct_trigger);
+    let (rt_s, rt_e, _) = mk("Right trigger", 255.0, pct_trigger);
+    let inv = |t: &str, s: &str| {
+        let r = switch_row(t, s);
+        let p = page.clone();
+        r.connect_active_notify(move |_| p.mark());
+        r
+    };
+    let (lx, ly) = (inv("Invert horizontal", "Left becomes right."), inv("Invert vertical", "Up becomes down."));
+    let (rx, ry) = (inv("Invert horizontal", "Left becomes right."), inv("Invert vertical", "Up becomes down."));
+    let swap_sticks = inv("Swap left and right stick", "Each stick does the other one's job.");
+    let swap_trig = inv("Swap left and right trigger", "LT and RT trade places.");
+
+    let gl = group("Left stick", "");
+    for r in [&ls_s.row, &ls_e.row] {
+        gl.add(r);
+    }
+    gl.add(&lx);
+    gl.add(&ly);
+    let gr = group("Right stick", "");
+    for r in [&rs_s.row, &rs_e.row] {
+        gr.add(r);
+    }
+    gr.add(&rx);
+    gr.add(&ry);
+    let gs = group("Sticks", "");
+    gs.add(&swap_sticks);
+    let gt = group("Triggers", "How far a trigger must be pulled to start, and where it reads full.");
+    for r in [&lt_s.row, &lt_e.row, &rt_s.row, &rt_e.row] {
+        gt.add(r);
+    }
+    gt.add(&swap_trig);
+    for g in [&gl, &gr, &gs, &gt] {
+        pp.add(g);
+    }
+
+    let w = Rc::new((ls_s, ls_e, rs_s, rs_e, lt_s, lt_e, rt_s, rt_e, lx, ly, rx, ry, swap_sticks, swap_trig));
+    let w1 = w.clone();
+    let w2 = w;
+    page.set_hooks(
+        move |ctl| {
+            let Some(p) = ctl.profile.borrow().clone() else { return };
+            let s = &p.sticks;
+            let t = &p.triggers;
+            w1.0.set(f64::from(s.left_start));
+            w1.1.set(f64::from(s.left_end));
+            w1.2.set(f64::from(s.right_start));
+            w1.3.set(f64::from(s.right_end));
+            w1.4.set(f64::from(t.lt_start));
+            w1.5.set(f64::from(t.lt_end));
+            w1.6.set(f64::from(t.rt_start));
+            w1.7.set(f64::from(t.rt_end));
+            let f = &p.special;
+            w1.8.set_active(f.has(feature::INVERT_LEFT_X));
+            w1.9.set_active(f.has(feature::INVERT_LEFT_Y));
+            w1.10.set_active(f.has(feature::INVERT_RIGHT_X));
+            w1.11.set_active(f.has(feature::INVERT_RIGHT_Y));
+            w1.12.set_active(f.has(feature::SWAP_STICKS));
+            w1.13.set_active(f.has(feature::SWAP_TRIGGERS));
+        },
+        move |ctl| {
+            let w = &w2;
+            model::check_ranges("Left stick", w.0.get(), w.1.get())?;
+            model::check_ranges("Right stick", w.2.get(), w.3.get())?;
+            model::check_ranges("Left trigger", w.4.get(), w.5.get())?;
+            model::check_ranges("Right trigger", w.6.get(), w.7.get())?;
+            let cur = ctl.profile.borrow().as_ref().map_or(0, |p| p.special.features);
+            let features = model::features_with(
+                cur,
+                &[
+                    (feature::INVERT_LEFT_X, w.8.is_active()),
+                    (feature::INVERT_LEFT_Y, w.9.is_active()),
+                    (feature::INVERT_RIGHT_X, w.10.is_active()),
+                    (feature::INVERT_RIGHT_Y, w.11.is_active()),
+                    (feature::SWAP_STICKS, w.12.is_active()),
+                    (feature::SWAP_TRIGGERS, w.13.is_active()),
+                ],
+            );
+            // One merge patch: ranges and feature bits go in a single write transaction.
+            let mut patch = model::sticks_patch(StickRanges {
+                left_start: w.0.get(),
+                left_end: w.1.get(),
+                right_start: w.2.get(),
+                right_end: w.3.get(),
+            });
+            let obj = patch.as_object_mut().expect("object");
+            for extra in [
+                model::triggers_patch(StickRanges {
+                    left_start: w.4.get(),
+                    left_end: w.5.get(),
+                    right_start: w.6.get(),
+                    right_end: w.7.get(),
+                }),
+                model::special_patch(features),
+            ] {
+                obj.extend(extra.as_object().expect("object").clone());
+            }
+            Ok(vec![commands::settings_set(CURRENT_SLOT, &patch)])
+        },
+    );
+    pp
+}
+
+// ---------------------------------------------------------------------------------------------
+// Vibration
+
+fn vibration(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
+    let page = EditPage::new(ctl, "vibration");
+    let pp = adw::PreferencesPage::new();
+    let g = group("Strength", "Per motor, from off to the strongest setting.");
+    let left = ScaleRow::new(&page, "Left motor", "The larger motor: deep rumble.", 0.0, 5.0, level);
+    let right = ScaleRow::new(&page, "Right motor", "The smaller motor: fine buzz.", 0.0, 5.0, level);
+    for s in [&left, &right] {
+        s.scale.set_round_digits(0);
+        for i in 0..=5 {
+            s.scale.add_mark(f64::from(i), gtk::PositionType::Bottom, None);
+        }
+        g.add(&s.row);
+    }
+    pp.add(&g);
+
+    let t = group("Try it", "Runs both motors for half a second at medium strength.");
+    let row = plain_row("Test vibration", "Uses the controller as it is now, not your unsaved changes.");
+    let btn = gtk::Button::builder().label("Test").valign(gtk::Align::Center).build();
+    row.add_suffix(&btn);
+    row.set_activatable_widget(Some(&btn));
+    t.add(&row);
+    pp.add(&t);
+    {
+        let c = Rc::downgrade(ctl);
+        btn.connect_clicked(move |_| {
+            if let Some(c) = c.upgrade() {
+                c.run("Testing vibration", vec![commands::rumble_test(128, 128, 500)], true, |ctl, res| {
+                    if let Some(Err(e)) = res.first() {
+                        ctl.toast_error(e);
+                    }
+                });
+            }
+        });
+    }
+    let note = g.clone();
+    ctl.listeners.borrow_mut().push(Box::new(move |ctl| {
+        let android = ctl.list.borrow().as_ref().is_some_and(|l| l.gamepad_mode == eightbitdo_proto::profile::GamepadMode::Android);
+        note.set_description(Some(if android {
+            "In Android mode the controller does not vibrate; these values apply when you switch back."
+        } else {
+            "Per motor, from off to the strongest setting."
+        }));
+    }));
+
+    let (l1, r1, l2, r2) = (left.clone(), right.clone(), left, right);
+    page.set_hooks(
+        move |ctl| {
+            if let Some(p) = ctl.profile.borrow().as_ref() {
+                l1.set(f64::from(Rumble::value_to_level(p.rumble.left)));
+                r1.set(f64::from(Rumble::value_to_level(p.rumble.right)));
+            }
+        },
+        move |_| Ok(vec![commands::settings_set(CURRENT_SLOT, &model::rumble_patch(l2.get(), r2.get()))]),
+    );
+    pp
+}
+
+// ---------------------------------------------------------------------------------------------
+// Lighting
+
+fn lighting(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
+    let page = EditPage::new(ctl, "lighting");
+    let pp = adw::PreferencesPage::new();
+    let g = group("Effect", "");
+    let names: Vec<&str> = model::LED_CHOICES.iter().map(|(_, n, _)| *n).collect();
+    let effect = combo_row("Lighting effect", model::LED_CHOICES[0].2, &names);
+    let colour_btn = gtk::ColorDialogButton::new(Some(gtk::ColorDialog::new()));
+    colour_btn.set_valign(gtk::Align::Center);
+    colour_btn.update_property(&[gtk::accessible::Property::Label("Custom colour")]);
+    let colour_row = plain_row("Colour", "Used by the Custom effect on every light.");
+    colour_row.add_suffix(&colour_btn);
+    colour_row.set_activatable_widget(Some(&colour_btn));
+    g.add(&effect);
+    g.add(&colour_row);
+    pp.add(&g);
+
+    {
+        let (row, page, effect2) = (colour_row.clone(), page.clone(), effect.clone());
+        let update = move || {
+            let custom = model::LED_CHOICES.get(effect2.selected() as usize).is_some_and(|(e, _, _)| *e == LedEffect::Custom);
+            row.set_visible(custom);
+            effect2.set_subtitle(model::LED_CHOICES.get(effect2.selected() as usize).map_or("", |c| c.2));
+        };
+        let u = update.clone();
+        effect.connect_selected_notify(move |_| {
+            u();
+            page.mark();
+        });
+        update();
+    }
+    {
+        let page = page.clone();
+        colour_btn.connect_rgba_notify(move |_| page.mark());
+    }
+
+    let (e1, c1, e2, c2) = (effect.clone(), colour_btn.clone(), effect, colour_btn);
+    page.set_hooks(
+        move |ctl| {
+            let cur = ctl.led.borrow().unwrap_or(LedEffect::Off);
+            let cur = if model::LED_CHOICES.iter().any(|(e, _, _)| *e == cur) { cur } else { LedEffect::Off };
+            set_combo_by_value(&e1, &model::LED_CHOICES.iter().map(|(e, n, _)| (*e, *n)).collect::<Vec<_>>(), cur);
+            if let Some(p) = ctl.profile.borrow().as_ref() {
+                let (r, g, b) = p.single.colours[0].rgb();
+                c1.set_rgba(&gtk::gdk::RGBA::new(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, 1.0));
+            }
+            // Selection may be unchanged (no signal): refresh visibility by toggling nothing; the
+            // notify handler covers changes, so set it explicitly for the first load.
+            e1.notify("selected");
+        },
+        move |_| {
+            let eff = model::LED_CHOICES.get(e2.selected() as usize).map_or(LedEffect::Off, |(e, _, _)| *e);
+            let mut cmds: Vec<Args> = Vec::new();
+            if eff == LedEffect::Custom {
+                let c = c2.rgba();
+                let to8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+                let rgb = (to8(c.red()), to8(c.green()), to8(c.blue()));
+                cmds.push(commands::settings_set(CURRENT_SLOT, &model::custom_colour_patch(rgb)));
+            }
+            cmds.push(commands::led_set(eff));
+            Ok(cmds)
+        },
+    );
+    pp
+}
+
+// ---------------------------------------------------------------------------------------------
+// Motion
+
+fn motion(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
+    let page = EditPage::new(ctl, "motion");
+    let pp = adw::PreferencesPage::new();
+    let (card, art) = art_card(ctl, &[]);
+    let g0 = group("", "");
+    g0.add(&card);
+    pp.add(&g0);
+
+    let g = group("Motion control", "Steer a stick by tilting the controller.");
+    let on = switch_row("Use motion control", "Off by default.");
+    let target = combo_row("Steers", "The stick that follows the tilt.", &model::TARGET_CHOICES.iter().map(|(_, n)| *n).collect::<Vec<_>>());
+    let method = combo_row("Activation", "How the button below switches motion control on.", &model::METHOD_CHOICES.iter().map(|(_, n)| *n).collect::<Vec<_>>());
+    let button = combo_row("Activation button", "", &model::TRIGGER_CHOICES.iter().map(|(_, n)| *n).collect::<Vec<_>>());
+    let sens = ScaleRow::new(&page, "Sensitivity", "How far the stick moves for a given tilt.", 1.0, 10.0, plain_num);
+    let dead = ScaleRow::new(&page, "Dead zone", "Ignores small tilts.", 0.0, 100.0, plain_num);
+    g.add(&on);
+    for r in [target.upcast_ref::<adw::ActionRow>(), method.upcast_ref(), button.upcast_ref(), &sens.row, &dead.row] {
+        g.add(r);
+        on.bind_property("active", r, "sensitive").sync_create().build();
+    }
+    pp.add(&g);
+
+    let mark = |page: &Rc<EditPage>| {
+        let p = page.clone();
+        move || p.mark()
+    };
+    {
+        let m = mark(&page);
+        on.connect_active_notify(move |_| m());
+        let m = mark(&page);
+        method.connect_selected_notify(move |_| m());
+        let m = mark(&page);
+        button.connect_selected_notify(move |_| m());
+        let (m, art) = (mark(&page), art);
+        target.connect_selected_notify(move |t| {
+            let sticks: &[Button] = match model::TARGET_CHOICES.get(t.selected() as usize).map(|c| c.0) {
+                Some(MotionTarget::RightStick) => &[Button::R3],
+                Some(MotionTarget::LeftStick) => &[Button::L3],
+                _ => &[],
+            };
+            art.set_highlight(sticks);
+            m();
+        });
+    }
+
+    let w = Rc::new((on, target, method, button, sens, dead));
+    let w1 = w.clone();
+    let w2 = w;
+    page.set_hooks(
+        move |ctl| {
+            let Some(p) = ctl.profile.borrow().clone() else { return };
+            let m = &p.motion;
+            w1.0.set_active(m.enabled());
+            set_combo_by_value(&w1.1, model::TARGET_CHOICES, m.target);
+            w1.1.notify("selected");
+            set_combo_by_value(&w1.2, model::METHOD_CHOICES, m.method);
+            set_combo_by_value(&w1.3, model::TRIGGER_CHOICES, m.button);
+            w1.4.set(f64::from(m.sensitivity.clamp(1, 10)));
+            w1.5.set(f64::from(m.dead_zone.min(100)));
+        },
+        move |_| {
+            let w = &w2;
+            let target = model::TARGET_CHOICES.get(w.1.selected() as usize).map_or(MotionTarget::Off, |c| c.0);
+            let method = model::METHOD_CHOICES.get(w.2.selected() as usize).map_or(MotionMethod::None, |c| c.0);
+            let button = model::TRIGGER_CHOICES.get(w.3.selected() as usize).map_or(Output::Disabled, |c| c.0);
+            if w.0.is_active() && target == MotionTarget::Off {
+                return Err("Choose which stick motion control steers.".into());
+            }
+            Ok(vec![commands::settings_set(
+                CURRENT_SLOT,
+                &model::motion_patch(MotionSettings {
+                    on: w.0.is_active(),
+                    target,
+                    method,
+                    button,
+                    sensitivity: w.4.get(),
+                    dead_zone: w.5.get(),
+                }),
+            )])
+        },
+    );
+    pp
+}
+
+// ---------------------------------------------------------------------------------------------
+// Profiles
+
+fn confirm_dialog(ctl: &Rc<Ctl>, heading: &str, body: &str, action: &str, destructive: bool, on_yes: impl Fn() + 'static) {
+    let d = adw::MessageDialog::new(Some(&ctl.window), Some(heading), Some(body));
+    d.add_response("cancel", "Cancel");
+    d.add_response("go", action);
+    d.set_response_appearance("go", if destructive { adw::ResponseAppearance::Destructive } else { adw::ResponseAppearance::Suggested });
+    d.set_default_response(Some("cancel"));
+    d.set_close_response("cancel");
+    d.connect_response(None, move |_, r| {
+        if r == "go" {
+            on_yes();
+        }
+    });
+    d.present();
+}
+
+/// Runs a write from the Profiles or Macros page; refuses while another page has unsaved edits
+/// (the reload after the write would drop them).
+fn guarded(ctl: &Rc<Ctl>) -> bool {
+    if ctl.any_dirty() {
+        ctl.toast("Apply or revert your unsaved changes first.");
+        return false;
+    }
+    true
+}
+
+fn report(ctl: &Rc<Ctl>, res: &[Result<Value, RpcError>], ok: &str) -> bool {
+    match res.iter().find_map(|r| r.as_ref().err()) {
+        Some(e) => {
+            ctl.toast_error(e);
+            false
+        }
+        None => {
+            ctl.toast(ok);
+            true
+        }
+    }
+}
+
+struct ProfileRow {
+    row: adw::ActionRow,
+    check: gtk::Image,
+    selected: gtk::Label,
+    rename: gtk::Button,
+    copy: gtk::Button,
+    delete: gtk::Button,
+}
+
+fn profiles(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
+    let pp = adw::PreferencesPage::new();
+    let g = group("Profiles", "The controller stores three profiles. Switch the active one with the button on the controller.");
+    let mode = plain_row("Controller mode", "");
+    let rows: Vec<Rc<ProfileRow>> = (0..3)
+        .map(|i| {
+            let row = plain_row(&format!("Profile {}", i + 1), "");
+            row.set_activatable(true);
+            let check = gtk::Image::from_icon_name("object-select-symbolic");
+            check.set_tooltip_text(Some("Active on the controller"));
+            check.update_property(&[gtk::accessible::Property::Label("Active on the controller")]);
+            row.add_prefix(&check);
+            let selected = gtk::Label::builder().label("Editing").css_classes(["dim-label", "caption"]).valign(gtk::Align::Center).build();
+            let rename = flat_button("document-edit-symbolic", "Rename profile");
+            let copy = flat_button("edit-copy-symbolic", "Copy to another slot");
+            let delete = flat_button("user-trash-symbolic", "Delete profile");
+            for w in [selected.upcast_ref::<gtk::Widget>(), rename.upcast_ref(), copy.upcast_ref(), delete.upcast_ref()] {
+                row.add_suffix(w);
+            }
+            g.add(&row);
+            Rc::new(ProfileRow { row, check, selected, rename, copy, delete })
+        })
+        .collect();
+    pp.add(&g);
+    let g2 = group("Controller", "");
+    g2.add(&mode);
+    pp.add(&g2);
+
+    for (i, r) in rows.iter().enumerate() {
+        let c = Rc::downgrade(ctl);
+        r.row.connect_activated(move |_| {
+            if let Some(c) = c.upgrade() {
+                c.select_slot(i);
+            }
+        });
+        let c = Rc::downgrade(ctl);
+        r.rename.connect_clicked(move |_| {
+            if let Some(c) = c.upgrade() {
+                rename_dialog(&c, i);
+            }
+        });
+        let c = Rc::downgrade(ctl);
+        r.delete.connect_clicked(move |_| {
+            if let Some(c) = c.upgrade() {
+                delete_dialog(&c, i);
+            }
+        });
+        let c = Rc::downgrade(ctl);
+        r.copy.connect_clicked(move |_| {
+            if let Some(c) = c.upgrade() {
+                copy_dialog(&c, i);
+            }
+        });
+    }
+
+    let rows2 = rows;
+    ctl.listeners.borrow_mut().push(Box::new(move |ctl| {
+        let list = ctl.list.borrow();
+        let Some(l) = list.as_ref() else { return };
+        mode.set_subtitle(model::mode_label(l.gamepad_mode));
+        for (i, r) in rows2.iter().enumerate() {
+            let s = l.slots.get(i);
+            let valid = s.is_some_and(|s| s.valid);
+            let name = s.and_then(|s| s.name.clone()).filter(|n| !n.is_empty());
+            r.row.set_title(&match (valid, &name) {
+                (true, Some(n)) => format!("Profile {}: {n}", i + 1),
+                (true, None) => format!("Profile {}", i + 1),
+                (false, _) => format!("Profile {} (empty)", i + 1),
+            });
+            let active = usize::from(l.cur_slot) == i;
+            let macros = s.map_or(0, |s| s.macros);
+            let mut parts = Vec::new();
+            if active {
+                parts.push("Active on the controller".to_owned());
+            }
+            if valid {
+                parts.push(match macros {
+                    0 => "No macros".to_owned(),
+                    1 => "1 macro".to_owned(),
+                    n => format!("{n} macros"),
+                });
+            } else {
+                parts.push("Copy a profile here to use this slot".to_owned());
+            }
+            r.row.set_subtitle(&parts.join(" \u{b7} "));
+            r.check.set_opacity(if active { 1.0 } else { 0.0 });
+            r.selected.set_visible(ctl.slot.get() == i);
+            r.rename.set_sensitive(valid);
+            r.copy.set_sensitive(valid);
+            r.delete.set_sensitive(valid);
+        }
+    }));
+    pp
+}
+
+fn rename_dialog(ctl: &Rc<Ctl>, slot: usize) {
+    if !guarded(ctl) {
+        return;
+    }
+    let cur = ctl.list.borrow().as_ref().and_then(|l| l.slots.get(slot)).and_then(|s| s.name.clone()).unwrap_or_default();
+    let entry = gtk::Entry::builder().text(&cur).max_length(16).activates_default(true).build();
+    entry.update_property(&[gtk::accessible::Property::Label("Profile name")]);
+    let d = adw::MessageDialog::new(Some(&ctl.window), Some("Rename profile"), Some("Names have up to 16 characters."));
+    d.set_extra_child(Some(&entry));
+    d.add_response("cancel", "Cancel");
+    d.add_response("rename", "Rename");
+    d.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
+    d.set_default_response(Some("rename"));
+    d.set_close_response("cancel");
+    let c = ctl.clone();
+    d.connect_response(None, move |_, r| {
+        if r != "rename" {
+            return;
+        }
+        let text = entry.text().to_string();
+        if Name::new(&text).is_err() {
+            return c.toast("The name is too long: at most 16 characters.");
+        }
+        c.run("Renaming", vec![commands::settings_set(slot, &model::name_patch(&text))], true, |ctl, res| {
+            if report(ctl, &res, "Profile renamed.") {
+                ctl.load(false);
+            }
+        });
+    });
+    d.present();
+}
+
+fn delete_dialog(ctl: &Rc<Ctl>, slot: usize) {
+    if !guarded(ctl) {
+        return;
+    }
+    let c = ctl.clone();
+    confirm_dialog(
+        ctl,
+        &format!("Delete profile {}?", slot + 1),
+        "The profile and its settings are erased from the controller. This cannot be undone.",
+        "Delete",
+        true,
+        move || {
+            c.run("Deleting", vec![commands::profile_delete(slot)], true, |ctl, res| {
+                if report(ctl, &res, "Profile deleted.") {
+                    ctl.load(true);
+                }
+            });
+        },
+    );
+}
+
+fn copy_dialog(ctl: &Rc<Ctl>, src: usize) {
+    if !guarded(ctl) {
+        return;
+    }
+    let targets: Vec<usize> = (0..3).filter(|i| *i != src).collect();
+    let titles: Vec<String> = targets
+        .iter()
+        .map(|i| {
+            let s = ctl.list.borrow().as_ref().and_then(|l| l.slots.get(*i).cloned());
+            model::slot_title(*i, s.as_ref().and_then(|s| s.name.as_deref()), s.as_ref().is_some_and(|s| s.valid))
+        })
+        .collect();
+    let refs: Vec<&str> = titles.iter().map(String::as_str).collect();
+    let combo = combo_row("Copy to profile", "", &refs);
+    let list = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).build();
+    list.append(&combo);
+    let d = adw::MessageDialog::new(
+        Some(&ctl.window),
+        Some(&format!("Copy profile {}", src + 1)),
+        Some("Everything the target slot holds is replaced. Macros are not copied."),
+    );
+    d.set_extra_child(Some(&list));
+    d.add_response("cancel", "Cancel");
+    d.add_response("copy", "Copy");
+    d.set_response_appearance("copy", adw::ResponseAppearance::Suggested);
+    d.set_default_response(Some("cancel"));
+    d.set_close_response("cancel");
+    let c = ctl.clone();
+    d.connect_response(None, move |_, r| {
+        if r != "copy" {
+            return;
+        }
+        let Some(dst) = targets.get(combo.selected() as usize).copied() else { return };
+        c.run("Reading the profile", vec![commands::profile_get(src)], true, move |ctl, res| {
+            let slot = match res.into_iter().next() {
+                Some(Ok(v)) => commands::parse_profile_get(&v),
+                Some(Err(e)) => return ctl.toast_error(&e),
+                None => return,
+            };
+            let slot = match slot {
+                Ok(s) => model::copy_without_macros(&s),
+                Err(m) => return ctl.toast(&m),
+            };
+            ctl.run("Copying", vec![commands::profile_set(dst, &slot)], true, move |ctl, res| {
+                if report(ctl, &res, &format!("Copied to profile {}.", dst + 1)) {
+                    ctl.load(false);
+                }
+            });
+        });
+    });
+    d.present();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Macros
+
+fn macros(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
+    let pp = adw::PreferencesPage::new();
+    let g = group("Macros in this profile", "A macro replays recorded presses when its button is pressed.");
+    let g2 = group("Add a macro", "Import a macro file saved by the vendor's Windows app (.ini). Recording macros is not available here.");
+    let upload = plain_row("Upload macro file", "Choose a file, a name and the button that starts it.");
+    let btn = gtk::Button::builder().label("Choose file").valign(gtk::Align::Center).build();
+    upload.add_suffix(&btn);
+    upload.set_activatable_widget(Some(&btn));
+    g2.add(&upload);
+    pp.add(&g);
+    pp.add(&g2);
+    {
+        let c = Rc::downgrade(ctl);
+        btn.connect_clicked(move |_| {
+            if let Some(c) = c.upgrade() {
+                choose_macro_file(&c);
+            }
+        });
+    }
+    let shown: Rc<RefCell<Vec<adw::ActionRow>>> = Rc::default();
+    let empty = plain_row("No macros", "Nothing is bound in this profile yet.");
+    empty.add_css_class("dim-label");
+    g.add(&empty);
+    ctl.listeners.borrow_mut().push(Box::new(move |ctl| {
+        for r in shown.borrow_mut().drain(..) {
+            g.remove(&r);
+        }
+        let prof = ctl.profile.borrow();
+        let used = prof.as_ref().map(model::used_macros).unwrap_or_default();
+        empty.set_visible(used.is_empty());
+        for (i, r) in used {
+            let name = r.name.text().filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Macro {}", i + 1));
+            let row = plain_row(&name, &format!("{} steps \u{b7} starts with {} \u{b7} repeats {}\u{d7}", r.max_steps, model::output_label(r.key_map), r.cycles_num.max(1)));
+            row.add_prefix(&gtk::Image::from_icon_name("media-playlist-repeat-symbolic"));
+            g.add(&row);
+            shown.borrow_mut().push(row);
+        }
+    }));
+    pp
+}
+
+fn choose_macro_file(ctl: &Rc<Ctl>) {
+    if !guarded(ctl) {
+        return;
+    }
+    let filter = gtk::FileFilter::new();
+    filter.set_name(Some("Macro files (.ini)"));
+    filter.add_pattern("*.ini");
+    filter.add_pattern("*.INI");
+    let filters = gtk::gio::ListStore::new::<gtk::FileFilter>();
+    filters.append(&filter);
+    let dialog = gtk::FileDialog::builder().title("Choose a macro file").filters(&filters).build();
+    let c = ctl.clone();
+    dialog.open(Some(&ctl.window), gtk::gio::Cancellable::NONE, move |res| {
+        let Ok(file) = res else { return };
+        let stem = file.basename().and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned())).unwrap_or_default();
+        let bytes = match file.load_contents(gtk::gio::Cancellable::NONE) {
+            Ok((b, _)) => b,
+            Err(e) => return c.toast(&format!("Could not read the file: {e}")),
+        };
+        match MacroFile::parse_ini(&bytes) {
+            Ok(m) if m.steps.is_empty() => c.toast("This macro file has no steps."),
+            Ok(m) => upload_dialog(&c, &stem, m),
+            Err(e) => c.toast(&format!("This is not a macro file: {e}")),
+        }
+    });
+}
+
+fn upload_dialog(ctl: &Rc<Ctl>, stem: &str, file: MacroFile) {
+    let slot = ctl.slot.get();
+    let slots: Vec<String> = {
+        let prof = ctl.profile.borrow();
+        (0..eightbitdo_proto::profile::MACROS_PER_SLOT)
+            .map(|j| {
+                let used = prof.as_ref().map(model::used_macros).unwrap_or_default().into_iter().find(|(i, _)| *i == j);
+                match used {
+                    Some((_, r)) => format!("Macro {}: {} (replaces it)", j + 1, r.name.text().unwrap_or_default()),
+                    None => format!("Macro {} (free)", j + 1),
+                }
+            })
+            .collect()
+    };
+    let first_free = slots.iter().position(|s| s.ends_with("(free)")).unwrap_or(0);
+    let refs: Vec<&str> = slots.iter().map(String::as_str).collect();
+    let name = adw::EntryRow::builder().title("Name").use_markup(false).text(stem.chars().take(16).collect::<String>()).build();
+    let trigger = combo_row("Starts with", "The button that plays the macro.", &model::TRIGGER_CHOICES.iter().map(|(_, n)| *n).collect::<Vec<_>>());
+    let which = combo_row("Store as", "", &refs);
+    which.set_selected(first_free as u32);
+    let list = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).build();
+    for r in [name.upcast_ref::<gtk::Widget>(), trigger.upcast_ref(), which.upcast_ref()] {
+        list.append(r);
+    }
+    let body = format!(
+        "{} steps, repeats {}\u{d7}. It is stored in profile {}.",
+        file.steps.len(),
+        file.cycles.max(1),
+        slot + 1
+    );
+    let d = adw::MessageDialog::new(Some(&ctl.window), Some("Upload macro"), Some(&body));
+    d.set_extra_child(Some(&list));
+    d.add_response("cancel", "Cancel");
+    d.add_response("upload", "Upload");
+    d.set_response_appearance("upload", adw::ResponseAppearance::Suggested);
+    d.set_default_response(Some("upload"));
+    d.set_close_response("cancel");
+    let c = ctl.clone();
+    d.connect_response(None, move |_, r| {
+        if r != "upload" {
+            return;
+        }
+        let text = name.text().to_string();
+        if text.trim().is_empty() {
+            return c.toast("Give the macro a name.");
+        }
+        if Name::new(&text).is_err() {
+            return c.toast("The name is too long: at most 16 characters.");
+        }
+        let trig = model::TRIGGER_CHOICES.get(trigger.selected() as usize).map_or(Output::P1, |t| t.0);
+        let up = commands::upload_request(slot as u8, which.selected() as u8, &text, trig, file.clone());
+        c.run("Uploading the macro (this takes a few seconds)", vec![commands::macro_upload(&up)], true, move |ctl, res| {
+            match res.into_iter().next() {
+                Some(Ok(v)) => {
+                    let msg = match commands::parse_macro_uploaded(&v) {
+                        Ok(m) if m.verified => format!("Macro uploaded ({} steps).", m.steps),
+                        Ok(m) => format!("Macro uploaded ({} steps), but reading it back did not confirm it.", m.steps),
+                        Err(_) => "Macro uploaded.".into(),
+                    };
+                    ctl.toast(&msg);
+                    ctl.load(false);
+                }
+                Some(Err(e)) => ctl.toast_error(&e),
+                None => {}
+            }
+        });
+    });
+    d.present();
+}

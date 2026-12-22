@@ -350,6 +350,7 @@ name = "eightbitdo4linux-app"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "eightbitdo-proto",
  "gtk4",
  "libadwaita",
  "serde",

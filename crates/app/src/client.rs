@@ -45,6 +45,10 @@ pub struct Device {
     pub charging: Option<bool>,
     #[serde(default)]
     pub firmware: Option<String>,
+    /// Profile summary the daemon adds to the state (shape not fixed yet): compared as a whole to
+    /// notice changes, e.g. the active slot switched on the controller.
+    #[serde(default)]
+    pub profiles: Option<Value>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -76,8 +80,30 @@ pub enum Frame {
         outcome: Result<Value, ErrorReply>,
     },
     State(State),
+    /// `{"event":"progress","id":N,...}` of a long-running command.
+    Progress(Progress),
     /// An event this client does not know; ignored.
     OtherEvent(String),
+}
+
+/// Progress event of a long-running command (docs/socket-protocol.md: events carrying the request
+/// `id`). Only `id` is specified; `message`, `done` and `total` are used when present.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Progress {
+    pub id: Option<u64>,
+    pub message: Option<String>,
+    pub done: Option<u64>,
+    pub total: Option<u64>,
+}
+
+impl Progress {
+    /// 0.0..=1.0 if the daemon reported `done` and `total`.
+    pub fn fraction(&self) -> Option<f64> {
+        match (self.done, self.total) {
+            (Some(d), Some(t)) if t > 0 => Some((d as f64 / t as f64).clamp(0.0, 1.0)),
+            _ => None,
+        }
+    }
 }
 
 pub fn parse_line(line: &str) -> Result<Frame, String> {
@@ -88,6 +114,14 @@ pub fn parse_line(line: &str) -> Result<Frame, String> {
             let st = obj.get("state").ok_or("state event without state")?;
             let st = State::deserialize(st).map_err(|e| format!("bad state: {e}"))?;
             return Ok(Frame::State(st));
+        }
+        if ev == "progress" {
+            return Ok(Frame::Progress(Progress {
+                id: obj.get("id").and_then(Value::as_u64),
+                message: obj.get("message").and_then(Value::as_str).map(str::to_owned),
+                done: obj.get("done").and_then(Value::as_u64),
+                total: obj.get("total").and_then(Value::as_u64),
+            }));
         }
         return Ok(Frame::OtherEvent(ev.to_owned()));
     }
@@ -223,13 +257,105 @@ fn session(stream: UnixStream, emit: &mut dyn FnMut(ClientEvent) -> bool) -> End
                 return Ended::Problem(Problem::AccessDenied);
             }
             Frame::Response { outcome: Err(e), .. } => return Ended::Problem(Problem::Other(e.message)),
-            Frame::Response { .. } | Frame::OtherEvent(_) => continue,
+            Frame::Response { .. } | Frame::Progress(_) | Frame::OtherEvent(_) => continue,
         };
         if !emit(ev) {
             return Ended::ReceiverGone;
         }
     }
     Ended::Closed
+}
+
+/// Why a request did not produce a result.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RpcError {
+    /// The daemon answered `ok: false`.
+    Remote(ErrorReply),
+    /// Connection or framing problem.
+    Transport(String),
+}
+
+impl RpcError {
+    /// Text for a toast: the daemon's own message.
+    pub fn message(&self) -> String {
+        match self {
+            RpcError::Remote(e) => e.message.clone(),
+            RpcError::Transport(t) => format!("Connection to the daemon failed: {t}"),
+        }
+    }
+    pub fn code(&self) -> Option<&str> {
+        match self {
+            RpcError::Remote(e) => e.code.as_deref(),
+            RpcError::Transport(_) => None,
+        }
+    }
+}
+
+/// Longest wait for one reply line (full writes and macro erase take seconds).
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// One request on its own connection (the watch connection stays untouched). Progress events
+/// carrying `id` are passed to `on_progress` (assumption: the daemon sends them on the
+/// connection that issued the request).
+pub fn request(
+    path: &std::path::Path,
+    id: u64,
+    args: &[String],
+    on_progress: &mut dyn FnMut(Progress),
+) -> Result<Value, RpcError> {
+    let transport = |e: std::io::Error| RpcError::Transport(e.to_string());
+    let stream = UnixStream::connect(path).map_err(transport)?;
+    stream.set_read_timeout(Some(REQUEST_TIMEOUT)).map_err(transport)?;
+    let mut writer = stream.try_clone().map_err(transport)?;
+    writeln!(writer, "{}", json!({"id": id, "args": args})).map_err(transport)?;
+    for line in BufReader::new(stream).lines() {
+        let line = line.map_err(transport)?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        match parse_line(&line) {
+            Ok(Frame::Response { id: rid, outcome }) if rid == Some(id) || rid.is_none() => {
+                return outcome.map_err(RpcError::Remote);
+            }
+            Ok(Frame::Progress(p)) if p.id == Some(id) => on_progress(p),
+            _ => {}
+        }
+    }
+    Err(RpcError::Transport("connection closed before the reply".into()))
+}
+
+/// Messages of a background job.
+#[derive(Debug, Clone, PartialEq)]
+pub enum JobMsg {
+    Progress(Progress),
+    /// One result per executed command (fewer than requested if `stop_on_error` cut it short).
+    Done(Vec<Result<Value, RpcError>>),
+}
+
+/// Runs the commands one after another on a worker thread; the receiver gets progress and,
+/// last, `Done`.
+pub fn spawn_job(path: PathBuf, cmds: Vec<Vec<String>>, stop_on_error: bool) -> async_channel::Receiver<JobMsg> {
+    static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(100);
+    let (tx, rx) = async_channel::unbounded();
+    std::thread::Builder::new()
+        .name("daemon-job".into())
+        .spawn(move || {
+            let mut results = Vec::new();
+            for args in &cmds {
+                let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let r = request(&path, id, args, &mut |p| {
+                    let _ = tx.send_blocking(JobMsg::Progress(p));
+                });
+                let failed = r.is_err();
+                results.push(r);
+                if failed && stop_on_error {
+                    break;
+                }
+            }
+            let _ = tx.send_blocking(JobMsg::Done(results));
+        })
+        .expect("spawn job thread");
+    rx
 }
 
 #[cfg(test)]
@@ -290,7 +416,12 @@ mod tests {
             parse_line(r#"{"id":1,"ok":true,"result":{"subscribed":true}}"#).unwrap(),
             Frame::Response { id: Some(1), outcome: Ok(json!({"subscribed": true})) }
         );
-        assert_eq!(parse_line(r#"{"event":"progress","id":3}"#).unwrap(), Frame::OtherEvent("progress".into()));
+        assert_eq!(parse_line(r#"{"event":"future","id":3}"#).unwrap(), Frame::OtherEvent("future".into()));
+        assert_eq!(
+            parse_line(r#"{"event":"progress","id":3,"message":"Writing","done":2,"total":8}"#).unwrap(),
+            Frame::Progress(Progress { id: Some(3), message: Some("Writing".into()), done: Some(2), total: Some(8) })
+        );
+        assert_eq!(parse_line(r#"{"event":"progress","id":3}"#).unwrap(), Frame::Progress(Progress { id: Some(3), ..Default::default() }));
     }
 
     #[test]

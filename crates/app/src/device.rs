@@ -1,0 +1,799 @@
+//! The page of one controller: sidebar of sections, shared state (`Ctl`), the Apply/Revert model,
+//! busy and progress display, and the overview.
+//!
+//! Editing model: every settings page edits a local copy; nothing is written until the page's
+//! "Apply" is pressed (flash writes are slow and wear the memory, so no write per change). A page
+//! with unsaved changes shows a dot in the sidebar and a bar with "Revert" and "Apply". Pages that
+//! act directly (profiles, macros) ask for confirmation where it matters.
+
+use crate::art::{Art, View};
+use crate::client::{self, Connection, Device, JobMsg, RpcError};
+use crate::commands::{self, Args, ProfileList};
+use crate::pages;
+use adw::prelude::*;
+use eightbitdo_proto::profile::{LedEffect, Slot};
+use gtk::glib;
+use serde_json::Value;
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::{Rc, Weak};
+
+pub struct Section {
+    pub key: &'static str,
+    pub title: &'static str,
+    pub icon: &'static str,
+    /// Uses the profile selector in the header.
+    pub per_profile: bool,
+}
+
+pub const SECTIONS: &[Section] = &[
+    Section { key: "overview", title: "Overview", icon: "go-home-symbolic", per_profile: false },
+    Section { key: "profiles", title: "Profiles", icon: "view-list-symbolic", per_profile: false },
+    Section { key: "buttons", title: "Buttons", icon: "applications-games-symbolic", per_profile: true },
+    Section { key: "sticks", title: "Sticks & Triggers", icon: "find-location-symbolic", per_profile: true },
+    Section { key: "vibration", title: "Vibration", icon: "audio-volume-high-symbolic", per_profile: true },
+    Section { key: "lighting", title: "Lighting", icon: "display-brightness-symbolic", per_profile: true },
+    Section { key: "motion", title: "Motion", icon: "object-rotate-right-symbolic", per_profile: true },
+    Section { key: "macros", title: "Macros", icon: "media-playlist-repeat-symbolic", per_profile: true },
+    Section { key: "firmware", title: "Firmware", icon: "view-refresh-symbolic", per_profile: false },
+];
+
+type Hook = Box<dyn Fn(&Rc<Ctl>)>;
+type CmdHook = Box<dyn Fn(&Rc<Ctl>) -> Result<Vec<Args>, String>>;
+
+/// A settings page with local edits.
+pub struct EditPage {
+    pub key: &'static str,
+    pub dirty: Cell<bool>,
+    loading: Cell<bool>,
+    ctl: Weak<Ctl>,
+    reload: RefCell<Option<Hook>>,
+    commands: RefCell<Option<CmdHook>>,
+}
+
+impl EditPage {
+    pub fn new(ctl: &Rc<Ctl>, key: &'static str) -> Rc<EditPage> {
+        let p = Rc::new(EditPage {
+            key,
+            dirty: Cell::new(false),
+            loading: Cell::new(false),
+            ctl: Rc::downgrade(ctl),
+            reload: RefCell::new(None),
+            commands: RefCell::new(None),
+        });
+        ctl.edit_pages.borrow_mut().push(p.clone());
+        p
+    }
+
+    /// `reload` fills the widgets from `ctl.profile` / `ctl.led`; `commands` turns the widgets into
+    /// the requests of an Apply.
+    pub fn set_hooks(&self, reload: impl Fn(&Rc<Ctl>) + 'static, commands: impl Fn(&Rc<Ctl>) -> Result<Vec<Args>, String> + 'static) {
+        *self.reload.borrow_mut() = Some(Box::new(reload));
+        *self.commands.borrow_mut() = Some(Box::new(commands));
+    }
+
+    /// Call from every change handler.
+    pub fn mark(&self) {
+        if self.loading.get() || self.dirty.get() {
+            return;
+        }
+        self.dirty.set(true);
+        if let Some(c) = self.ctl.upgrade() {
+            c.update_chrome();
+        }
+    }
+
+    pub fn loading(&self) -> bool {
+        self.loading.get()
+    }
+
+    pub fn reload(&self, ctl: &Rc<Ctl>) {
+        self.loading.set(true);
+        if let Some(h) = self.reload.borrow().as_ref() {
+            h(ctl);
+        }
+        self.loading.set(false);
+        self.dirty.set(false);
+    }
+
+    fn build_commands(&self, ctl: &Rc<Ctl>) -> Result<Vec<Args>, String> {
+        match self.commands.borrow().as_ref() {
+            Some(h) => h(ctl),
+            None => Ok(Vec::new()),
+        }
+    }
+}
+
+pub struct Ctl {
+    pub path: PathBuf,
+    pub dev_id: RefCell<String>,
+    pub model: String,
+    /// More than one controller connected: requests then carry `--device <id>`.
+    pub multi: Cell<bool>,
+    pub toasts: adw::ToastOverlay,
+    pub window: adw::ApplicationWindow,
+    pub slot: Cell<usize>,
+    pub list: RefCell<Option<ProfileList>>,
+    pub profile: RefCell<Option<Slot>>,
+    pub led: RefCell<Option<LedEffect>>,
+    /// The interactive illustration of the Buttons page (used by the screenshot helper).
+    pub buttons_art: RefCell<Option<Art>>,
+    pub edit_pages: RefCell<Vec<Rc<EditPage>>>,
+    /// Called after every (re)load of the profile data.
+    pub listeners: RefCell<Vec<Hook>>,
+    busy: Cell<bool>,
+    slot_chosen: Cell<bool>,
+    syncing: Cell<bool>,
+    current: RefCell<&'static str>,
+    // chrome
+    banner: adw::Banner,
+    busy_box: gtk::Revealer,
+    busy_label: gtk::Label,
+    busy_bar: gtk::ProgressBar,
+    content_area: gtk::Box,
+    stack: gtk::Stack,
+    apply_bar: gtk::Revealer,
+    slot_drop: gtk::DropDown,
+    slot_model: gtk::StringList,
+    dots: RefCell<Vec<(&'static str, gtk::Image)>>,
+    content_page: adw::NavigationPage,
+    split: adw::NavigationSplitView,
+}
+
+impl Ctl {
+    pub fn toast(&self, msg: &str) {
+        let t = adw::Toast::builder().title(msg).use_markup(false).timeout(4).build();
+        self.toasts.add_toast(t);
+    }
+
+    pub fn toast_error(&self, e: &RpcError) {
+        let t = adw::Toast::builder().title(e.message()).use_markup(false).timeout(0).build();
+        self.toasts.add_toast(t);
+    }
+
+    /// Picks the profile slot to edit (0-based); loads it.
+    pub fn select_slot(&self, n: usize) {
+        self.slot_drop.set_selected(n as u32);
+    }
+
+    pub fn slot_valid(&self) -> bool {
+        self.list.borrow().as_ref().and_then(|l| l.slots.get(self.slot.get())).is_some_and(|s| s.valid)
+    }
+
+    fn device_arg(&self) -> Option<String> {
+        self.multi.get().then(|| self.dev_id.borrow().clone())
+    }
+
+    fn set_busy(&self, on: bool, text: &str) {
+        self.busy.set(on);
+        self.busy_label.set_text(text);
+        self.busy_bar.set_fraction(0.0);
+        self.busy_box.set_reveal_child(on);
+        self.content_area.set_sensitive(!on);
+    }
+
+    /// Runs requests in order on a worker; shows busy state and progress; `then` gets the results.
+    pub fn run(
+        self: &Rc<Self>,
+        label: &str,
+        cmds: Vec<Args>,
+        stop_on_error: bool,
+        then: impl FnOnce(&Rc<Ctl>, Vec<Result<Value, RpcError>>) + 'static,
+    ) {
+        if self.busy.get() {
+            return;
+        }
+        self.set_busy(true, label);
+        let dev = self.device_arg();
+        let cmds = cmds.into_iter().map(|c| commands::with_device(c, dev.as_deref())).collect();
+        let rx = client::spawn_job(self.path.clone(), cmds, stop_on_error);
+        let ctl = self.clone();
+        let label = label.to_owned();
+        glib::spawn_future_local(async move {
+            let mut then = Some(then);
+            while let Ok(msg) = rx.recv().await {
+                match msg {
+                    JobMsg::Progress(p) => {
+                        let text = p.message.clone().unwrap_or_else(|| label.clone());
+                        ctl.busy_label.set_text(&text);
+                        match p.fraction() {
+                            Some(f) => ctl.busy_bar.set_fraction(f),
+                            None => ctl.busy_bar.pulse(),
+                        }
+                    }
+                    JobMsg::Done(results) => {
+                        ctl.set_busy(false, "");
+                        if let Some(t) = then.take() {
+                            t(&ctl, results);
+                        }
+                        return;
+                    }
+                }
+            }
+            // Worker vanished without a result.
+            ctl.set_busy(false, "");
+        });
+    }
+
+    /// Shows a daemon message in the banner above the pages.
+    fn show_load_error(&self, msg: &str) {
+        self.banner.set_title(&glib::markup_escape_text(msg));
+        self.banner.set_button_label(Some("Retry"));
+        self.banner.set_revealed(true);
+        self.stack.set_sensitive(false);
+    }
+
+    /// (Re)loads the profile list, the selected slot and the LED effect.
+    pub fn load(self: &Rc<Self>, pick_slot: bool) {
+        self.run("Reading the controller", vec![commands::profile_list(), commands::profile_active()], false, move |ctl, res| {
+            let mut it = res.into_iter();
+            let list = match it.next() {
+                Some(Ok(v)) => match commands::parse_profile_list(&v) {
+                    Ok(l) => l,
+                    Err(m) => return ctl.show_load_error(&m),
+                },
+                Some(Err(e)) => return ctl.show_load_error(&load_error_text(&e)),
+                None => return,
+            };
+            let active = it.next().and_then(Result::ok).as_ref().and_then(commands::parse_active).unwrap_or(list.cur_slot);
+            let mut list = list;
+            list.cur_slot = active;
+            if pick_slot || !ctl.slot_chosen.get() {
+                let valid = |i: usize| list.slots.get(i).is_some_and(|s| s.valid);
+                let pick = if valid(usize::from(active)) { usize::from(active) } else { (0..3).find(|i| valid(*i)).unwrap_or(0) };
+                ctl.slot.set(pick);
+                ctl.slot_chosen.set(true);
+            }
+            *ctl.list.borrow_mut() = Some(list);
+            ctl.sync_slot_dropdown();
+            ctl.load_slot();
+        });
+    }
+
+    fn load_slot(self: &Rc<Self>) {
+        let slot = self.slot.get();
+        self.run("Reading the profile", vec![commands::profile_get(slot), commands::led_get()], false, |ctl, res| {
+            let mut it = res.into_iter();
+            match it.next() {
+                Some(Ok(v)) => match commands::parse_profile_get(&v) {
+                    Ok(p) => *ctl.profile.borrow_mut() = Some(p),
+                    Err(m) => return ctl.show_load_error(&m),
+                },
+                Some(Err(e)) => return ctl.show_load_error(&load_error_text(&e)),
+                None => return,
+            }
+            *ctl.led.borrow_mut() = it.next().and_then(Result::ok).and_then(|v| commands::parse_led(&v).ok());
+            ctl.banner.set_revealed(false);
+            ctl.stack.set_sensitive(true);
+            ctl.after_load();
+        });
+    }
+
+    fn after_load(self: &Rc<Self>) {
+        let pages: Vec<_> = self.edit_pages.borrow().clone();
+        for p in pages {
+            p.reload(self);
+        }
+        let n = self.listeners.borrow().len();
+        for i in 0..n {
+            let l = std::mem::replace(&mut self.listeners.borrow_mut()[i], Box::new(|_| {}));
+            l(self);
+            self.listeners.borrow_mut()[i] = l;
+        }
+        self.update_chrome();
+        self.update_empty_state();
+    }
+
+    /// An empty slot cannot be edited; the Profiles page offers to copy a profile into it.
+    fn update_empty_state(&self) {
+        let key = *self.current.borrow();
+        let per_profile = SECTIONS.iter().any(|s| s.key == key && s.per_profile);
+        if per_profile && !self.slot_valid() && self.list.borrow().is_some() {
+            self.banner.set_title("This profile slot is empty. Copy a profile into it on the Profiles page to edit it.");
+            self.banner.set_button_label(None);
+            self.banner.set_revealed(true);
+            self.stack.set_sensitive(false);
+        } else if self.profile.borrow().is_some() {
+            self.banner.set_revealed(false);
+            self.stack.set_sensitive(true);
+        }
+    }
+
+    fn sync_slot_dropdown(&self) {
+        self.syncing.set(true);
+        while self.slot_model.n_items() > 0 {
+            self.slot_model.remove(0);
+        }
+        if let Some(l) = self.list.borrow().as_ref() {
+            for i in 0..3 {
+                let s = l.slots.get(i);
+                let mut t = crate::model::slot_title(i, s.and_then(|s| s.name.as_deref()), s.is_some_and(|s| s.valid));
+                if usize::from(l.cur_slot) == i {
+                    t.push_str(" (active)");
+                }
+                self.slot_model.append(&t);
+            }
+        }
+        self.slot_drop.set_selected(self.slot.get() as u32);
+        self.syncing.set(false);
+    }
+
+    /// Rows of the sidebar and the apply bar follow the pages' dirty flags.
+    pub fn update_chrome(&self) {
+        let key = *self.current.borrow();
+        let pages = self.edit_pages.borrow();
+        let cur_dirty = pages.iter().any(|p| p.key == key && p.dirty.get());
+        self.apply_bar.set_reveal_child(cur_dirty);
+        for (k, dot) in self.dots.borrow().iter() {
+            dot.set_visible(pages.iter().any(|p| p.key == *k && p.dirty.get()));
+        }
+    }
+
+    pub fn any_dirty(&self) -> bool {
+        self.edit_pages.borrow().iter().any(|p| p.dirty.get())
+    }
+
+    fn show_section(&self, key: &'static str) {
+        *self.current.borrow_mut() = key;
+        self.stack.set_visible_child_name(key);
+        let s = SECTIONS.iter().find(|s| s.key == key).expect("section");
+        self.content_page.set_title(s.title);
+        self.slot_drop.set_visible(s.per_profile);
+        self.split.set_show_content(true);
+        self.update_chrome();
+        self.update_empty_state();
+    }
+
+    fn apply(self: &Rc<Self>) {
+        let key = *self.current.borrow();
+        let Some(page) = self.edit_pages.borrow().iter().find(|p| p.key == key).cloned() else { return };
+        let cmds = match page.build_commands(self) {
+            Ok(c) => c,
+            Err(m) => return self.toast(&m),
+        };
+        if cmds.is_empty() {
+            page.reload(self);
+            return self.update_chrome();
+        }
+        let slot = self.slot.get();
+        let cmds = cmds.into_iter().map(|c| fill_slot(c, slot)).collect();
+        self.run("Writing to the controller", cmds, true, move |ctl, res| {
+            let failed = res.iter().find_map(|r| r.as_ref().err());
+            if let Some(e) = failed {
+                ctl.toast_error(e);
+                return;
+            }
+            let unverified = res
+                .iter()
+                .filter_map(|r| r.as_ref().ok())
+                .filter_map(|v| commands::parse_write_result(v).ok())
+                .any(|w| !w.verified);
+            ctl.toast(if unverified {
+                "Saved, but reading the controller back did not confirm every value."
+            } else {
+                "Saved to the controller."
+            });
+            page.dirty.set(false);
+            ctl.load(false);
+        });
+    }
+}
+
+/// Command templates built by the pages use slot `usize::MAX` as a placeholder for the current slot.
+pub const CURRENT_SLOT: usize = usize::MAX;
+
+fn fill_slot(mut c: Args, slot: usize) -> Args {
+    let ph = CURRENT_SLOT.to_string();
+    for a in c.iter_mut() {
+        if *a == ph {
+            *a = slot.to_string();
+        }
+    }
+    c
+}
+
+fn load_error_text(e: &RpcError) -> String {
+    match e.code() {
+        Some("unknown_command") => "This version of the daemon cannot read or edit profiles yet. Update the daemon.".into(),
+        Some("no_device") => "The controller is not reachable right now. Wake it up or reconnect it, then retry.".into(),
+        Some("device_busy") => "The controller is busy. Try again in a moment.".into(),
+        _ => e.message(),
+    }
+}
+
+pub struct DeviceView {
+    pub nav_page: adw::NavigationPage,
+    pub ctl: Rc<Ctl>,
+    side_list: gtk::ListBox,
+    overview: Overview,
+}
+
+struct Overview {
+    page: adw::PreferencesPage,
+    badge: gtk::Label,
+    model: adw::ActionRow,
+    connection: adw::ActionRow,
+    firmware: adw::ActionRow,
+    id: adw::ActionRow,
+    battery: Battery,
+}
+
+pub struct Battery {
+    pub bar: gtk::LevelBar,
+    pub label: gtk::Label,
+}
+
+pub fn display_name(d: &Device) -> String {
+    match (d.name.is_empty(), d.model.is_empty()) {
+        (false, _) => d.name.clone(),
+        (true, false) => d.model.clone(),
+        _ => d.id.clone(),
+    }
+}
+
+pub fn connection_text(c: &Connection) -> &'static str {
+    match c {
+        Connection::Dongle => "2.4 GHz dongle",
+        Connection::Cable => "USB cable",
+        Connection::Unknown => "Unknown",
+    }
+}
+
+impl Default for Battery {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Battery {
+    pub fn new() -> Self {
+        let bar = gtk::LevelBar::builder()
+            .min_value(0.0)
+            .max_value(100.0)
+            .width_request(80)
+            .valign(gtk::Align::Center)
+            .build();
+        bar.add_offset_value(gtk::LEVEL_BAR_OFFSET_LOW, 20.0);
+        bar.add_offset_value(gtk::LEVEL_BAR_OFFSET_HIGH, 100.0);
+        bar.update_property(&[gtk::accessible::Property::Label("Battery level")]);
+        let label = gtk::Label::builder().width_chars(9).xalign(1.0).css_classes(["numeric"]).build();
+        Battery { bar, label }
+    }
+
+    pub fn text(d: &Device) -> String {
+        match d.battery_percent {
+            Some(p) => format!("{p} %{}", if d.charging == Some(true) { " \u{26a1}" } else { "" }),
+            None => "Unknown".into(),
+        }
+    }
+
+    pub fn set(&self, d: &Device) {
+        match d.battery_percent {
+            Some(p) => {
+                self.bar.set_value(f64::from(p.min(100)));
+                self.bar.set_sensitive(true);
+            }
+            None => {
+                self.bar.set_value(0.0);
+                self.bar.set_sensitive(false);
+            }
+        }
+        self.label.set_text(&Battery::text(d));
+    }
+}
+
+pub fn plain_row(title: &str, subtitle: &str) -> adw::ActionRow {
+    adw::ActionRow::builder().title(title).subtitle(subtitle).use_markup(false).build()
+}
+
+fn info_row(title: &str) -> adw::ActionRow {
+    let row = plain_row(title, "");
+    row.set_subtitle_selectable(true);
+    row.add_css_class("property");
+    row
+}
+
+impl DeviceView {
+    pub fn new(window: &adw::ApplicationWindow, path: PathBuf, dev: &Device, multi: bool) -> DeviceView {
+        let stack = gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).build();
+        let banner = adw::Banner::builder().use_markup(true).build();
+        let busy_label = gtk::Label::builder().xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build();
+        let busy_bar = gtk::ProgressBar::builder().valign(gtk::Align::Center).width_request(160).build();
+        let spinner = gtk::Spinner::builder().spinning(true).build();
+        let busy_inner = gtk::Box::builder().spacing(12).margin_top(8).margin_bottom(8).margin_start(12).margin_end(12).build();
+        busy_inner.append(&spinner);
+        busy_inner.append(&busy_label);
+        busy_inner.append(&busy_bar);
+        busy_inner.add_css_class("toolbar");
+        let busy_box = gtk::Revealer::builder().child(&busy_inner).transition_type(gtk::RevealerTransitionType::SlideDown).build();
+        busy_box.update_property(&[gtk::accessible::Property::Label("Working")]);
+
+        let revert_btn = gtk::Button::with_label("Revert");
+        let apply_btn = gtk::Button::builder().label("Apply").css_classes(["suggested-action"]).build();
+        let unsaved = gtk::Label::builder().label("Unsaved changes").hexpand(true).xalign(0.0).css_classes(["heading"]).build();
+        let apply_inner = gtk::Box::builder().spacing(8).margin_top(8).margin_bottom(8).margin_start(12).margin_end(12).build();
+        apply_inner.append(&gtk::Image::from_icon_name("document-edit-symbolic"));
+        apply_inner.append(&unsaved);
+        apply_inner.append(&revert_btn);
+        apply_inner.append(&apply_btn);
+        apply_inner.add_css_class("toolbar");
+        let apply_bar = gtk::Revealer::builder().child(&apply_inner).transition_type(gtk::RevealerTransitionType::SlideUp).build();
+
+        let slot_model = gtk::StringList::new(&[]);
+        let slot_drop = gtk::DropDown::builder().model(&slot_model).tooltip_text("Profile slot to edit").build();
+        slot_drop.update_property(&[gtk::accessible::Property::Label("Profile slot to edit")]);
+
+        let content_area = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        content_area.set_vexpand(true);
+        content_area.append(&stack);
+        stack.set_vexpand(true);
+
+        let header = adw::HeaderBar::new();
+        header.pack_end(&slot_drop);
+        let overlay_col = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        overlay_col.append(&banner);
+        overlay_col.append(&busy_box);
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&header);
+        toolbar.add_top_bar(&overlay_col);
+        toolbar.add_bottom_bar(&apply_bar);
+        let toasts = adw::ToastOverlay::new();
+        toolbar.set_content(Some(&content_area));
+        toasts.set_child(Some(&toolbar));
+        let content_page = adw::NavigationPage::builder().title("Overview").tag("content").child(&toasts).build();
+
+        let split = adw::NavigationSplitView::new();
+        let ctl = Rc::new(Ctl {
+            path,
+            dev_id: RefCell::new(dev.id.clone()),
+            model: dev.model.clone(),
+            multi: Cell::new(multi),
+            toasts,
+            window: window.clone(),
+            slot: Cell::new(0),
+            list: RefCell::new(None),
+            profile: RefCell::new(None),
+            led: RefCell::new(None),
+            buttons_art: RefCell::new(None),
+            edit_pages: RefCell::new(Vec::new()),
+            listeners: RefCell::new(Vec::new()),
+            busy: Cell::new(false),
+            slot_chosen: Cell::new(false),
+            syncing: Cell::new(false),
+            current: RefCell::new("overview"),
+            banner,
+            busy_box,
+            busy_label,
+            busy_bar,
+            content_area,
+            stack: stack.clone(),
+            apply_bar,
+            slot_drop: slot_drop.clone(),
+            slot_model,
+            dots: RefCell::new(Vec::new()),
+            content_page: content_page.clone(),
+            split: split.clone(),
+        });
+
+        // Overview
+        let overview = build_overview(dev);
+        stack.add_named(&overview.page, Some("overview"));
+        for (key, w) in pages::build(&ctl) {
+            stack.add_named(&w, Some(key));
+        }
+        let fw = adw::StatusPage::builder()
+            .icon_name("software-update-available-symbolic")
+            .title("Firmware")
+            .description("Firmware checks and updates are not available in the app yet.")
+            .build();
+        stack.add_named(&fw, Some("firmware"));
+
+        // Chrome handlers
+        {
+            let c = Rc::downgrade(&ctl);
+            apply_btn.connect_clicked(move |_| {
+                if let Some(c) = c.upgrade() {
+                    c.apply();
+                }
+            });
+            let c = Rc::downgrade(&ctl);
+            revert_btn.connect_clicked(move |_| {
+                if let Some(c) = c.upgrade() {
+                    let key = *c.current.borrow();
+                    let pages: Vec<_> = c.edit_pages.borrow().iter().filter(|p| p.key == key).cloned().collect();
+                    for p in pages {
+                        p.reload(&c);
+                    }
+                    c.update_chrome();
+                }
+            });
+            let c = Rc::downgrade(&ctl);
+            ctl.banner.connect_button_clicked(move |_| {
+                if let Some(c) = c.upgrade() {
+                    c.load(false);
+                }
+            });
+            let c = Rc::downgrade(&ctl);
+            slot_drop.connect_selected_notify(move |d| {
+                let Some(c) = c.upgrade() else { return };
+                if c.syncing.get() || c.busy.get() {
+                    return;
+                }
+                let n = d.selected() as usize;
+                if n < 3 && n != c.slot.get() {
+                    c.slot.set(n);
+                    c.load_slot();
+                }
+            });
+        }
+
+        // Sidebar
+        let side_list = gtk::ListBox::builder().css_classes(["navigation-sidebar"]).build();
+        for s in SECTIONS {
+            let row = adw::ActionRow::builder().title(s.title).use_markup(false).activatable(true).build();
+            row.set_widget_name(s.key);
+            row.add_prefix(&gtk::Image::from_icon_name(s.icon));
+            let dot = gtk::Image::builder()
+                .icon_name("media-record-symbolic")
+                .css_classes(["accent"])
+                .visible(false)
+                .tooltip_text("Unsaved changes")
+                .build();
+            row.add_suffix(&dot);
+            ctl.dots.borrow_mut().push((s.key, dot));
+            side_list.append(&row);
+        }
+        {
+            let c = Rc::downgrade(&ctl);
+            side_list.connect_row_selected(move |_, row| {
+                let (Some(row), Some(c)) = (row, c.upgrade()) else { return };
+                let name = row.widget_name();
+                if let Some(s) = SECTIONS.iter().find(|s| s.key == name.as_str()) {
+                    c.show_section(s.key);
+                }
+            });
+        }
+        if let Some(first) = side_list.row_at_index(0) {
+            side_list.select_row(Some(&first));
+        }
+        split.set_show_content(false);
+
+        let side_header = adw::HeaderBar::new();
+        let side_tb = adw::ToolbarView::new();
+        side_tb.add_top_bar(&side_header);
+        side_tb.set_content(Some(&gtk::ScrolledWindow::builder().child(&side_list).hscrollbar_policy(gtk::PolicyType::Never).build()));
+        let side_page = adw::NavigationPage::builder().title(display_name(dev)).tag("sidebar").child(&side_tb).build();
+        split.set_sidebar(Some(&side_page));
+        split.set_content(Some(&content_page));
+        split.set_min_sidebar_width(220.0);
+        split.set_max_sidebar_width(280.0);
+
+        // Collapse into a navigation stack on narrow widths, decided by the page's own width.
+        let bin = adw::BreakpointBin::new();
+        bin.set_width_request(360);
+        bin.set_height_request(360);
+        let bp = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            700.0,
+            adw::LengthUnit::Sp,
+        ));
+        bp.add_setter(&split, "collapsed", Some(&true.to_value()));
+        bin.add_breakpoint(bp);
+        bin.set_child(Some(&split));
+        let nav_page = adw::NavigationPage::builder().title(display_name(dev)).tag("device").child(&bin).build();
+
+        let view = DeviceView { nav_page, ctl, side_list, overview };
+        view.update(dev, multi);
+        view.ctl.load(true);
+        view
+    }
+
+    pub fn update(&self, d: &Device, multi: bool) {
+        self.ctl.multi.set(multi);
+        *self.ctl.dev_id.borrow_mut() = d.id.clone();
+        self.nav_page.set_title(&display_name(d));
+        self.overview.update(d);
+    }
+
+    /// Selects a section of the sidebar by key.
+    pub fn show(&self, key: &str) {
+        if let Some(i) = SECTIONS.iter().position(|s| s.key == key)
+            && let Some(row) = self.side_list.row_at_index(i as i32)
+        {
+            self.side_list.select_row(Some(&row));
+        }
+    }
+
+    pub fn has_unsaved(&self) -> bool {
+        self.ctl.any_dirty()
+    }
+
+    /// Reloads the profile data (state events with a changed profile summary).
+    pub fn reload(&self) {
+        if !self.ctl.any_dirty() {
+            self.ctl.load(false);
+        }
+    }
+}
+
+fn build_overview(dev: &Device) -> Overview {
+    let art = Art::new(&dev.model, false);
+    art.area.set_content_height(260);
+    art.area.set_content_width(400);
+    let badge = gtk::Label::builder().css_classes(["osd", "heading"]).margin_start(12).margin_top(12).build();
+    badge.set_halign(gtk::Align::Start);
+    badge.set_valign(gtk::Align::Start);
+    badge.add_css_class("pill");
+    let overlay = gtk::Overlay::new();
+    overlay.set_child(Some(&art.area));
+    overlay.add_overlay(&badge);
+
+    let toggle_front = gtk::ToggleButton::builder().label("Front").active(true).build();
+    let toggle_back = gtk::ToggleButton::builder().label("Back").group(&toggle_front).build();
+    let toggles = gtk::Box::builder().css_classes(["linked"]).halign(gtk::Align::Center).margin_bottom(12).build();
+    toggles.append(&toggle_front);
+    toggles.append(&toggle_back);
+    {
+        let a = art.clone();
+        toggle_front.connect_toggled(move |b| {
+            if b.is_active() {
+                a.set_view(View::Front);
+            }
+        });
+        let a = art.clone();
+        toggle_back.connect_toggled(move |b| {
+            if b.is_active() {
+                a.set_view(View::Back);
+            }
+        });
+    }
+    let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["card"]).build();
+    overlay.set_margin_top(12);
+    overlay.set_margin_bottom(4);
+    overlay.set_margin_start(12);
+    overlay.set_margin_end(12);
+    card.append(&overlay);
+    card.append(&toggles);
+
+    let page = adw::PreferencesPage::new();
+    let g0 = adw::PreferencesGroup::new();
+    g0.add(&card);
+    page.add(&g0);
+    let g = adw::PreferencesGroup::new();
+    let info = Overview {
+        badge,
+        model: info_row("Model"),
+        connection: info_row("Connection"),
+        firmware: info_row("Firmware"),
+        id: info_row("Serial number"),
+        battery: Battery::new(),
+        page: page.clone(),
+    };
+    g.add(&info.model);
+    g.add(&info.connection);
+    let bat = adw::ActionRow::builder().title("Battery").use_markup(false).build();
+    let bx = gtk::Box::builder().spacing(8).valign(gtk::Align::Center).build();
+    bx.append(&info.battery.bar);
+    bx.append(&info.battery.label);
+    bat.add_suffix(&bx);
+    g.add(&bat);
+    g.add(&info.firmware);
+    g.add(&info.id);
+    page.add(&g);
+    info
+}
+
+impl Overview {
+    fn update(&self, d: &Device) {
+        self.model.set_subtitle(&display_name(d));
+        self.connection.set_subtitle(connection_text(&d.connection));
+        self.firmware.set_subtitle(d.firmware.as_deref().unwrap_or("Unknown"));
+        self.id.set_subtitle(&d.id);
+        self.battery.set(d);
+        let b = match d.battery_percent {
+            Some(_) => format!("{} \u{b7} {}", connection_text(&d.connection), Battery::text(d)),
+            None => connection_text(&d.connection).to_owned(),
+        };
+        self.badge.set_text(&b);
+    }
+}

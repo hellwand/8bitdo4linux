@@ -3,34 +3,364 @@
 //!   EIGHTBITDO4LINUX_SOCKET=/tmp/mock.sock cargo run -p eightbitdo4linux-app --example mock_daemon
 //!   EIGHTBITDO4LINUX_SOCKET=/tmp/mock.sock cargo run -p eightbitdo4linux-app --bin 8bitdo4linux-app
 //!
-//! Serves the version-1 socket protocol (docs/socket-protocol.md): version, status, refresh, watch.
-//! The dongle's battery drains; a second device (cable, battery unknown) comes and goes.
-//! Set MOCK_NO_DEVICES=1 for the empty state, MOCK_DENY=1 to answer every client with access_denied.
+//! Serves the version-1 socket protocol (docs/socket-protocol.md) and the proposed profile
+//! commands (docs/profile-protocol.md "Proposed socket commands") on an in-memory `Config` built
+//! from the proto test fixtures. Arguments are validated like the contract says (`bad_args`).
+//! The dongle's battery drains; a second device (cable, battery unknown) comes and goes; commands
+//! addressed to it answer `no_device`.
+//! Environment: MOCK_NO_DEVICES=1 empty state, MOCK_DENY=1 access_denied for every client,
+//! MOCK_FAIL_WRITES=1 every write fails with `device_error`, MOCK_NO_PROFILES=1 answers the profile
+//! commands with `unknown_command` (an old daemon), MOCK_SLOW_MS=n pause per progress step.
 
+use eightbitdo_proto::macros::{MAX_STEPS, MacroUpload};
+use eightbitdo_proto::plan::{self, Diff};
+use eightbitdo_proto::profile::{
+    Button, ButtonMap, Config, GamepadMode, LedEffect, MACROS_PER_SLOT, Marker, Name, Output, SLOT_COUNT, Slot,
+};
+use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+type Fail = (&'static str, String);
+
+fn bad(msg: impl Into<String>) -> Fail {
+    ("bad_args", msg.into())
+}
+
+pub struct Mock {
+    pub config: Config,
+    pub led: LedEffect,
+    /// Step counts per (slot, index) of uploaded macros.
+    pub macro_steps: HashMap<(usize, usize), Value>,
+}
+
+const DEVICE_ID: &str = "410F57A651";
+const SECOND_ID: &str = "8103CACEF3";
+
+fn fixture() -> Config {
+    let mut cfg = Config::from_slice(include_bytes!("../../proto/tests/fixtures/img_17_R_972.bin")).expect("fixture");
+    cfg.gamepad_mode = GamepadMode::Windows;
+    cfg.cur_slot = 0;
+    // Slot 0 from the capture, slot 1 a variant of it, slot 2 never written.
+    let mut s0 = cfg.slots[0].clone();
+    s0.marker = Marker::ENABLED;
+    if s0.name.text().is_none_or(|n| n.is_empty()) {
+        s0.name = Name::new("GTA").expect("short");
+    }
+    let mut s1 = s0.clone();
+    s1.name = Name::new("Racing").expect("short");
+    s1.rumble.left = 0.4;
+    s1.motion.marker = Marker::ENABLED;
+    s1.motion.target = eightbitdo_proto::profile::MotionTarget::RightStick;
+    s1.motion.method = eightbitdo_proto::profile::MotionMethod::Hold;
+    s1.motion.button = Output::Rt;
+    s1.motion.sensitivity = 7;
+    s1.motion.dead_zone = 30;
+    cfg.slots[0] = s0;
+    cfg.slots[1] = s1;
+    cfg
+}
+
+impl Default for Mock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Mock {
+    pub fn new() -> Mock {
+        Mock { config: fixture(), led: LedEffect::Hotwheel, macro_steps: HashMap::new() }
+    }
+
+    fn slot_index(s: &str) -> Result<usize, Fail> {
+        let n: usize = s.parse().map_err(|_| bad(format!("slot must be 0..{SLOT_COUNT}, got {s:?}")))?;
+        if n >= SLOT_COUNT { Err(bad(format!("slot must be 0..{SLOT_COUNT}, got {n}"))) } else { Ok(n) }
+    }
+
+    fn used_macros(slot: &Slot) -> usize {
+        if !slot.macros.marker.is_enabled() {
+            return 0;
+        }
+        slot.macros.records.iter().filter(|r| r.max_steps > 0 && r.max_steps != 0xFFFF).count()
+    }
+
+    pub fn profiles_summary(&self) -> Value {
+        json!({
+            "cur_slot": self.config.cur_slot,
+            "valid": self.config.slots.iter().map(|s| s.marker.is_enabled()).collect::<Vec<_>>(),
+            "names": self.config.slots.iter().map(|s| if s.marker.is_enabled() { s.name.text() } else { None }).collect::<Vec<_>>(),
+        })
+    }
+
+    fn list(&self) -> Value {
+        let slots: Vec<Value> = self
+            .config
+            .slots
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let valid = s.marker.is_enabled();
+                json!({"slot": i, "valid": valid, "name": if valid { s.name.text() } else { None }, "macros": Self::used_macros(s)})
+            })
+            .collect();
+        json!({"gamepad_mode": self.config.gamepad_mode, "cur_slot": self.config.cur_slot, "slots": slots})
+    }
+
+    /// The write result of the contract: diff of the serialised images, then commit.
+    fn commit(&mut self, new: Config, progress: &mut dyn FnMut(Value)) -> Result<Value, Fail> {
+        if std::env::var_os("MOCK_FAIL_WRITES").is_some() {
+            return Err(("device_error", "the controller did not acknowledge the write (mock)".into()));
+        }
+        let new = new.rebased_on(&self.config);
+        let d = plan::diff(&self.config.to_bytes(), &new.to_bytes());
+        let (kind, writes) = match &d {
+            Diff::Unchanged => ("none", vec![]),
+            Diff::Partial(w) => ("partial", w.iter().map(|r| json!({"offset": r.offset, "len": r.len})).collect()),
+            Diff::Full => ("full", vec![json!({"offset": 0, "len": 1592})]),
+        };
+        let steps: u64 = match kind {
+            "full" => 6,
+            "partial" => 3,
+            _ => 0,
+        };
+        let pause: u64 = std::env::var("MOCK_SLOW_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
+        for i in 0..steps {
+            progress(json!({"message": if kind == "full" { "Writing the whole profile" } else { "Writing the changed records" }, "done": i, "total": steps}));
+            std::thread::sleep(Duration::from_millis(pause));
+        }
+        self.config = new;
+        Ok(json!({"plan": kind, "writes": writes, "verified": true}))
+    }
+
+    pub fn handle(&mut self, args: &[String], progress: &mut dyn FnMut(Value)) -> Result<Value, Fail> {
+        let mut args: Vec<String> = args.to_vec();
+        // Optional trailing `--device <id>`.
+        if args.len() >= 2 && args[args.len() - 2] == "--device" {
+            let id = args.pop().expect("id");
+            args.pop();
+            match id.as_str() {
+                DEVICE_ID => {}
+                SECOND_ID => return Err(("no_device", "the controller is not linked (mock)".into())),
+                other => return Err(("no_device", format!("no device {other}"))),
+            }
+        }
+        let a: Vec<&str> = args.iter().map(String::as_str).collect();
+        if std::env::var_os("MOCK_NO_PROFILES").is_some() && matches!(a.first(), Some(&("profile" | "settings" | "macro" | "rumble"))) {
+            return Err(("unknown_command", format!("unknown command {:?}", a[0])));
+        }
+        match a.as_slice() {
+            ["profile", "list"] => Ok(self.list()),
+            ["profile", "active"] => Ok(json!({"slot": self.config.cur_slot})),
+            ["profile", "get", "all"] => Ok(serde_json::to_value(&self.config).expect("config")),
+            ["profile", "get", s] => {
+                let i = Self::slot_index(s)?;
+                Ok(json!({"slot": i, "profile": self.config.slots[i]}))
+            }
+            ["profile", "set", s, js] => {
+                let i = Self::slot_index(s)?;
+                let slot: Slot = serde_json::from_str(js).map_err(|e| bad(format!("invalid slot JSON: {e}")))?;
+                validate(&slot)?;
+                let mut new = self.config.clone();
+                new.slots[i] = slot;
+                self.commit(new, progress)
+            }
+            ["profile", "delete", s] => {
+                let i = Self::slot_index(s)?;
+                let mut new = self.config.clone();
+                let mut slot = new.slots[i].clone();
+                slot.marker = Marker::DELETED;
+                slot.name = Name::BLANK;
+                slot.map = ButtonMap { marker: Marker::DELETED, outputs: [Output::Disabled; 22] };
+                for b in Button::ALL {
+                    slot.map.set(b, Output::Disabled);
+                }
+                slot.macros.marker = Marker::DELETED;
+                slot.macros.total_cnt = 0;
+                for r in &mut slot.macros.records {
+                    r.max_steps = 0;
+                }
+                new.slots[i] = slot;
+                self.macro_steps.retain(|(sl, _), _| *sl != i);
+                self.commit(new, progress)
+            }
+            ["settings", "set", s, patch] => {
+                let i = Self::slot_index(s)?;
+                if !self.config.slots[i].marker.is_enabled() {
+                    return Err(bad(format!("slot {i} is empty; set a whole profile first")));
+                }
+                let patch: Value = serde_json::from_str(patch).map_err(|e| bad(format!("invalid merge patch: {e}")))?;
+                if !patch.is_object() {
+                    return Err(bad("the merge patch must be a JSON object"));
+                }
+                let mut v = serde_json::to_value(&self.config.slots[i]).expect("slot");
+                merge(&mut v, &patch, "")?;
+                let slot: Slot = serde_json::from_value(v).map_err(|e| bad(format!("patch does not fit the profile: {e}")))?;
+                validate(&slot)?;
+                let mut new = self.config.clone();
+                new.slots[i] = slot;
+                self.commit(new, progress)
+            }
+            ["settings", "led", "get"] => Ok(json!({"effect": self.led})),
+            ["settings", "led", name] => {
+                let effect = match *name {
+                    "dynamic" => LedEffect::Dynamic,
+                    "hotwheel" => LedEffect::Hotwheel,
+                    "custom" => LedEffect::Custom,
+                    "off" => LedEffect::Off,
+                    other => return Err(bad(format!("unknown LED effect {other:?}; use dynamic, hotwheel, custom or off"))),
+                };
+                if std::env::var_os("MOCK_FAIL_WRITES").is_some() {
+                    return Err(("device_error", "the controller did not acknowledge the write (mock)".into()));
+                }
+                self.led = effect;
+                Ok(json!({"effect": effect}))
+            }
+            ["macro", "upload", js] => {
+                let up: MacroUpload = serde_json::from_str(js).map_err(|e| bad(format!("invalid macro JSON: {e}")))?;
+                let (slot, j) = (usize::from(up.slot), usize::from(up.index));
+                if slot >= SLOT_COUNT || j >= MACROS_PER_SLOT {
+                    return Err(bad("slot must be 0..3 and macro index 0..4"));
+                }
+                let n = up.file.steps.len();
+                if n == 0 || n > MAX_STEPS {
+                    return Err(bad(format!("a macro has 1..={MAX_STEPS} steps, got {n}")));
+                }
+                if !self.config.slots[slot].marker.is_enabled() {
+                    return Err(bad(format!("slot {slot} is empty")));
+                }
+                if Name::new(&up.name).is_err() {
+                    return Err(bad("macro name longer than 16 characters"));
+                }
+                let allowed = [
+                    Output::A, Output::B, Output::X, Output::Y, Output::Up, Output::Down, Output::Left, Output::Right,
+                    Output::P1, Output::P2, Output::P3, Output::P4, Output::Lb, Output::Lt, Output::L3, Output::Rb,
+                    Output::Rt, Output::R3, Output::Select, Output::Start,
+                ];
+                if !allowed.contains(&up.trigger) {
+                    return Err(bad(format!("{:?} cannot start a macro", up.trigger)));
+                }
+                if std::env::var_os("MOCK_FAIL_WRITES").is_some() {
+                    return Err(("device_error", "the controller did not acknowledge the write (mock)".into()));
+                }
+                let pause: u64 = std::env::var("MOCK_SLOW_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
+                for (i, what) in ["Writing the profile", "Erasing the macro block", "Writing steps", "Committing"].iter().enumerate() {
+                    progress(json!({"message": what, "done": i, "total": 4}));
+                    std::thread::sleep(Duration::from_millis(pause));
+                }
+                let mode = self.config.gamepad_mode;
+                let b = &mut self.config.slots[slot].macros;
+                b.marker = Marker::ENABLED;
+                let r = &mut b.records[j];
+                r.name = Name::new(&up.name).expect("checked");
+                r.gamepad_mode = mode.raw() as u8;
+                r.max_steps = n as u16;
+                r.offset = (j * 4096) as u16;
+                r.key_map = up.trigger;
+                r.cycles_num = up.file.cycles;
+                r.interval_ms = up.file.interval_ms;
+                b.total_cnt = b.records.iter().filter(|r| r.max_steps > 0 && r.max_steps != 0xFFFF).count() as u8;
+                self.macro_steps.insert((slot, j), serde_json::to_value(&up.file.steps).expect("steps"));
+                Ok(json!({"slot": slot, "index": j, "steps": n, "verified": true}))
+            }
+            ["macro", "read", s, idx] => {
+                let i = Self::slot_index(s)?;
+                let j: usize = idx.parse().ok().filter(|j| *j < MACROS_PER_SLOT).ok_or_else(|| bad("macro index must be 0..4"))?;
+                match self.macro_steps.get(&(i, j)) {
+                    Some(steps) => Ok(json!({"steps": steps})),
+                    None => Err(bad(format!("no macro {j} in slot {i}"))),
+                }
+            }
+            ["rumble", "test", l, r, ms] => {
+                let l: u8 = l.parse().map_err(|_| bad("left strength must be 0..255"))?;
+                let r: u8 = r.parse().map_err(|_| bad("right strength must be 0..255"))?;
+                let ms: u32 = ms.parse().ok().filter(|m| (1..=5000).contains(m)).ok_or_else(|| bad("duration must be 1..5000 ms"))?;
+                std::thread::sleep(Duration::from_millis(u64::from(ms.min(600))));
+                Ok(json!({"left": l, "right": r, "ms": ms}))
+            }
+            ["profile" | "settings" | "macro" | "rumble", ..] => Err(bad(format!("bad arguments for {:?}", a))),
+            _ => Err(("unknown_command", format!("unknown command {:?}", a.first().copied().unwrap_or("")))),
+        }
+    }
+}
+
+/// Field ranges of the contract (values outside them are `bad_args`).
+fn validate(s: &Slot) -> Result<(), Fail> {
+    let st = &s.sticks;
+    if [st.left_start, st.left_end, st.right_start, st.right_end].iter().any(|v| *v > 128) {
+        return Err(bad("stick ranges are 0..=128"));
+    }
+    if st.left_start > st.left_end || st.right_start > st.right_end {
+        return Err(bad("stick dead zone above its outer limit"));
+    }
+    let t = &s.triggers;
+    if t.lt_start > t.lt_end || t.rt_start > t.rt_end {
+        return Err(bad("trigger dead zone above its outer limit"));
+    }
+    for v in [s.rumble.left, s.rumble.right] {
+        if !(0.0..=1.0).contains(&v) {
+            return Err(bad("rumble is 0.0..=1.0"));
+        }
+    }
+    if !(1..=10).contains(&s.motion.sensitivity) {
+        return Err(bad("motion sensitivity is 1..=10"));
+    }
+    if s.motion.dead_zone > 100 {
+        return Err(bad("motion dead zone is 0..=100"));
+    }
+    if s.hotwheel.speed == 0 || s.hotwheel.speed > 15 {
+        return Err(bad("hotwheel speed is 1..=15"));
+    }
+    Ok(())
+}
+
+/// RFC 7386 merge patch; unknown keys are rejected (the real slot has a fixed shape).
+fn merge(base: &mut Value, patch: &Value, path: &str) -> Result<(), Fail> {
+    match patch {
+        Value::Object(p) => {
+            let Some(b) = base.as_object_mut() else {
+                return Err(bad(format!("{path}: cannot patch a non-object with an object")));
+            };
+            for (k, v) in p {
+                let here = format!("{path}/{k}");
+                if v.is_null() {
+                    return Err(bad(format!("{here}: null (delete) is not allowed on a fixed field")));
+                }
+                let Some(entry) = b.get_mut(k) else { return Err(bad(format!("{here}: unknown field"))) };
+                merge(entry, v, &here)?;
+            }
+            Ok(())
+        }
+        other => {
+            *base = other.clone();
+            Ok(())
+        }
+    }
+}
+
 struct Shared {
     watchers: Vec<UnixStream>,
     started: Instant,
+    mock: Mock,
 }
 
-fn state(started: Instant) -> Value {
+fn state(sh: &Shared) -> Value {
     if std::env::var_os("MOCK_NO_DEVICES").is_some() {
         return json!({"protocol": 1, "devices": []});
     }
-    let t = started.elapsed().as_secs();
+    let t = sh.started.elapsed().as_secs();
     let mut devices = vec![json!({
-        "id": "410F57A651", "model": "ultimate2", "name": "8BitDo Ultimate 2 Wireless",
+        "id": DEVICE_ID, "model": "ultimate2", "name": "8BitDo Ultimate 2 Wireless",
         "connection": "dongle", "battery_percent": 100u64.saturating_sub(t / 5).max(1),
-        "charging": null, "firmware": "1.10", "colour": 1, "hidraw": "/dev/hidraw13"
+        "charging": null, "firmware": "1.10", "colour": 1, "hidraw": "/dev/hidraw13",
+        "profiles": sh.mock.profiles_summary()
     })];
-    if (t / 15) % 2 == 1 {
+    if std::env::var_os("MOCK_SECOND_DEVICE").is_some() || (t / 15) % 2 == 1 && std::env::var_os("MOCK_STABLE").is_none() {
         devices.push(json!({
-            "id": "8103CACEF3", "model": "ultimate2", "name": "8BitDo Ultimate 2 Wireless",
+            "id": SECOND_ID, "model": "ultimate2", "name": "8BitDo Ultimate 2 Wireless",
             "connection": "cable", "battery_percent": null, "charging": null, "firmware": "1.08"
         }));
     }
@@ -41,6 +371,12 @@ fn send(s: &mut UnixStream, v: &Value) -> bool {
     writeln!(s, "{v}").is_ok()
 }
 
+#[derive(Deserialize)]
+struct Req {
+    id: u64,
+    args: Vec<String>,
+}
+
 fn serve(stream: UnixStream, shared: Arc<Mutex<Shared>>) {
     let mut out = stream.try_clone().expect("clone");
     if std::env::var_os("MOCK_DENY").is_some() {
@@ -48,30 +384,63 @@ fn serve(stream: UnixStream, shared: Arc<Mutex<Shared>>) {
         return;
     }
     for line in BufReader::new(stream).lines().map_while(Result::ok) {
-        let Ok(req) = serde_json::from_str::<Value>(&line) else {
+        let Ok(req) = serde_json::from_str::<Req>(&line) else {
             send(&mut out, &json!({"ok": false, "error": "bad request", "code": "bad_request"}));
             continue;
         };
-        let (Some(id), Some(args)) = (req["id"].as_u64(), req["args"].as_array()) else {
-            send(&mut out, &json!({"ok": false, "error": "missing id/args", "code": "bad_request"}));
-            continue;
-        };
-        let started = shared.lock().unwrap().started;
-        match args.first().and_then(Value::as_str) {
+        let id = req.id;
+        let mut sh = shared.lock().unwrap();
+        let first = req.args.first().map(String::as_str);
+        match first {
             Some("version") => {
-                send(&mut out, &json!({"id": id, "ok": true, "result": {"daemon": "mock", "protocol": 1}}))
+                send(&mut out, &json!({"id": id, "ok": true, "result": {"daemon": "mock", "protocol": 1}}));
             }
-            Some("status" | "refresh") => send(&mut out, &json!({"id": id, "ok": true, "result": state(started)})),
+            Some("status" | "refresh") => {
+                send(&mut out, &json!({"id": id, "ok": true, "result": state(&sh)}));
+            }
             Some("watch") => {
                 let ok = send(&mut out, &json!({"id": id, "ok": true, "result": {"subscribed": true}}))
-                    && send(&mut out, &json!({"event": "state", "state": state(started)}));
+                    && send(&mut out, &json!({"event": "state", "state": state(&sh)}));
                 if ok {
-                    shared.lock().unwrap().watchers.push(out.try_clone().expect("clone"));
+                    sh.watchers.push(out.try_clone().expect("clone"));
                 }
-                ok
             }
-            _ => send(&mut out, &json!({"id": id, "ok": false, "error": "unknown command", "code": "unknown_command"})),
-        };
+            _ => {
+                let mut o2 = out.try_clone().expect("clone");
+                let res = sh.mock.handle(&req.args, &mut |mut p| {
+                    p["event"] = json!("progress");
+                    p["id"] = json!(id);
+                    send(&mut o2, &p);
+                });
+                match res {
+                    Ok(v) => send(&mut out, &json!({"id": id, "ok": true, "result": v})),
+                    Err((code, msg)) => send(&mut out, &json!({"id": id, "ok": false, "error": msg, "code": code})),
+                };
+            }
+        }
+    }
+}
+
+/// Serves on `listener` forever (own threads).
+pub fn run(listener: UnixListener) {
+    let shared = Arc::new(Mutex::new(Shared { watchers: Vec::new(), started: Instant::now(), mock: Mock::new() }));
+    let bg = shared.clone();
+    std::thread::spawn(move || {
+        let mut last = Value::Null;
+        loop {
+            std::thread::sleep(Duration::from_millis(500));
+            let mut sh = bg.lock().unwrap();
+            let st = state(&sh);
+            if st == last {
+                continue;
+            }
+            last = st.clone();
+            sh.watchers.retain_mut(|w| send(w, &json!({"event": "state", "state": st})));
+        }
+    });
+    for stream in listener.incoming().flatten() {
+        let sh = shared.clone();
+        std::thread::spawn(move || serve(stream, sh));
     }
 }
 
@@ -83,25 +452,5 @@ fn main() {
     let _ = std::fs::remove_file(&path);
     let listener = UnixListener::bind(&path).expect("bind");
     eprintln!("mock daemon listening on {path}");
-    let shared = Arc::new(Mutex::new(Shared { watchers: Vec::new(), started: Instant::now() }));
-
-    let bg = shared.clone();
-    std::thread::spawn(move || {
-        let mut last = Value::Null;
-        loop {
-            std::thread::sleep(Duration::from_secs(1));
-            let mut sh = bg.lock().unwrap();
-            let st = state(sh.started);
-            if st == last {
-                continue;
-            }
-            last = st.clone();
-            sh.watchers.retain_mut(|w| send(w, &json!({"event": "state", "state": st})));
-        }
-    });
-
-    for stream in listener.incoming().flatten() {
-        let sh = shared.clone();
-        std::thread::spawn(move || serve(stream, sh));
-    }
+    run(listener);
 }

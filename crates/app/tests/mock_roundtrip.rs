@@ -1,0 +1,204 @@
+//! Every contract command against the example mock daemon (same process, real socket): the
+//! client request builders, the reply parsers and the mock's argument validation together.
+
+#[path = "../examples/mock_daemon.rs"]
+#[allow(dead_code)]
+mod mock;
+
+use eightbitdo4linux_app::client::{self, JobMsg, Progress, RpcError};
+use eightbitdo4linux_app::commands as c;
+use eightbitdo4linux_app::model;
+use eightbitdo_proto::macros::MacroFile;
+use eightbitdo_proto::profile::{GamepadMode, LedEffect, MotionTarget, Output, Slot};
+use serde_json::{Value, json};
+use std::os::unix::net::UnixListener;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT: AtomicU64 = AtomicU64::new(1);
+
+struct Server {
+    path: PathBuf,
+}
+
+impl Server {
+    fn start() -> Server {
+        let dir = std::env::temp_dir().join(format!("8bd-mock-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("m.sock");
+        let l = UnixListener::bind(&path).unwrap();
+        std::thread::spawn(move || mock::run(l));
+        Server { path }
+    }
+    fn call(&self, args: c::Args) -> Result<Value, RpcError> {
+        client::request(&self.path, NEXT.fetch_add(1, Ordering::Relaxed), &args, &mut |_| {})
+    }
+    fn ok(&self, args: c::Args) -> Value {
+        self.call(args).unwrap_or_else(|e| panic!("{e:?}"))
+    }
+    fn code(&self, args: c::Args) -> String {
+        match self.call(args) {
+            Err(RpcError::Remote(e)) => e.code.unwrap_or_default(),
+            other => panic!("expected an error, got {other:?}"),
+        }
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(self.path.parent().unwrap());
+    }
+}
+
+fn jump() -> MacroFile {
+    MacroFile::parse_ini(include_bytes!("../../proto/tests/fixtures/jump.ini")).unwrap()
+}
+
+#[test]
+fn list_get_active_and_led() {
+    let s = Server::start();
+    let l = c::parse_profile_list(&s.ok(c::profile_list())).unwrap();
+    assert_eq!(l.gamepad_mode, GamepadMode::Windows);
+    assert!(l.slots[0].valid && l.slots[1].valid && !l.slots[2].valid);
+    assert_eq!(l.slots[1].name.as_deref(), Some("Racing"));
+    assert_eq!(c::parse_active(&s.ok(c::profile_active())), Some(0));
+    let p = c::parse_profile_get(&s.ok(c::profile_get(1))).unwrap();
+    assert_eq!(p.name.text().as_deref(), Some("Racing"));
+    assert_eq!(c::parse_led(&s.ok(c::led_get())).unwrap(), LedEffect::Hotwheel);
+    s.ok(c::led_set(LedEffect::Custom));
+    assert_eq!(c::parse_led(&s.ok(c::led_get())).unwrap(), LedEffect::Custom);
+}
+
+#[test]
+fn settings_patches_of_every_page_apply_and_read_back() {
+    let s = Server::start();
+    let mut outs = c::parse_profile_get(&s.ok(c::profile_get(0))).unwrap().map.outputs;
+    outs[0] = Output::TurboAuto;
+    let w = c::parse_write_result(&s.ok(c::settings_set(0, &model::outputs_patch(&outs)))).unwrap();
+    assert_eq!(w.plan, "partial");
+    assert!(w.verified);
+    assert!(!w.writes.is_empty());
+    let mut patch = model::sticks_patch(model::StickRanges { left_start: 30, left_end: 120, right_start: 5, right_end: 128 });
+    patch.as_object_mut().unwrap().extend(model::special_patch(0x81).as_object().unwrap().clone());
+    s.ok(c::settings_set(0, &patch));
+    s.ok(c::settings_set(0, &model::rumble_patch(3, 5)));
+    s.ok(c::settings_set(0, &model::name_patch("Renamed")));
+    s.ok(c::settings_set(0, &model::custom_colour_patch((10, 20, 30))));
+    s.ok(c::settings_set(
+        0,
+        &model::motion_patch(model::MotionSettings {
+            on: true,
+            target: MotionTarget::LeftStick,
+            method: eightbitdo_proto::profile::MotionMethod::Toggle,
+            button: Output::Lt,
+            sensitivity: 3,
+            dead_zone: 55,
+        }),
+    ));
+    let p: Slot = c::parse_profile_get(&s.ok(c::profile_get(0))).unwrap();
+    assert_eq!(p.map.outputs[0], Output::TurboAuto);
+    assert_eq!((p.sticks.left_start, p.sticks.left_end, p.sticks.right_start), (30, 120, 5));
+    assert_eq!(p.special.features, 0x81);
+    assert_eq!(eightbitdo_proto::profile::Rumble::value_to_level(p.rumble.left), 3);
+    assert_eq!(p.name.text().as_deref(), Some("Renamed"));
+    assert_eq!(p.single.colours[23].rgb(), (10, 20, 30));
+    assert_eq!((p.motion.sensitivity, p.motion.dead_zone, p.motion.target), (3, 55, MotionTarget::LeftStick));
+    // Setting the same thing again changes nothing.
+    let w = c::parse_write_result(&s.ok(c::settings_set(0, &model::name_patch("Renamed")))).unwrap();
+    assert_eq!(w.plan, "none");
+}
+
+#[test]
+fn bad_arguments_are_refused_like_the_contract_says() {
+    let s = Server::start();
+    assert_eq!(s.code(c::profile_get(3)), "bad_args");
+    assert_eq!(s.code(vec!["profile".into(), "get".into(), "x".into()]), "bad_args");
+    assert_eq!(s.code(c::settings_set(0, &json!({"sticks": {"left_start": 200}}))), "bad_args");
+    assert_eq!(s.code(c::settings_set(0, &json!({"sticks": {"left_start": 100, "left_end": 50}}))), "bad_args");
+    assert_eq!(s.code(c::settings_set(0, &json!({"motion": {"sensitivity": 11}}))), "bad_args");
+    assert_eq!(s.code(c::settings_set(0, &json!({"nonsense": 1}))), "bad_args");
+    assert_eq!(s.code(c::settings_set(2, &model::name_patch("x"))), "bad_args"); // empty slot
+    assert_eq!(s.code(c::settings_set(0, &model::name_patch("this name is much too long"))), "bad_args");
+    assert_eq!(s.code(vec!["settings".into(), "led".into(), "rainbow".into()]), "bad_args");
+    assert_eq!(s.code(c::rumble_test(1, 2, 0)), "bad_args");
+    assert_eq!(s.code(vec!["rumble".into(), "test".into(), "300".into(), "1".into(), "10".into()]), "bad_args");
+    assert_eq!(s.code(vec!["nothing".into()]), "unknown_command");
+    assert_eq!(s.code(c::with_device(c::profile_list(), Some("NOPE"))), "no_device");
+    assert!(s.call(c::with_device(c::profile_list(), Some("410F57A651"))).is_ok());
+}
+
+#[test]
+fn copy_delete_and_rumble() {
+    let s = Server::start();
+    let src = c::parse_profile_get(&s.ok(c::profile_get(0))).unwrap();
+    let copy = model::copy_without_macros(&src);
+    s.ok(c::profile_set(2, &copy));
+    let l = c::parse_profile_list(&s.ok(c::profile_list())).unwrap();
+    assert!(l.slots[2].valid);
+    s.ok(c::profile_delete(2));
+    let l = c::parse_profile_list(&s.ok(c::profile_list())).unwrap();
+    assert!(!l.slots[2].valid);
+    assert_eq!(l.slots[2].name, None);
+    s.ok(c::rumble_test(128, 128, 500));
+}
+
+#[test]
+fn macro_upload_and_read_with_progress() {
+    let s = Server::start();
+    let up = c::upload_request(0, 1, "jump", Output::P1, jump());
+    let mut events: Vec<Progress> = Vec::new();
+    let v = client::request(&s.path, 77, &c::macro_upload(&up), &mut |p| events.push(p)).unwrap();
+    let m = c::parse_macro_uploaded(&v).unwrap();
+    assert_eq!((m.slot, m.index, m.steps, m.verified), (0, 1, up.file.steps.len(), true));
+    assert!(events.len() >= 2 && events.iter().all(|p| p.id == Some(77)));
+    assert_eq!(events.last().unwrap().fraction().map(|f| f > 0.0), Some(true));
+    let l = c::parse_profile_list(&s.ok(c::profile_list())).unwrap();
+    assert_eq!(l.slots[0].macros, 1);
+    let p = c::parse_profile_get(&s.ok(c::profile_get(0))).unwrap();
+    let used = model::used_macros(&p);
+    assert_eq!(used.len(), 1);
+    assert_eq!((used[0].0, used[0].1.key_map), (1, Output::P1));
+    assert_eq!(c::parse_macro_steps(&s.ok(c::macro_read(0, 1))).unwrap(), up.file.steps.len());
+    // contract violations
+    let mut bad = up.clone();
+    bad.index = 4;
+    assert_eq!(s.code(c::macro_upload(&bad)), "bad_args");
+    let mut bad = up.clone();
+    bad.file.steps.clear();
+    assert_eq!(s.code(c::macro_upload(&bad)), "bad_args");
+    let mut bad = up.clone();
+    bad.name = "x".repeat(17);
+    assert_eq!(s.code(c::macro_upload(&bad)), "bad_args");
+    let mut bad = up;
+    bad.trigger = Output::Home;
+    assert_eq!(s.code(c::macro_upload(&bad)), "bad_args");
+}
+
+#[test]
+fn job_runs_commands_in_order_and_stops_on_error() {
+    let s = Server::start();
+    let rx = client::spawn_job(s.path.clone(), vec![c::profile_list(), c::profile_get(9), c::led_get()], true);
+    let results = loop {
+        if let JobMsg::Done(r) = rx.recv_blocking().unwrap() {
+            break r;
+        }
+    };
+    assert_eq!(results.len(), 2);
+    assert!(results[0].is_ok() && results[1].is_err());
+    let rx = client::spawn_job(s.path.clone(), vec![c::profile_get(9), c::led_get()], false);
+    let results = loop {
+        if let JobMsg::Done(r) = rx.recv_blocking().unwrap() {
+            break r;
+        }
+    };
+    assert_eq!(results.len(), 2);
+    assert!(results[1].is_ok());
+}
+
+#[test]
+fn state_event_carries_the_profile_summary() {
+    let s = Server::start();
+    let st = s.ok(vec!["status".into()]);
+    let d = &st["devices"][0];
+    assert!(d["profiles"]["valid"].is_array());
+}

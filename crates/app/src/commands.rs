@@ -1,0 +1,295 @@
+//! Socket commands of docs/profile-protocol.md ("Proposed socket commands"): request builders and
+//! reply parsers, GTK-free. Slots are 0-based on the wire; the UI shows them as 1..3.
+
+use eightbitdo_proto::macros::{MacroFile, MacroUpload};
+use eightbitdo_proto::profile::{GamepadMode, LedEffect, Slot};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+pub type Args = Vec<String>;
+
+fn args<const N: usize>(a: [&str; N]) -> Args {
+    a.iter().map(|s| (*s).to_owned()).collect()
+}
+
+pub fn profile_list() -> Args {
+    args(["profile", "list"])
+}
+
+/// Active slot; the daemon agent adds this next to the `profiles` summary in the state.
+pub fn profile_active() -> Args {
+    args(["profile", "active"])
+}
+
+pub fn profile_get(slot: usize) -> Args {
+    vec!["profile".into(), "get".into(), slot.to_string()]
+}
+
+pub fn profile_set(slot: usize, profile: &Slot) -> Args {
+    vec!["profile".into(), "set".into(), slot.to_string(), serde_json::to_string(profile).expect("Slot serialises")]
+}
+
+pub fn profile_delete(slot: usize) -> Args {
+    vec!["profile".into(), "delete".into(), slot.to_string()]
+}
+
+/// RFC 7386 merge patch applied to the slot by the daemon.
+pub fn settings_set(slot: usize, patch: &Value) -> Args {
+    vec!["settings".into(), "set".into(), slot.to_string(), patch.to_string()]
+}
+
+pub fn led_get() -> Args {
+    args(["settings", "led", "get"])
+}
+
+/// `dynamic|hotwheel|custom|off`; values without a name are sent as `off` (the device reads
+/// anything but 2/3/4 as off).
+pub fn led_set(effect: LedEffect) -> Args {
+    let name = match effect {
+        LedEffect::Dynamic => "dynamic",
+        LedEffect::Hotwheel => "hotwheel",
+        LedEffect::Custom => "custom",
+        LedEffect::Off | LedEffect::Other(_) => "off",
+    };
+    args(["settings", "led", name])
+}
+
+pub fn macro_upload(up: &MacroUpload) -> Args {
+    vec!["macro".into(), "upload".into(), serde_json::to_string(up).expect("MacroUpload serialises")]
+}
+
+pub fn macro_read(slot: usize, index: usize) -> Args {
+    vec!["macro".into(), "read".into(), slot.to_string(), index.to_string()]
+}
+
+/// `["rumble","test","<left>","<right>","<ms>"]`, motor strength 0..255.
+pub fn rumble_test(left: u8, right: u8, ms: u32) -> Args {
+    vec!["rumble".into(), "test".into(), left.to_string(), right.to_string(), ms.to_string()]
+}
+
+/// The optional `--device <id>` pair. The contract omits where it goes; assumption: appended.
+/// Only used when more than one controller is connected.
+pub fn with_device(mut a: Args, device: Option<&str>) -> Args {
+    if let Some(d) = device {
+        a.push("--device".into());
+        a.push(d.to_owned());
+    }
+    a
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct SlotInfo {
+    pub slot: usize,
+    pub valid: bool,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub macros: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ProfileList {
+    pub gamepad_mode: GamepadMode,
+    /// Slot active on the controller; 3 = none.
+    pub cur_slot: u16,
+    pub slots: Vec<SlotInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct WriteRange {
+    pub offset: usize,
+    pub len: usize,
+}
+
+/// Result of `profile set|delete` and `settings set`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct WriteResult {
+    pub plan: String,
+    #[serde(default)]
+    pub writes: Vec<WriteRange>,
+    #[serde(default)]
+    pub verified: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct MacroUploaded {
+    pub slot: usize,
+    pub index: usize,
+    pub steps: usize,
+    #[serde(default)]
+    pub verified: bool,
+}
+
+pub fn parse_profile_list(v: &Value) -> Result<ProfileList, String> {
+    ProfileList::deserialize(v).map_err(|e| format!("unexpected reply to profile list: {e}"))
+}
+
+pub fn parse_profile_get(v: &Value) -> Result<Slot, String> {
+    let p = v.get("profile").ok_or("reply to profile get has no profile")?;
+    Slot::deserialize(p).map_err(|e| format!("unexpected reply to profile get: {e}"))
+}
+
+pub fn parse_write_result(v: &Value) -> Result<WriteResult, String> {
+    WriteResult::deserialize(v).map_err(|e| format!("unexpected write reply: {e}"))
+}
+
+pub fn parse_macro_uploaded(v: &Value) -> Result<MacroUploaded, String> {
+    MacroUploaded::deserialize(v).map_err(|e| format!("unexpected macro reply: {e}"))
+}
+
+pub fn parse_led(v: &Value) -> Result<LedEffect, String> {
+    let e = v.get("effect").ok_or("reply to led get has no effect")?;
+    LedEffect::deserialize(e).map_err(|e| format!("unexpected led effect: {e}"))
+}
+
+/// Tolerant: a bare number, or an object with `slot`, `active` or `cur_slot`.
+pub fn parse_active(v: &Value) -> Option<u16> {
+    let n = match v {
+        Value::Number(_) => v.as_u64(),
+        Value::Object(o) => ["slot", "active", "cur_slot"].iter().find_map(|k| o.get(*k).and_then(Value::as_u64)),
+        _ => None,
+    }?;
+    u16::try_from(n).ok()
+}
+
+/// Step list of `macro read` (for display only).
+pub fn parse_macro_steps(v: &Value) -> Result<usize, String> {
+    v.get("steps").and_then(Value::as_array).map(Vec::len).ok_or_else(|| "reply to macro read has no steps".into())
+}
+
+/// Builds the upload request from a parsed file.
+pub fn upload_request(slot: u8, index: u8, name: &str, trigger: eightbitdo_proto::profile::Output, file: MacroFile) -> MacroUpload {
+    MacroUpload { slot, index, name: name.to_owned(), trigger, file }
+}
+
+/// RFC 7386 `{"sticks":{...}}` style helper: wraps one record patch.
+pub fn patch(record: &str, fields: Value) -> Value {
+    json!({ record: fields })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eightbitdo_proto::macros::MacroFile;
+    use eightbitdo_proto::profile::{Config, Output};
+
+    fn fixture() -> Config {
+        Config::from_slice(include_bytes!("../../proto/tests/fixtures/img_17_R_972.bin")).unwrap()
+    }
+
+    #[test]
+    fn simple_requests_have_the_contract_shapes() {
+        assert_eq!(profile_list(), ["profile", "list"]);
+        assert_eq!(profile_active(), ["profile", "active"]);
+        assert_eq!(profile_get(2), ["profile", "get", "2"]);
+        assert_eq!(profile_delete(1), ["profile", "delete", "1"]);
+        assert_eq!(led_get(), ["settings", "led", "get"]);
+        assert_eq!(macro_read(0, 3), ["macro", "read", "0", "3"]);
+        assert_eq!(rumble_test(128, 128, 500), ["rumble", "test", "128", "128", "500"]);
+    }
+
+    #[test]
+    fn led_names_follow_the_contract() {
+        assert_eq!(led_set(LedEffect::Dynamic), ["settings", "led", "dynamic"]);
+        assert_eq!(led_set(LedEffect::Hotwheel), ["settings", "led", "hotwheel"]);
+        assert_eq!(led_set(LedEffect::Custom), ["settings", "led", "custom"]);
+        assert_eq!(led_set(LedEffect::Off), ["settings", "led", "off"]);
+        assert_eq!(led_set(LedEffect::Other(9)), ["settings", "led", "off"]);
+    }
+
+    #[test]
+    fn device_pair_is_appended_only_when_asked() {
+        assert_eq!(with_device(profile_list(), None), ["profile", "list"]);
+        assert_eq!(with_device(profile_list(), Some("ABC")), ["profile", "list", "--device", "ABC"]);
+    }
+
+    #[test]
+    fn settings_set_carries_the_merge_patch_as_one_json_argument() {
+        let a = settings_set(0, &patch("sticks", json!({"left_start": 38})));
+        assert_eq!(a[..3], ["settings", "set", "0"]);
+        assert_eq!(a.len(), 4);
+        assert_eq!(serde_json::from_str::<Value>(&a[3]).unwrap(), json!({"sticks": {"left_start": 38}}));
+    }
+
+    #[test]
+    fn profile_set_json_is_the_slot_serde_form_and_round_trips() {
+        let cfg = fixture();
+        let a = profile_set(0, &cfg.slots[0]);
+        assert_eq!(a[..3], ["profile", "set", "0"]);
+        let back: Slot = serde_json::from_str(&a[3]).unwrap();
+        assert_eq!(back, cfg.slots[0]);
+        let v: Value = serde_json::from_str(&a[3]).unwrap();
+        // contract: outputs are variant names, markers plain numbers, name a string
+        assert!(v["map"]["outputs"][0].is_string() || v["map"]["outputs"][0].is_object());
+        assert!(v["map"]["marker"].is_number());
+        assert!(v["name"].is_string());
+    }
+
+    #[test]
+    fn macro_upload_matches_the_contract_example() {
+        let file = MacroFile { cycles: 1, interval_ms: 0, steps: MacroFile::parse_ini(include_bytes!("../../proto/tests/fixtures/jump.ini")).unwrap().steps };
+        let up = upload_request(0, 1, "jump", Output::P1, file);
+        let a = macro_upload(&up);
+        assert_eq!(a[..2], ["macro", "upload"]);
+        let v: Value = serde_json::from_str(&a[2]).unwrap();
+        assert_eq!(v["slot"], 0);
+        assert_eq!(v["index"], 1);
+        assert_eq!(v["name"], "jump");
+        assert_eq!(v["trigger"], "P1");
+        assert_eq!(v["file"]["cycles"], 1);
+        assert_eq!(v["file"]["interval_ms"], 0);
+        let s = &v["file"]["steps"][0];
+        for k in ["ms", "keys", "trigger", "left_joy", "right_joy"] {
+            assert!(s[k].is_number(), "{k}");
+        }
+        assert_eq!(serde_json::from_value::<MacroUpload>(v).unwrap(), up);
+    }
+
+    #[test]
+    fn profile_list_reply_of_the_contract_parses() {
+        let v = json!({"gamepad_mode":"Windows","cur_slot":0,"slots":[
+            {"slot":0,"valid":true,"name":"GTA","macros":1},
+            {"slot":1,"valid":false,"name":null,"macros":0}]});
+        let l = parse_profile_list(&v).unwrap();
+        assert_eq!(l.gamepad_mode, GamepadMode::Windows);
+        assert_eq!(l.cur_slot, 0);
+        assert_eq!(l.slots[0].name.as_deref(), Some("GTA"));
+        assert!(!l.slots[1].valid);
+        assert_eq!(l.slots[1].name, None);
+    }
+
+    #[test]
+    fn profile_get_reply_parses_and_rejects_garbage() {
+        let cfg = fixture();
+        let v = json!({"slot":0,"profile":serde_json::to_value(&cfg.slots[0]).unwrap()});
+        assert_eq!(parse_profile_get(&v).unwrap(), cfg.slots[0]);
+        assert!(parse_profile_get(&json!({"slot":0})).is_err());
+        assert!(parse_profile_get(&json!({"profile":{"x":1}})).is_err());
+    }
+
+    #[test]
+    fn write_and_macro_replies_parse() {
+        let w = parse_write_result(&json!({"plan":"partial","writes":[{"offset":228,"len":4}],"verified":true})).unwrap();
+        assert_eq!(w.plan, "partial");
+        assert_eq!(w.writes, [WriteRange { offset: 228, len: 4 }]);
+        assert!(w.verified);
+        let m = parse_macro_uploaded(&json!({"slot":0,"index":1,"steps":39,"verified":true})).unwrap();
+        assert_eq!((m.slot, m.index, m.steps, m.verified), (0, 1, 39, true));
+        assert_eq!(parse_macro_steps(&json!({"steps":[{},{}]})).unwrap(), 2);
+    }
+
+    #[test]
+    fn led_reply_parses() {
+        assert_eq!(parse_led(&json!({"effect":"Hotwheel"})).unwrap(), LedEffect::Hotwheel);
+        assert!(parse_led(&json!({})).is_err());
+    }
+
+    #[test]
+    fn active_slot_reply_is_read_tolerantly() {
+        assert_eq!(parse_active(&json!(1)), Some(1));
+        assert_eq!(parse_active(&json!({"slot":2})), Some(2));
+        assert_eq!(parse_active(&json!({"active":0})), Some(0));
+        assert_eq!(parse_active(&json!({"cur_slot":3})), Some(3));
+        assert_eq!(parse_active(&json!("x")), None);
+    }
+}
