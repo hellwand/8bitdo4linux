@@ -1,0 +1,88 @@
+name: release
+
+# A v* tag builds tarball, deb, rpm and Arch package for x86_64 and aarch64 and publishes them
+# as a GitHub release; the notes are the CHANGELOG.md section of the version. No tests here:
+# ci.yml has run on the commit (tag only commits that are green on main).
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  NFPM_VERSION: "2.49.2"
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+            image: archlinux:latest
+            nfpm_sha256: 494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15
+            nfpm_asset: nfpm_2.49.2_Linux_x86_64.tar.gz
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            # Arch Linux ARM, daily multi-arch image, pinned by digest
+            image: menci/archlinuxarm@sha256:2d237f42097a1406ac2a56d3427989a1384cf7ff36a35250f10a427e419e97ad
+            nfpm_sha256: c8fbda66464c76d0dff238ac6edbca5d818c14b333a10611f7dd9a492b7cefde
+            nfpm_asset: nfpm_2.49.2_Linux_arm64.tar.gz
+    runs-on: ${{ matrix.runner }}
+    # The binaries are built on current Arch (the target of the app crate's GTK4/libadwaita):
+    # the deb and rpm need a distribution at least as new as that for glibc and libadwaita.
+    container: ${{ matrix.image }}
+    timeout-minutes: 45
+    steps:
+      # base-devel: makepkg (fakeroot, strip); Arch supports no partial upgrades, hence -Syu
+      - run: pacman -Syu --noconfirm --needed --disable-sandbox base-devel git gtk4 libadwaita rust
+      - name: Install nfpm
+        env:
+          ASSET: ${{ matrix.nfpm_asset }}
+          SHA256: ${{ matrix.nfpm_sha256 }}
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSfLO "https://github.com/goreleaser/nfpm/releases/download/v$NFPM_VERSION/$ASSET"
+          echo "$SHA256  $ASSET" | sha256sum -c -
+          tar -xzf "$ASSET" -C /usr/local/bin nfpm
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # fail early: Cargo.toml has the tag's version and CHANGELOG.md a section for it
+      - run: packaging/scripts/changelog-section.sh "$GITHUB_REF_NAME" > /dev/null
+      - run: cargo build --release --locked
+      - run: packaging/scripts/package.sh "${GITHUB_REF_NAME#v}" dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          pattern: dist-*
+          merge-multiple: true
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && sha256sum -- * > SHA256SUMS)
+          packaging/scripts/changelog-section.sh "$GITHUB_REF_NAME" > notes.md
+          # 1.0.0-rc.1 and the like are pre-releases
+          pre=
+          case $GITHUB_REF_NAME in *-*) pre=--prerelease ;; esac
+          gh release create "$GITHUB_REF_NAME" --verify-tag $pre --title "$GITHUB_REF_NAME" \
+            --notes-file notes.md dist/*
