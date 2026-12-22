@@ -144,7 +144,8 @@ pub struct Ctl {
     stack: gtk::Stack,
     apply_bar: gtk::Revealer,
     slot_drop: gtk::DropDown,
-    activate_btn: gtk::Button,
+    active_menu: gtk::MenuButton,
+    editing: gtk::Label,
     slot_model: gtk::StringList,
     dots: RefCell<Vec<(&'static str, gtk::Image)>>,
     content_page: adw::NavigationPage,
@@ -338,6 +339,7 @@ impl Ctl {
             l(self);
             self.listeners.borrow_mut()[i] = l;
         }
+        self.rebuild_active_menu();
         self.update_chrome();
     }
 
@@ -349,11 +351,7 @@ impl Ctl {
         if let Some(l) = self.list.borrow().as_ref() {
             for i in 0..3 {
                 let s = l.slots.get(i);
-                let mut t = crate::model::slot_title(i, s.and_then(|s| s.name.as_deref()), s.is_some_and(|s| s.valid));
-                if usize::from(l.cur_slot) == i {
-                    t.push_str(" (active)");
-                }
-                self.slot_model.append(&t);
+                self.slot_model.append(&crate::model::slot_title(i, s.and_then(|s| s.name.as_deref()), s.is_some_and(|s| s.valid)));
             }
         }
         self.slot_drop.set_selected(self.slot.get() as u32);
@@ -361,14 +359,48 @@ impl Ctl {
     }
 
     /// Rows of the sidebar and the apply bar follow the pages' dirty flags.
+    /// The header menu "Active: Profile 1": which profile the controller uses, switchable from every
+    /// page. Only saved profiles and "No profile (default)" are offered.
+    fn rebuild_active_menu(self: &Rc<Self>) {
+        let Some(l) = self.list.borrow().clone() else { return };
+        let active = (l.cur_slot < 3).then_some(usize::from(l.cur_slot));
+        let title_of = |s: usize| {
+            let i = l.slots.get(s);
+            crate::model::slot_title(s, i.and_then(|i| i.name.as_deref()), true)
+        };
+        self.active_menu.set_label(&match active {
+            Some(s) => format!("Active: {}", title_of(s)),
+            None => "Active: No profile".to_owned(),
+        });
+        let pop = gtk::Popover::new();
+        let col = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).margin_top(4).margin_bottom(4).margin_start(4).margin_end(4).build();
+        let mut entries: Vec<(Option<usize>, String)> = vec![(None, "No profile (default)".to_owned())];
+        entries.extend((0..3).filter(|s| l.slots.get(*s).is_some_and(|i| i.valid)).map(|s| (Some(s), title_of(s))));
+        for (slot, text) in entries {
+            let row = gtk::Box::builder().spacing(8).build();
+            let check = gtk::Image::from_icon_name("object-select-symbolic");
+            check.set_opacity(if slot == active { 1.0 } else { 0.0 });
+            row.append(&check);
+            row.append(&gtk::Label::builder().label(text).xalign(0.0).hexpand(true).build());
+            let btn = gtk::Button::builder().child(&row).css_classes(["flat"]).build();
+            let (c, pop2) = (Rc::downgrade(self), pop.clone());
+            btn.connect_clicked(move |_| {
+                pop2.popdown();
+                if let Some(c) = c.upgrade() {
+                    c.activate(slot);
+                }
+            });
+            col.append(&btn);
+        }
+        pop.set_child(Some(&col));
+        self.active_menu.set_popover(Some(&pop));
+    }
+
     pub fn update_chrome(&self) {
         let key = *self.current.borrow();
         let pages = self.edit_pages.borrow();
         let cur_dirty = pages.iter().any(|p| p.key == key && p.dirty.get());
         self.apply_bar.set_reveal_child(cur_dirty);
-        let per_profile = SECTIONS.iter().any(|s| s.key == key && s.per_profile);
-        let is_active = self.list.borrow().as_ref().is_some_and(|l| usize::from(l.cur_slot) == self.slot.get());
-        self.activate_btn.set_visible(per_profile && self.slot_valid() && !is_active);
         let new_profile = SECTIONS.iter().any(|s| s.key == key && s.per_profile) && !self.slot_valid();
         self.unsaved.set_text(if new_profile {
             "Unsaved changes. This profile has not been saved to the controller yet."
@@ -406,6 +438,7 @@ impl Ctl {
         let s = SECTIONS.iter().find(|s| s.key == key).expect("section");
         self.content_page.set_title(s.title);
         self.slot_drop.set_visible(s.per_profile);
+        self.editing.set_visible(s.per_profile);
         self.split.set_show_content(true);
         self.update_chrome();
     }
@@ -603,14 +636,14 @@ impl DeviceView {
         let apply_bar = gtk::Revealer::builder().child(&apply_inner).transition_type(gtk::RevealerTransitionType::SlideUp).build();
 
         let slot_model = gtk::StringList::new(&[]);
-        let slot_drop = gtk::DropDown::builder().model(&slot_model).tooltip_text("Profile slot to edit").build();
-        slot_drop.update_property(&[gtk::accessible::Property::Label("Profile slot to edit")]);
+        let slot_drop = gtk::DropDown::builder().model(&slot_model).tooltip_text("Profile you are editing").build();
+        slot_drop.update_property(&[gtk::accessible::Property::Label("Profile you are editing")]);
 
-        let activate_btn = gtk::Button::builder()
-            .label("Activate")
-            .tooltip_text("Make this the active profile on the controller")
-            .visible(false)
+        let active_menu = gtk::MenuButton::builder()
+            .label("Active: \u{2026}")
+            .tooltip_text("Which profile is active on the controller")
             .build();
+        let editing = gtk::Label::builder().label("Editing:").css_classes(["dim-label"]).build();
 
         let content_area = gtk::Box::new(gtk::Orientation::Vertical, 0);
         content_area.set_vexpand(true);
@@ -619,7 +652,8 @@ impl DeviceView {
 
         let header = adw::HeaderBar::new();
         header.pack_end(&slot_drop);
-        header.pack_end(&activate_btn);
+        header.pack_end(&editing);
+        header.pack_end(&active_menu);
         let overlay_col = gtk::Box::new(gtk::Orientation::Vertical, 0);
         overlay_col.append(&banner);
         overlay_col.append(&busy_box);
@@ -663,7 +697,8 @@ impl DeviceView {
             stack: stack.clone(),
             apply_bar,
             slot_drop: slot_drop.clone(),
-            activate_btn: activate_btn.clone(),
+            active_menu: active_menu.clone(),
+            editing: editing.clone(),
             slot_model,
             dots: RefCell::new(Vec::new()),
             content_page: content_page.clone(),
@@ -708,12 +743,6 @@ impl DeviceView {
             ctl.banner.connect_button_clicked(move |_| {
                 if let Some(c) = c.upgrade() {
                     c.load(false);
-                }
-            });
-            let c = Rc::downgrade(&ctl);
-            activate_btn.connect_clicked(move |_| {
-                if let Some(c) = c.upgrade() {
-                    c.activate(Some(c.slot.get()));
                 }
             });
             let c = Rc::downgrade(&ctl);

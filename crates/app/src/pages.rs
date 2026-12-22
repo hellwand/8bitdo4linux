@@ -829,6 +829,22 @@ fn profiles(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
     let pp = adw::PreferencesPage::new();
     let g = group("Profiles", "The controller stores three profiles. Activate one here or with the button on the controller.");
     let mode = plain_row("Controller mode", "");
+    // "No profile": the controller's own default mapping (no slot active).
+    let none_row = plain_row("No profile (default)", "The controller's default mapping; none of your profiles is used.");
+    let none_check = gtk::Image::from_icon_name("object-select-symbolic");
+    none_check.set_tooltip_text(Some("Active on the controller"));
+    none_row.add_prefix(&none_check);
+    let none_btn = gtk::Button::builder().label("Activate").valign(gtk::Align::Center).build();
+    none_row.add_suffix(&none_btn);
+    g.add(&none_row);
+    {
+        let c = Rc::downgrade(ctl);
+        none_btn.connect_clicked(move |_| {
+            if let Some(c) = c.upgrade() {
+                c.activate(None);
+            }
+        });
+    }
     let rows: Vec<Rc<ProfileRow>> = (0..3)
         .map(|i| {
             let row = plain_row(&format!("Profile {}", i + 1), "");
@@ -850,22 +866,6 @@ fn profiles(ctl: &Rc<Ctl>) -> adw::PreferencesPage {
             Rc::new(ProfileRow { row, check, selected, rename, create, activate, copy, delete })
         })
         .collect();
-    // "No profile": the controller's own default mapping (no slot active).
-    let none_row = plain_row("No profile (default)", "The controller's default mapping; none of your profiles is used.");
-    let none_check = gtk::Image::from_icon_name("object-select-symbolic");
-    none_check.set_tooltip_text(Some("Active on the controller"));
-    none_row.add_prefix(&none_check);
-    let none_btn = gtk::Button::builder().label("Activate").valign(gtk::Align::Center).build();
-    none_row.add_suffix(&none_btn);
-    g.add(&none_row);
-    {
-        let c = Rc::downgrade(ctl);
-        none_btn.connect_clicked(move |_| {
-            if let Some(c) = c.upgrade() {
-                c.activate(None);
-            }
-        });
-    }
     pp.add(&g);
     let g2 = group("Controller", "");
     g2.add(&mode);
