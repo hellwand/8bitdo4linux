@@ -3,15 +3,22 @@ name: release
 # A v* tag builds tarball, deb, rpm and Arch package for x86_64 and aarch64 and publishes them
 # as a GitHub release; the notes are the CHANGELOG.md section of the version. No tests here:
 # ci.yml has run on the commit (tag only commits that are green on main).
+# workflow_dispatch is a dry run: it builds and packages for the given version, publishes nothing.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build as a dry run, e.g. v0.1.0 (nothing is published)"
+        required: true
 
 permissions:
   contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  TAG: ${{ inputs.version || github.ref_name }}
   NFPM_VERSION: "2.49.2"
 
 jobs:
@@ -51,9 +58,9 @@ jobs:
         with:
           persist-credentials: false
       # fail early: Cargo.toml has the tag's version and CHANGELOG.md a section for it
-      - run: packaging/scripts/changelog-section.sh "$GITHUB_REF_NAME" > /dev/null
+      - run: packaging/scripts/changelog-section.sh "$TAG" > /dev/null
       - run: cargo build --release --locked
-      - run: packaging/scripts/package.sh "${GITHUB_REF_NAME#v}" dist
+      - run: packaging/scripts/package.sh "${TAG#v}" dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-${{ matrix.arch }}
@@ -62,6 +69,7 @@ jobs:
 
   release:
     needs: build
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

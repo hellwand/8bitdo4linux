@@ -6,6 +6,13 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-22
+
+First release, early. Tested on a real Ultimate 2 Wireless through its 2.4 GHz dongle: battery in
+UPower, reading and writing profiles, switching the active profile (also persistently), lighting and
+the vibration test. Not yet tried on the hardware: calibration, reset, macro upload and the USB cable
+connection; Bluetooth is not managed by the daemon.
+
 ### Added
 
 - Daemon `8bitdo4linux` (system service) for the 8BitDo Ultimate 2 Wireless: the controller's battery
@@ -26,7 +33,8 @@ All notable changes to this project are documented in this file. The format foll
   firmware; pages for profiles, button mapping on a controller illustration (front, back and top
   views, the active profile's LED lit), sticks and triggers, vibration with a test, lighting, motion
   control and macros (import of the vendor app's `.ini` files); never-written profiles are edited
-  from the factory defaults; Apply/Revert editing; guided calibration; reset to defaults.
+  from the factory defaults; Apply/Revert editing; guided calibration; reset to defaults; a header
+  menu switches the controller's active profile, or no profile, from any page.
 - CI (format, lint, tests) and a release workflow building a tarball, `.deb`, `.rpm` and an Arch package
   for x86_64 and aarch64.
 
