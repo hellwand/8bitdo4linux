@@ -608,17 +608,17 @@ fn sticks(ctl: &Rc<Ctl>) -> gtk::Widget {
             bp.add_setter(&c, "row-span", Some(&1.to_value()));
         }
     };
-    // Widths of this page itself; the sidebar takes up to 280 sp beside it, so these are windows of
-    // about 1250 and 900 sp.
+    // Widths of this page itself; the sidebar takes up to 210 sp beside it, so three columns from
+    // windows of about 1100 sp, one column below about 800 sp.
     let medium = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
         adw::BreakpointConditionLengthType::MaxWidth,
-        970.0,
+        880.0,
         adw::LengthUnit::Sp,
     ));
     place(&medium, [(&gl, 0, 0, 1), (&gr, 1, 0, 1), (&gs, 0, 1, 2), (&gt, 0, 2, 2)]);
     let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
         adw::BreakpointConditionLengthType::MaxWidth,
-        700.0,
+        600.0,
         adw::LengthUnit::Sp,
     ));
     place(&narrow, [(&gl, 0, 0, 1), (&gr, 0, 1, 1), (&gs, 0, 2, 1), (&gt, 0, 3, 1)]);

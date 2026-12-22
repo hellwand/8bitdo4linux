@@ -61,6 +61,14 @@ fn caption(live: bool, active: Active, editing_active: bool, dirty: bool) -> Str
     }
 }
 
+/// Smallest live circle (px); it grows with the width of its column up to [`MAX_CIRCLE`].
+const MIN_CIRCLE: i32 = 110;
+const MAX_CIRCLE: i32 = 300;
+
+fn circle_height(width: i32) -> i32 {
+    (width * 2 / 3).clamp(MIN_CIRCLE, MAX_CIRCLE)
+}
+
 /// How far a slider is along its range (0..1): the radius of a ring, the place of a mark.
 fn frac(s: &gtk::Scale) -> f64 {
     let a = s.adjustment();
@@ -92,8 +100,17 @@ impl Live {
 
     /// The circle of one stick, as the first row of its group.
     pub fn stick(&self, dead: &gtk::Scale, limit: &gtk::Scale, right: bool) -> adw::PreferencesRow {
+        // The circle grows with its column: an area as high as two thirds of the width.
         let area =
-            gtk::DrawingArea::builder().content_width(180).content_height(180).halign(gtk::Align::Center).build();
+            gtk::DrawingArea::builder().content_width(MIN_CIRCLE).content_height(MIN_CIRCLE).hexpand(true).build();
+        area.connect_resize(|a, w, _| {
+            let h = circle_height(w);
+            if h != a.content_height() {
+                // Not during the allocation that reported the width.
+                let a = a.clone();
+                glib::idle_add_local_once(move || a.set_content_height(h));
+            }
+        });
         let (d, l, w) = (dead.clone(), limit.clone(), Rc::downgrade(&self.0));
         area.set_draw_func(move |a, cr, wd, ht| {
             let pos = w.upgrade().and_then(|st| st.sample.get()).map(|s| if right { s.right } else { s.left });

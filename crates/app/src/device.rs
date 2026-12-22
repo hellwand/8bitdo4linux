@@ -152,6 +152,8 @@ pub struct Ctl {
     apply_bar: gtk::Revealer,
     slot_drop: gtk::DropDown,
     active_menu: gtk::MenuButton,
+    /// The menu button's text; ellipsized so the header fits narrow windows (full text in the tooltip).
+    active_label: gtk::Label,
     editing: gtk::Label,
     slot_model: gtk::StringList,
     dots: RefCell<Vec<(&'static str, gtk::Image)>>,
@@ -389,10 +391,12 @@ impl Ctl {
             let i = l.slots.get(s);
             crate::model::slot_title(s, i.and_then(|i| i.name.as_deref()), true)
         };
-        self.active_menu.set_label(&match active {
+        let text = match active {
             Some(s) => format!("Active: {}", title_of(s)),
             None => "Active: No profile".to_owned(),
-        });
+        };
+        self.active_label.set_text(&text);
+        self.active_menu.set_tooltip_text(Some(&format!("{text} (the profile the controller uses)")));
         let pop = gtk::Popover::new();
         let col = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -615,6 +619,30 @@ pub struct Battery {
     pub label: gtk::Label,
 }
 
+/// Labels for a drop-down of strings; `max` chars ellipsizes them (the button), `None` shows them in full (the list).
+fn label_factory(max: Option<i32>) -> gtk::SignalListItemFactory {
+    let f = gtk::SignalListItemFactory::new();
+    f.connect_setup(move |_, item| {
+        let l = gtk::Label::builder().xalign(0.0).build();
+        if let Some(n) = max {
+            l.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            l.set_max_width_chars(n);
+        }
+        if let Some(i) = item.downcast_ref::<gtk::ListItem>() {
+            i.set_child(Some(&l));
+        }
+    });
+    f.connect_bind(|_, item| {
+        let Some(i) = item.downcast_ref::<gtk::ListItem>() else { return };
+        if let (Some(l), Some(s)) =
+            (i.child().and_downcast::<gtk::Label>(), i.item().and_downcast::<gtk::StringObject>())
+        {
+            l.set_text(&s.string());
+        }
+    });
+    f
+}
+
 pub fn display_name(d: &Device) -> String {
     match (d.name.is_empty(), d.model.is_empty()) {
         (false, _) => d.name.clone(),
@@ -723,11 +751,25 @@ impl DeviceView {
             gtk::Revealer::builder().child(&apply_inner).transition_type(gtk::RevealerTransitionType::SlideUp).build();
 
         let slot_model = gtk::StringList::new(&[]);
-        let slot_drop = gtk::DropDown::builder().model(&slot_model).tooltip_text("Profile you are editing").build();
+        let slot_drop = gtk::DropDown::builder()
+            .model(&slot_model)
+            .factory(&label_factory(Some(14)))
+            .list_factory(&label_factory(None))
+            .tooltip_text("Profile you are editing")
+            .build();
         slot_drop.update_property(&[gtk::accessible::Property::Label("Profile you are editing")]);
 
-        let active_menu = gtk::MenuButton::builder()
+        let active_label = gtk::Label::builder()
             .label("Active: \u{2026}")
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .max_width_chars(16)
+            .build();
+        let active_box = gtk::Box::builder().spacing(6).build();
+        active_box.append(&active_label);
+        active_box.append(&gtk::Image::from_icon_name("pan-down-symbolic"));
+        let active_menu = gtk::MenuButton::builder()
+            .child(&active_box)
+            .css_classes(["flat"])
             .tooltip_text("Which profile is active on the controller")
             .build();
         let editing = gtk::Label::builder().label("Editing:").css_classes(["dim-label"]).build();
@@ -786,6 +828,7 @@ impl DeviceView {
             apply_bar,
             slot_drop: slot_drop.clone(),
             active_menu: active_menu.clone(),
+            active_label,
             editing: editing.clone(),
             slot_model,
             dots: RefCell::new(Vec::new()),
@@ -849,16 +892,26 @@ impl DeviceView {
         // Sidebar
         let side_list = gtk::ListBox::builder().css_classes(["navigation-sidebar"]).build();
         for s in SECTIONS {
-            let row = adw::ActionRow::builder().title(s.title).use_markup(false).activatable(true).build();
-            row.set_widget_name(s.key);
-            row.add_prefix(&gtk::Image::from_icon_name(s.icon));
+            // Plain rows (icon, title, dot): lower than action rows, so the sidebar stays compact.
+            let line = gtk::Box::builder().spacing(10).margin_top(6).margin_bottom(6).margin_start(4).build();
+            line.append(&gtk::Image::from_icon_name(s.icon));
+            line.append(
+                &gtk::Label::builder()
+                    .label(s.title)
+                    .xalign(0.0)
+                    .hexpand(true)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .build(),
+            );
             let dot = gtk::Image::builder()
                 .icon_name("media-record-symbolic")
                 .css_classes(["accent"])
                 .visible(false)
                 .tooltip_text("Unsaved changes")
                 .build();
-            row.add_suffix(&dot);
+            line.append(&dot);
+            let row = gtk::ListBoxRow::builder().child(&line).build();
+            row.set_widget_name(s.key);
             ctl.dots.borrow_mut().push((s.key, dot));
             side_list.append(&row);
         }
@@ -886,8 +939,8 @@ impl DeviceView {
         let side_page = adw::NavigationPage::builder().title(display_name(dev)).tag("sidebar").child(&side_tb).build();
         split.set_sidebar(Some(&side_page));
         split.set_content(Some(&content_page));
-        split.set_min_sidebar_width(220.0);
-        split.set_max_sidebar_width(280.0);
+        split.set_min_sidebar_width(180.0);
+        split.set_max_sidebar_width(210.0);
 
         // Collapse into a navigation stack on narrow widths, decided by the page's own width.
         let bin = adw::BreakpointBin::new();
