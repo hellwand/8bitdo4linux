@@ -19,7 +19,7 @@ app) clears all profiles, ends with "No profile" and sets the lighting back to t
 ### Changed
 
 - Sticks & Triggers uses a wide window: left and right stick side by side, triggers and the stick swap
-  below; narrow windows keep one column (#16). The other pages are short and stay in one column.
+  below; narrow windows keep one column (#16). The trigger rows are titled LT/RT so the two pairs can be told apart. The other pages are short and stay in one column.
 
 ## [0.1.1] - 2026-12-22
 

@@ -547,6 +547,14 @@ fn sticks(ctl: &Rc<Ctl>) -> gtk::Widget {
     let gs = group("Sticks", "");
     gs.add(&swap_sticks);
     let gt = group("Triggers", "How far a trigger must be pulled to start, and where it reads full.");
+    for (r, title) in [
+        (&lt_s.row, "LT dead zone"),
+        (&lt_e.row, "LT outer limit"),
+        (&rt_s.row, "RT dead zone"),
+        (&rt_e.row, "RT outer limit"),
+    ] {
+        r.set_title(title);
+    }
     for r in [&lt_s.row, &lt_e.row, &rt_s.row, &rt_e.row] {
         gt.add(r);
     }
