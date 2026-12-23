@@ -354,6 +354,16 @@ fn t(v: &Value) -> String {
     v.as_str().map_or_else(|| v.to_string(), str::to_string)
 }
 
+/// An output of the button map: its name, or "A+B" for several at once.
+fn output(v: &Value) -> String {
+    let Ok(o) = serde_json::from_value::<Output>(v.clone()) else { return t(v) };
+    let name = |o: &Output| match o {
+        Output::Other(n) => format!("{n:#x}"),
+        o => format!("{o:?}"),
+    };
+    o.parts().iter().map(name).collect::<Vec<_>>().join("+")
+}
+
 fn yes_no(v: &Value) -> &'static str {
     if v == &Value::Bool(true) { "yes" } else { "NO" }
 }
@@ -406,7 +416,7 @@ fn render_get(v: &Value) {
     println!("  feature bits:  0x{:x}", p["special"]["features"].as_u64().unwrap_or(0));
     let m = &p["motion"];
     println!("  motion:        {} target {} sensitivity {}", t(&m["method"]), t(&m["target"]), m["sensitivity"]);
-    let outs: Vec<String> = p["map"]["outputs"].as_array().into_iter().flatten().map(t).collect();
+    let outs: Vec<String> = p["map"]["outputs"].as_array().into_iter().flatten().map(output).collect();
     println!("  button map:    {}", outs.join(" "));
     println!("  (use --json for every field)");
 }
@@ -447,5 +457,18 @@ fn render_macro(v: &Value) {
             st["left_joy"].as_u64().unwrap_or(0),
             st["right_joy"].as_u64().unwrap_or(0)
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Why: `{"Other":12288}` does not tell what the button does. Names stay as `settings set` takes them.
+    #[test]
+    fn the_button_map_names_combinations() {
+        let shown = [json!("Lb"), json!({"Other": 0x3000}), json!({"Other": 0x8000_2000_u32}), json!("NewName")];
+        assert_eq!(shown.map(|v| output(&v)), ["Lb", "A+B", "A+0x80000000", "NewName"]);
     }
 }

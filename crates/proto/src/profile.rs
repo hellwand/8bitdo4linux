@@ -132,6 +132,59 @@ raw_enum! {
     }
 }
 
+impl Output {
+    /// The outputs with a bit of their own, in the order in which a combination is shown.
+    const BITS: [Output; 31] = [
+        Output::A,
+        Output::B,
+        Output::X,
+        Output::Y,
+        Output::Lb,
+        Output::Rb,
+        Output::Lt,
+        Output::Rt,
+        Output::L3,
+        Output::R3,
+        Output::Select,
+        Output::Start,
+        Output::Share,
+        Output::Home,
+        Output::Up,
+        Output::Down,
+        Output::Left,
+        Output::Right,
+        Output::P1,
+        Output::P2,
+        Output::P3,
+        Output::P4,
+        Output::Screenshot,
+        Output::TurboSingle,
+        Output::TurboAuto,
+        Output::LeftStickUp,
+        Output::LeftStickDown,
+        Output::LeftStickLeft,
+        Output::LeftStickRight,
+        Output::Swap,
+        Output::BtCon,
+    ];
+
+    /// What a value is made of. One with a name is itself; a combination, which is stored as `Other`,
+    /// gives the output of each bit, and what is left without a name as a last `Other`. A button with a
+    /// combination presses all of them [V code, firmware 1.10].
+    pub fn parts(self) -> Vec<Output> {
+        let raw = match Output::from_raw(self.raw()) {
+            Output::Other(v) => v,
+            named => return vec![named],
+        };
+        let mut parts: Vec<Output> = Self::BITS.into_iter().filter(|o| raw & o.raw() != 0).collect();
+        let rest = parts.iter().fold(raw, |r, o| r & !o.raw());
+        if rest != 0 {
+            parts.push(Output::Other(rest));
+        }
+        parts
+    }
+}
+
 raw_enum! {
     /// Motion (six-axis) target. [V]
     MotionTarget: u8 {

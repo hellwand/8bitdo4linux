@@ -767,12 +767,14 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
                     }
                 }
                 let differs = new.is_some() || plays.is_some() || cur != model::default_output(*b);
+                // A long combination is cut off in the row.
+                let several = (cur.parts().len() > 1).then(|| format!("Set to {}. ", model::output_label(cur)));
                 let tip = differs.then(|| {
                     let new =
                         new.map(|m| format!("Plays the macro \"{}\", which Apply copies into this profile. ", m.name));
                     let plays = new.or(plays.map(|m| format!("Plays the macro {}. ", macro_entry(&macros, m))));
                     let factory = model::output_label(model::default_output(*b));
-                    format!("{}Factory setting: {factory}", plays.unwrap_or_default())
+                    format!("{}Factory setting: {factory}", plays.or(several).unwrap_or_default())
                 });
                 choices[i].row.set_tooltip_text(tip.as_deref());
                 dots[i].set_visible(differs);

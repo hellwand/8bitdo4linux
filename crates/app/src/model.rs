@@ -98,7 +98,7 @@ pub const TRIGGER_CHOICES: &[Output] = &[
     Output::Start,
 ];
 
-/// Label of any output, including values without a name.
+/// Label of any output, including combinations ("A + B") and values without a name.
 ///
 /// The codes mean what their names say (measured on the controller: code `A`, 0x2000, comes out as
 /// A). The vendor app's table for deleted profiles has them crossed; do not follow it.
@@ -140,8 +140,36 @@ pub fn output_label(o: Output) -> String {
         Output::Disabled => "Disabled".into(),
         Output::Swap => "Swap (unverified)".into(),
         Output::BtCon => "Bluetooth connect (unverified)".into(),
-        Output::Other(v) => format!("Unknown (0x{v:X})"),
+        Output::Other(v) => match o.parts()[..] {
+            [Output::Other(_)] => format!("Unknown (0x{v:X})"),
+            [one] => output_label(one),
+            ref parts => parts.iter().map(|p| part_label(*p)).collect::<Vec<_>>().join(" + "),
+        },
     }
+}
+
+/// Name of an output in a combination: a list has little room for it.
+fn part_label(o: Output) -> String {
+    let short = match o {
+        Output::Lb => "LB",
+        Output::Rb => "RB",
+        Output::Lt => "LT",
+        Output::Rt => "RT",
+        Output::L3 => "L3",
+        Output::R3 => "R3",
+        Output::Select => "Select",
+        Output::Start => "Start",
+        Output::Up => "Up",
+        Output::Down => "Down",
+        Output::Left => "Left",
+        Output::Right => "Right",
+        Output::P1 => "P1",
+        Output::P2 => "P2",
+        Output::P3 => "L4",
+        Output::P4 => "R4",
+        _ => return output_label(o),
+    };
+    short.to_owned()
 }
 
 pub fn output_labels(list: &[Output]) -> Vec<String> {
@@ -751,7 +779,24 @@ mod tests {
 
     #[test]
     fn unknown_outputs_still_get_a_label() {
-        assert_eq!(output_label(Output::Other(0x1234_0000)), "Unknown (0x12340000)");
+        assert_eq!(output_label(Output::Other(0x8000_0000)), "Unknown (0x80000000)");
+    }
+
+    /// Why: "Unknown" hid what the button does; a part without a name must not be hidden either.
+    #[test]
+    fn a_combination_names_everything_the_button_presses() {
+        assert_eq!(output_label(Output::Other(0x3000)), "A + B");
+        assert_eq!(output_label(Output::Other(0x4240)), "LT + Up + Right");
+        assert_eq!(output_label(Output::Other(0x8000_2000)), "A + Unknown (0x80000000)");
+        assert_eq!(output_label(Output::Other(0x2000)), "A", "a plain value written as a number");
+    }
+
+    /// Why: files, scripts and other versions of the daemon and the app use this form.
+    #[test]
+    fn a_combination_is_stored_as_a_number() {
+        let v = json!({"Other": 0x3000});
+        assert_eq!(json!(Output::from_raw(0x3000)), v);
+        assert_eq!(serde_json::from_value::<Output>(v).unwrap(), Output::Other(0x3000));
     }
 
     #[test]

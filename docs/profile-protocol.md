@@ -38,8 +38,19 @@ Colours are `0x00RRGGBB` stored little-endian, wire bytes `BB GG RR 00` (`ff 00 
 Feature bits (`profile::feature`): 0x1 invert LX, 0x8 invert RY, 0x80 swap triggers [V captured];
 0x2 invert LY, 0x4 invert RX [H]; 0x10 swap sticks [V code]; 0x100..0x4000 and 0x10000+ [H]/[?];
 0x8000 vibration. Output masks: see `profile::Output` (Turbo 0x800000/0x1000000, stick directions,
-Swap 0x8000000 are known values, firmware behaviour [?]). Unknown masks and bits are preserved
+Swap 0x8000000 are known values). Unknown masks and bits are preserved
 (`Output::Other`).
+
+A button map entry can have several output bits: the button then presses all of them [V code, firmware 1.10; not
+tried by us]. That holds for all 22 inputs. In the JSON it is the number, `{"Other": 12288}` for A + B (0x3000);
+`Output::parts` splits it for display.
+
+- Any combination of the bits 0x1..0x8000 and Home (0x20000) works. LT and RT are then always pressed fully. A
+  D-pad with opposite directions depends on the output mode.
+- P1..P4 as outputs are seen only in D-input and over Bluetooth.
+- Share (0x10000), Turbo auto (0x1000000), Swap (0x8000000, so also the right stick directions) and left stick
+  right (0x10000000) make the whole button silent, also in a combination.
+- 0x40000, 0x80000, 0x100000, 0x400000, 0x800000 and 0x20000000 are in no report: no effect.
 
 ## Commands (channel 4 unless noted, all built in `commands`)
 
@@ -162,7 +173,8 @@ and `rumble test`). Device selection: an optional trailing `--device <id>` args 
 with one device it is implied. Slots are 0-based in the API (the app shows
 "slot 1" for 0). Complex values travel as one JSON string argument. JSON of the types is the
 `serde` form of the proto types (`Slot`, `MacroUpload`): names are strings, `Output`/`Button`/
-`MotionTarget`/... are variant names (`"A"`, `"RightStick"`, unknown values `{"Other": 123}`),
+`MotionTarget`/... are variant names (`"A"`, `"RightStick"`, unknown values and combinations of outputs
+`{"Other": 123}`),
 markers and colours are plain numbers.
 
 | args | result |

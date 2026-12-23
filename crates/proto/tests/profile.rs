@@ -199,6 +199,26 @@ fn every_output_mask_has_a_name_and_round_trips() {
     assert_eq!(Output::Other(0x1234_5678).raw(), 0x1234_5678);
 }
 
+/// Why: a button can press several outputs at once. The parts must be the whole value, or something
+/// would be hidden from the user.
+#[test]
+fn a_combination_is_shown_by_all_its_bits() {
+    for (raw, parts) in [
+        (0x3000, vec![Output::A, Output::B]),
+        (0x240, vec![Output::Up, Output::Right]),
+        (0x8000_2000, vec![Output::A, Output::Other(0x8000_0000)]),
+        (0x2000, vec![Output::A]),
+        (0x0800_0002, vec![Output::RightStickDown]),
+        (0, vec![Output::Disabled]),
+    ] {
+        assert_eq!(Output::from_raw(raw).parts(), parts, "{raw:#x}");
+        assert_eq!(Output::Other(raw).parts(), parts, "{raw:#x}, written as a number");
+    }
+    for raw in (0..32).map(|bit| 1 << bit).chain([0x3000, 0x1234_5678, u32::MAX]) {
+        assert_eq!(Output::from_raw(raw).parts().iter().fold(0, |all, o| all | o.raw()), raw, "{raw:#x}");
+    }
+}
+
 #[test]
 fn rebase_keeps_device_bytes_the_json_side_never_saw() {
     let mut raw = img(IMG_17);

@@ -301,6 +301,7 @@ mod tests {
         let d = tmp("roundtrip");
         let mut s = named("GTA");
         s.hotwheel.speed = 3;
+        s.map.outputs[18] = eightbitdo_proto::profile::Output::Other(0x8000_3000); // A + B and an unknown bit
         save(&d, &s, &Steps::default(), "2026-12-23").unwrap();
         let (l, bad) = list(&d);
         assert_eq!((l.len(), bad), (1, 0));
