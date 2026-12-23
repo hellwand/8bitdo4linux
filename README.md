@@ -145,10 +145,9 @@ controller yet.
 
 `8bitdo4linux-app` (GTK4 + libadwaita) is a client of the daemon socket. It lists the connected
 controllers and, per controller, edits the three profiles: button mapping (click a button on the
-controller picture), sticks and triggers, vibration, lighting, motion control and macros. It can also calibrate sticks and triggers, test vibration, and back up,
+controller picture; P1, P2, L4 and R4 can press several buttons together), sticks and triggers, vibration,
+lighting, motion control and macros. It can also calibrate sticks and triggers, test vibration, and back up,
 restore and reset the controller. Settings pages are edited locally and written with **Apply** (or dropped with
-controller picture; P1, P2, L4 and R4 can press several buttons together), sticks and triggers, vibration, lighting, motion control and macros. It can also calibrate sticks and triggers, test vibration and reset
-the controller. Settings pages are edited locally and written with **Apply** (or dropped with
 **Revert**); a dot in the sidebar marks unsaved changes. The bar at the bottom shows the controller's
 state on the left and next to it what is not saved yet, was just saved or could not be saved. Only what
 takes longer than half a second shows a thin progress line on its upper edge.

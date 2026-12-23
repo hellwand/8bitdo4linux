@@ -11,14 +11,6 @@ All notable changes to this project are documented in this file. The format foll
 - Buttons: what you press on the controller lights up in the picture, also the triggers, by how far they are
   pressed, and the direction of the sticks. The controller reports the result of the mapping, so a button
   that acts as another lights up as that one. Share does not light up (#99).
-
-### Changed
-
-- Without a controller, the app opens with a picture of the controller and one line on what to do, instead of
-  two empty lists. "Profiles and macros" opens the profiles and macros on this computer on a page of their
-  own. It is also there while the daemon does not run (#104).
-- Lighting: the picture of the controller shows Fire Ring turning, with your colors, brightness and speed,
-  as measured on a controller. With reduced animations in the desktop settings it stands still (#102).
 - Back up the whole controller into one file and restore it: all three profiles with their macros, which one is
   active, and the lighting effect. In the app on the page Maintenance, on the command line with `backup` and
   `restore`. Before restoring, the file is checked and you see what will be replaced; what is replaced is kept on this
@@ -28,6 +20,14 @@ All notable changes to this project are documented in this file. The format foll
   example for A + B (#96).
 - Macro editor: "Repeat until the button is pressed again", also for the macros on this computer (#97).
 - Sticks and Triggers: a switch that swaps the left stick and the D-pad (#98).
+
+### Changed
+
+- Without a controller, the app opens with a picture of the controller and one line on what to do, instead of
+  two empty lists. "Profiles and macros" opens the profiles and macros on this computer on a page of their
+  own. It is also there while the daemon does not run (#104).
+- Lighting: the picture of the controller shows Fire Ring turning, with your colors, brightness and speed,
+  as measured on a controller. With reduced animations in the desktop settings it stands still (#102).
 
 ### Fixed
 
