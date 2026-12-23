@@ -97,6 +97,11 @@ pub fn open(ctl: &Rc<Ctl>, draft: Draft) -> Option<adw::Window> {
     let header = adw::HeaderBar::builder().show_end_title_buttons(false).show_start_title_buttons(false).build();
     let cancel = gtk::Button::builder().label("Cancel").build();
     let save = gtk::Button::builder().label("Save").css_classes(["suggested-action"]).build();
+    // Which profile the macro goes to: the main window behind the editor is easy to overlook.
+    let slot = ctl.slot.get();
+    let name = ctl.profile.borrow().as_ref().and_then(|p| p.name.text());
+    let place = model::slot_title(slot, name.as_deref(), ctl.slot_valid());
+    header.set_title_widget(Some(&adw::WindowTitle::new(&win.title().unwrap_or_default(), &format!("in {place}"))));
     header.pack_start(&cancel);
     header.pack_end(&save);
 
