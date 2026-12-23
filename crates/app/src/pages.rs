@@ -331,8 +331,8 @@ fn columns_of(max: i32, left: &[&gtk::Widget], right: &[&gtk::Widget]) -> gtk::W
         .tightening_threshold(max)
         .margin_top(18)
         .margin_bottom(18)
-        .margin_start(12)
-        .margin_end(12)
+        .margin_start(18)
+        .margin_end(18)
         .child(&row)
         .build();
     let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&clamp).build();
@@ -902,7 +902,7 @@ fn sticks(ctl: &Rc<Ctl>) -> gtk::Widget {
     let [gl, gr, gs, gt] = [gl.upcast::<gtk::Widget>(), gr.upcast(), gs.upcast(), gt.upcast()];
     // Wide: Left stick | Right stick | Triggers, the stick swap under both sticks. Medium: the
     // sticks side by side, triggers below. Narrow: one column. The live views replace the picture.
-    let grid = gtk::Grid::builder().column_spacing(24).row_spacing(18).column_homogeneous(true).build();
+    let grid = gtk::Grid::builder().column_spacing(18).row_spacing(18).column_homogeneous(true).build();
     for (g, col, row, span, rows) in [(&gl, 0, 0, 1, 1), (&gr, 1, 0, 1, 1), (&gs, 0, 1, 2, 1), (&gt, 2, 0, 1, 2)] {
         g.set_valign(gtk::Align::Start);
         grid.attach(g, col, row, span, rows);
@@ -915,8 +915,8 @@ fn sticks(ctl: &Rc<Ctl>) -> gtk::Widget {
         .tightening_threshold(1400)
         .margin_top(18)
         .margin_bottom(18)
-        .margin_start(12)
-        .margin_end(12)
+        .margin_start(18)
+        .margin_end(18)
         .child(&col)
         .build();
     let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&clamp).build();
@@ -1817,8 +1817,8 @@ fn profiles(ctl: &Rc<Ctl>) -> gtk::Widget {
                 vec![(None, first), (None, vec![entry("Delete\u{2026}", delete.clone())])]
             });
             let arrow = row_arrow();
-            row.add_suffix(&create);
             main_button(&bin, &row, &activate);
+            row.add_suffix(&create);
             row.add_suffix(&more);
             row.add_suffix(&arrow);
             g.add(&row);

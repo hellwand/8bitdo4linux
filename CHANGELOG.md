@@ -88,6 +88,7 @@ All notable changes to this project are documented in this file. The format foll
   profile (#88).
 - Fields for text and numbers kept the focus after a click elsewhere. A click elsewhere or Enter takes
   the value and leaves the field now, Escape brings back the old one (#87).
+- Lighting: the mark on a color wheel was cut off at the edge of the wheel.
 - Macro files of the vendor app: the triggers did not play (RT) or played the wrong one (LT).
 - Profiles: creating, renaming, copying or deleting a profile was reported as done even if reading
   it back did not confirm it.

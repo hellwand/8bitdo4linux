@@ -94,7 +94,8 @@ impl ColourPick {
                 let _ = cr.paint();
             }
             let (h, s) = rgb_to_hs(p.preview.get().unwrap_or(p.rgb.get()));
-            let (x, y) = point_of(h, s);
+            // Drawn a little further in at the rim, or the edge of the picture would cut it off.
+            let (x, y) = point_of(h, s.min(1.0 - 9.0 / (f64::from(SIZE) / 2.0)));
             cr.arc(x, y, 7.0, 0.0, 2.0 * PI);
             cr.set_source_rgb(1.0, 1.0, 1.0);
             cr.set_line_width(3.0);
