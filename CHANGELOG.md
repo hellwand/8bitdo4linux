@@ -102,6 +102,7 @@ All notable changes to this project are documented in this file. The format foll
 - The message that the controller uses another profile was easy to miss. It has a colored background and
   button now and stays as clear when the window is not in use (#82).
 - Buttons: after pointing at another row, the picture goes back to the selected button (#84).
+- Labels and values were cut off or cramped in the macro editor, on Sticks & Triggers and on Vibration.
 - Macro files of the vendor app: the triggers did not play (RT) or played the wrong one (LT).
 - Profiles: creating, renaming, copying or deleting a profile was reported as done even if reading
   it back did not confirm it.

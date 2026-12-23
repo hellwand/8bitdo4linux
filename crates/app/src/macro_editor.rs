@@ -159,7 +159,7 @@ fn open_for(goal: Goal, index: usize, draft: Draft) -> adw::Window {
     labels[0] = "No button".to_owned();
     let trigger = combo_row(
         "Starts with",
-        "The button that plays the macro. The Buttons page can change it later.",
+        "The button that plays the macro.",
         &labels.iter().map(String::as_str).collect::<Vec<_>>(),
     );
     trigger.set_selected(choices.iter().position(|o| *o == first).unwrap_or(0) as u32);

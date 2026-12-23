@@ -964,7 +964,7 @@ fn sticks(ctl: &Rc<Ctl>) -> gtk::Widget {
 
     // Three columns fit beside each other only with narrower sliders.
     for r in [&ls_s, &ls_e, &rs_s, &rs_e, &lt_s, &lt_e, &rt_s, &rt_e] {
-        r.scale.set_width_request(100);
+        r.scale.set_width_request(80);
         r.label.set_width_chars(4);
     }
     for (d, l) in [(&ls_s, &ls_e), (&rs_s, &rs_e), (&lt_s, &lt_e), (&rt_s, &rt_e)] {
@@ -1134,6 +1134,9 @@ fn vibration(ctl: &Rc<Ctl>) -> gtk::Widget {
     let right = ScaleRow::new(&page, "Right motor", "The smaller motor: fine buzz.", 0.0, 5.0, level, fr);
     for s in [&left, &right] {
         s.scale.set_round_digits(0);
+        // Leaves room for the texts in a narrow window.
+        s.scale.set_width_request(110);
+        s.label.set_width_chars(3);
         for i in 0..=5 {
             s.scale.add_mark(f64::from(i), gtk::PositionType::Bottom, None);
         }
