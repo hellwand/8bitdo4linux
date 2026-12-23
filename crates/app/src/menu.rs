@@ -40,12 +40,13 @@ pub fn button() -> gtk::MenuButton {
     b
 }
 
-/// "8BitDo4Linux 0.1.3", small and dim, for the bottom of the controller list and the sidebar:
+/// "v0.1.3", small and dim, for the bottom of the controller list and the sidebar:
 /// the version is visible without a controller and without opening About. [`show_daemon_version`]
 /// adds the daemon's if it differs.
 pub fn version_label() -> gtk::Label {
     gtk::Label::builder()
         .label(version_text(None))
+        .tooltip_text(format!("8BitDo4Linux {VERSION}"))
         .wrap(true)
         .justify(gtk::Justification::Center)
         .css_classes(["caption", "dim-label"])
@@ -61,10 +62,16 @@ pub fn show_daemon_version(label: &gtk::Label, daemon: Option<&str>) {
 }
 
 fn version_text(daemon: Option<&str>) -> String {
+    let own = short_version(VERSION);
     match daemon {
-        Some(d) if d != VERSION => format!("8BitDo4Linux {VERSION}\nThe daemon is a different build: {d}"),
-        _ => format!("8BitDo4Linux {VERSION}"),
+        Some(d) if d != VERSION => format!("{own}\nThe daemon is a different build: {d}"),
+        _ => own,
     }
+}
+
+/// The sidebar is narrow: "modified" is only in the tooltip and in About.
+fn short_version(v: &str) -> String {
+    format!("v{}", v.replace(", modified)", ")"))
 }
 
 pub fn about(parent: &gtk::Window) -> adw::AboutWindow {
@@ -122,7 +129,7 @@ fn glib_escape(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{VERSION, edit_actions_enabled, version_text};
+    use super::{VERSION, edit_actions_enabled, short_version, version_text};
 
     #[test]
     fn names_the_daemon_only_if_it_is_another_build() {
@@ -132,6 +139,14 @@ mod tests {
         for other in ["0.1.4", concat!(env!("CARGO_PKG_VERSION"), "-dev (0000000)")] {
             assert!(version_text(Some(other)).ends_with(&format!("different build: {other}")));
         }
+    }
+
+    /// Why: the whole text did not fit the sidebar (follow-up of #83).
+    #[test]
+    fn the_sidebar_shows_a_short_version() {
+        assert_eq!(short_version("0.1.5-dev (dc9248a, modified)"), "v0.1.5-dev (dc9248a)");
+        assert_eq!(short_version("0.1.5-dev (dc9248a)"), "v0.1.5-dev (dc9248a)");
+        assert_eq!(short_version("0.2.0"), "v0.2.0");
     }
 
     #[test]
