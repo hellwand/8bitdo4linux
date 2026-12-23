@@ -46,7 +46,7 @@ pub fn parse(text: &str) -> Result<(Slot, Option<String>), String> {
 }
 
 /// The file text of a profile.
-pub fn to_text(slot: &Slot, saved: &str) -> String {
+pub fn to_text(slot: &Slot, saved: Option<&str>) -> String {
     let v = json!({
         "format": FORMAT,
         "version": 1,
@@ -98,7 +98,7 @@ pub fn save(dir: &Path, slot: &Slot, saved: &str) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("Cannot create the library folder: {e}"))?;
     let name = slot.name.text().unwrap_or_default();
     let path = free_path(dir, &name);
-    std::fs::write(&path, to_text(slot, saved)).map_err(|e| format!("Cannot save the profile: {e}"))?;
+    std::fs::write(&path, to_text(slot, Some(saved))).map_err(|e| format!("Cannot save the profile: {e}"))?;
     Ok(path)
 }
 
@@ -112,8 +112,7 @@ pub fn import(dir: &Path, text: &str, today: &str) -> Result<PathBuf, String> {
 pub fn rename(e: &Entry, name: &str) -> Result<(), String> {
     let mut slot = e.slot.clone();
     slot.name = Name::new(name).map_err(|_| "The name is too long: at most 16 characters.".to_owned())?;
-    std::fs::write(&e.path, to_text(&slot, e.saved.as_deref().unwrap_or("")))
-        .map_err(|e| format!("Cannot rename the profile: {e}"))
+    std::fs::write(&e.path, to_text(&slot, e.saved.as_deref())).map_err(|e| format!("Cannot rename the profile: {e}"))
 }
 
 /// The profile of a library entry, ready to write into a slot.
@@ -162,7 +161,9 @@ mod tests {
         let mut s = named("M");
         s.macros.total_cnt = 2;
         s.macros.records[0].max_steps = 5;
-        let (back, _) = parse(&to_text(&s, "x")).unwrap();
+        let (back, _) = parse(&to_text(&s, Some("x"))).unwrap();
+        // Why: a hand-copied file has no date; writing it again must not invent an empty one.
+        assert_eq!(parse(&to_text(&s, None)).unwrap().1, None);
         assert_eq!(back.macros.total_cnt, 0);
         assert_eq!(back.macros.records[0].max_steps, 0);
     }

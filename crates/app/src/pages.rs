@@ -1151,6 +1151,17 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
         (dyn_btn.clone(), dyn_bg_btn.clone(), hot_btn.clone(), hot_bg_btn.clone(), speed.clone(), rings.clone());
     let (db2, dbb2, hb2, hbb2, sp2, rg2) = (dyn_btn, dyn_bg_btn, hot_btn, hot_bg_btn, speed, rings);
     let (br1, br2) = (bright.clone(), bright);
+    // What the page would write.
+    let current = Rc::new(move || {
+        model::Lighting {
+            dynamic: (db2.rgb(), dbb2.rgb()),
+            hotwheel: (hb2.rgb(), hbb2.rgb()),
+            speed: sp2.get(),
+            single: rg2.colours(),
+        }
+        .scaled(br2.get().max(1), 255)
+    });
+    let (current1, filled) = (current.clone(), Cell::new(false));
     page.set_hooks(
         move |ctl| {
             let cur = model::shown_effect(*ctl.led.borrow());
@@ -1158,6 +1169,12 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
             if let Some(p) = ctl.profile.borrow().as_ref() {
                 // The colour buttons show full-brightness colours, the slider the brightness.
                 let dim = model::Lighting::of(p);
+                // The page's own write coming back: the wheels know the colours better than the
+                // controller, which has only their dimmed, rounded values.
+                if filled.replace(true) && current1() == dim {
+                    e1.notify("selected");
+                    return;
+                }
                 let v = model::brightness_shown(&dim);
                 let l = dim.scaled(255, v);
                 br1.set(f64::from(v));
@@ -1172,13 +1189,7 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
         },
         move |ctl| {
             let eff = model::LED_CHOICES.get(e2.selected() as usize).map_or(LedEffect::Off, |(e, _, _)| *e);
-            let l = model::Lighting {
-                dynamic: (db2.rgb(), dbb2.rgb()),
-                hotwheel: (hb2.rgb(), hbb2.rgb()),
-                speed: sp2.get(),
-                single: rg2.colours(),
-            }
-            .scaled(br2.get().max(1), 255);
+            let l = current();
             let patch = match ctl.profile.borrow().as_ref() {
                 Some(p) => model::lighting_change(p, &l),
                 None => Some(model::lighting_patch(&l)),
@@ -1884,7 +1895,7 @@ fn export_entry(ctl: &Rc<Ctl>, e: &crate::library::Entry) {
     dialog.save(Some(&ctl.window), gtk::gio::Cancellable::NONE, move |res| {
         let Ok(file) = res else { return };
         let Some(path) = file.path() else { return c.toast("Can only export to a local folder.") };
-        let text = crate::library::to_text(&e.slot, e.saved.as_deref().unwrap_or(""));
+        let text = crate::library::to_text(&e.slot, e.saved.as_deref());
         match std::fs::write(&path, text) {
             Ok(()) => c.toast("Profile exported."),
             Err(err) => c.toast(&format!("Could not export: {err}")),

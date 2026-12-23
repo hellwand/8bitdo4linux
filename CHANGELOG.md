@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-23
+
 ### Changed
 
 - Motion is a page of the selected profile now. The page said "Applies to every profile", but each
@@ -14,7 +16,6 @@ All notable changes to this project are documented in this file. The format foll
 ### Fixed
 
 - Motion: with the factory default active, Apply created or changed Profile 3.
-
 - Daemon: used a full CPU core while a calibration was open.
 - Daemon: kept asking the controller for its active profile for up to 10 seconds after the last app
   had closed, and without end after a connection broke off with an error.
@@ -33,6 +34,10 @@ All notable changes to this project are documented in this file. The format foll
 - Lighting: the wheel for the selected lights kept the old color after another profile was opened.
 - Lighting: the factory colors were marked as changed, and resetting a color made it darker than the
   factory setting.
+- Lighting: with the brightness turned down very low, the colors lost their hue for good; they come
+  back now when it is raised again while the page is open.
+- Lighting: leaving the page right after a change asked whether to discard it, and wrote it anyway.
+- Library: renaming a profile file without a date gave it an empty one.
 - Sticks & Triggers: resetting the dead zone could put it above the outer limit, and Apply failed.
 - Calibration: after a failed Save the countdown and the live view stopped, and a disconnect was no
   longer noticed.

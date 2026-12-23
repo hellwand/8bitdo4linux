@@ -195,6 +195,17 @@ impl EditPage {
         self.instant.set(true);
     }
 
+    /// Will the page's edits be written without asking?
+    fn saves_itself(&self) -> bool {
+        self.instant.get() && !self.write_failed.get()
+    }
+
+    fn cancel_write(&self) {
+        if let Some(id) = self.pending.borrow_mut().take() {
+            id.remove();
+        }
+    }
+
     /// Whether the page shows Apply and Revert.
     fn needs_apply(&self) -> bool {
         shows_apply(self.dirty.get(), self.instant.get(), self.write_failed.get())
@@ -219,9 +230,7 @@ impl EditPage {
 
     /// Writes the page after `ms` without further changes; waits while another write runs.
     fn schedule_write(self: &Rc<Self>, ms: u64) {
-        if let Some(id) = self.pending.borrow_mut().take() {
-            id.remove();
-        }
+        self.cancel_write();
         let w = Rc::downgrade(self);
         let id = glib::timeout_add_local_once(std::time::Duration::from_millis(ms), move || {
             let Some(p) = w.upgrade() else { return };
@@ -243,6 +252,7 @@ impl EditPage {
     }
 
     pub fn reload(&self, ctl: &Rc<Ctl>) {
+        self.cancel_write();
         self.loading.set(true);
         if let Some(h) = self.reload.borrow().as_ref() {
             h(ctl);
@@ -664,6 +674,8 @@ impl Ctl {
     /// Runs `go` now, or asks first when it would drop unsaved edits (see [`Leave`]). Discard
     /// reverts those pages, then runs `go`; Apply (offered when one page has edits) writes them and
     /// runs `go` once the write succeeded; Cancel and Apply run `cancel` right away.
+    ///
+    /// A page that saves by itself is not asked about: its write is only brought forward.
     pub fn guard(
         self: &Rc<Self>,
         leave: Leave,
@@ -675,6 +687,21 @@ impl Ctl {
         if lost.is_empty() {
             return go(self);
         }
+        let lost_now: Vec<_> = self.edit_pages.borrow().iter().filter(|p| lost.contains(&p.key)).cloned().collect();
+        if let [page] = lost_now.as_slice()
+            && page.saves_itself()
+        {
+            if self.busy.get() {
+                let c = self.clone();
+                glib::timeout_add_local_once(std::time::Duration::from_millis(100), move || c.guard(leave, go, cancel));
+                return;
+            }
+            cancel(self);
+            page.cancel_write();
+            return self.apply_page(page.clone(), go);
+        }
+        // Nothing may be written behind the dialog.
+        lost_now.iter().for_each(|p| p.cancel_write());
         let titles: Vec<_> = lost.iter().map(|k| section_title(k)).collect();
         let d =
             adw::MessageDialog::new(Some(&self.window), Some("Discard unsaved changes?"), Some(&guard_body(&titles)));
@@ -710,6 +737,7 @@ impl Ctl {
                     }
                 }
                 _ => {
+                    pages.iter().filter(|p| p.saves_itself()).for_each(|p| p.schedule_write(400));
                     if let Some(f) = cancel.take() {
                         f(&c);
                     }
