@@ -463,6 +463,17 @@ pub fn name_patch(name: &str) -> Value {
     json!({"name": name})
 }
 
+/// The vendor app's colour presets: pure LED colours.
+pub const LED_PRESETS: [((u8, u8, u8), &str); 7] = [
+    ((0xFF, 0x00, 0x00), "Red"),
+    ((0x8B, 0x00, 0xFF), "Violet"),
+    ((0x00, 0x00, 0xFF), "Blue"),
+    ((0x00, 0x7F, 0xFF), "Azure"),
+    ((0x00, 0xFF, 0x00), "Green"),
+    ((0xFF, 0xFF, 0x00), "Yellow"),
+    ((0xFF, 0xA5, 0x00), "Orange"),
+];
+
 /// The lighting colours of one profile (the effect itself is controller-wide, see #66).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Lighting {

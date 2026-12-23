@@ -18,6 +18,8 @@ All notable changes to this project are documented in this file. The format foll
   does (the controller stores no separate brightness).
   Like the vendor app, the page saves each change by itself right after it (no Apply), so the
   controller shows it at once.
+  Seven pure colors as presets (those of the vendor app): screen palettes mix in other channels,
+  which the lights show as pale tints.
 
 ### Fixed
 

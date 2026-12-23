@@ -1006,6 +1006,29 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     let all = gtk::Button::builder().label("Select all").valign(gtk::Align::Center).build();
     sel_row.add_suffix(&all);
     sel_row.add_suffix(&sel_btn);
+    // The vendor app's presets: pure LED colours (screen palettes mix in other channels, which
+    // the lights show as pale tints).
+    let presets = plain_row("Pure colors", "For the selected lights; darker with Brightness.");
+    let swatches = gtk::Box::builder().spacing(4).valign(gtk::Align::Center).build();
+    for (rgb, name) in model::LED_PRESETS {
+        let dot = gtk::DrawingArea::builder().content_width(18).content_height(18).build();
+        dot.set_draw_func(move |_, cr, w, h| {
+            let (w, h) = (f64::from(w), f64::from(h));
+            cr.arc(w / 2.0, h / 2.0, w.min(h) / 2.0, 0.0, 2.0 * std::f64::consts::PI);
+            cr.set_source_rgb(f64::from(rgb.0) / 255.0, f64::from(rgb.1) / 255.0, f64::from(rgb.2) / 255.0);
+            let _ = cr.fill();
+        });
+        let b = gtk::Button::builder().child(&dot).css_classes(["flat", "circular"]).tooltip_text(name).build();
+        b.update_property(&[gtk::accessible::Property::Label(name)]);
+        let (r, p) = (rings.clone(), page.clone());
+        b.connect_clicked(move |_| {
+            if r.paint(rgb) {
+                p.mark();
+            }
+        });
+        swatches.append(&b);
+    }
+    presets.add_suffix(&swatches);
     let sync = switch_row("Sync left and right", "A light colors the same place on the other ring too.");
     let copy_row = plain_row("Copy one ring to the other", "");
     let l2r = gtk::Button::builder().label("Left → right").valign(gtk::Align::Center).build();
@@ -1014,16 +1037,18 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     copy_row.add_suffix(&r2l);
     let tools = adw::PreferencesGroup::new();
     tools.add(&sel_row);
+    tools.add(&presets);
     tools.add(&sync);
     tools.add(&copy_row);
     // The selection colour button paints only when the user picks a colour, not when it follows
     // the selection.
     let following = Rc::new(Cell::new(false));
     {
-        let (r, b, f, row) = (rings.clone(), sel_btn.clone(), following.clone(), sel_row.clone());
+        let (r, b, f, row, sw) = (rings.clone(), sel_btn.clone(), following.clone(), sel_row.clone(), swatches.clone());
         let update = move || {
             let any = r.any_selected();
             b.set_sensitive(any);
+            sw.set_sensitive(any);
             row.set_subtitle(if any { "" } else { "Select one or more lights first." });
             if let Some(c) = r.selected_colour() {
                 f.set(true);
