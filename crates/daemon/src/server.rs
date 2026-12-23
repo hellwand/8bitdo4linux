@@ -78,16 +78,33 @@ impl Writer {
     }
 }
 
+/// Ends a connection's subscriptions, however the connection ends: a read or write error must not
+/// leave the watcher and input threads behind.
+struct Subscriptions<'a> {
+    ctx: &'a Ctx,
+    closed: Arc<AtomicBool>,
+    /// Stop flag of this connection's `input watch`, if one runs.
+    input: Option<Arc<AtomicBool>>,
+}
+
+impl Drop for Subscriptions<'_> {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::Relaxed);
+        if let Some(stop) = &self.input {
+            stop.store(true, Ordering::Relaxed);
+        }
+        self.ctx.hub.poke();
+    }
+}
+
 fn connection(stream: UnixStream, ctx: &Arc<Ctx>) -> io::Result<()> {
     let uid = getsockopt(&stream, PeerCredentials).map_err(io::Error::from)?.uid();
     if let Err(msg) = ctx.access.check(uid) {
         return reject(&stream, "access_denied", &msg);
     }
     let writer = Arc::new(Writer(Mutex::new(stream.try_clone()?)));
-    let closed = Arc::new(AtomicBool::new(false));
+    let mut subs = Subscriptions { ctx, closed: Arc::new(AtomicBool::new(false)), input: None };
     let mut watching = false;
-    // Stop flag of this connection's `input watch`, if one runs.
-    let mut input: Option<Arc<AtomicBool>> = None;
     let mut reader = BufReader::new(stream);
     loop {
         let mut line = String::new();
@@ -105,12 +122,12 @@ fn connection(stream: UnixStream, ctx: &Arc<Ctx>) -> io::Result<()> {
                 let r = if req.args.first().map(String::as_str) == Some("watch") {
                     if !watching {
                         watching = true;
-                        spawn_watcher(ctx.clone(), writer.clone(), closed.clone());
+                        spawn_watcher(ctx.clone(), writer.clone(), subs.closed.clone());
                     }
                     Ok(json!({"subscribed": true}))
                 } else if req.args.first().map(String::as_str) == Some("input") {
                     input_target(&req.args, &ctx.hub).map(|target| {
-                        if let Some(old) = input.take() {
+                        if let Some(old) = subs.input.take() {
                             old.store(true, Ordering::Relaxed);
                         }
                         match target {
@@ -144,14 +161,9 @@ fn connection(stream: UnixStream, ctx: &Arc<Ctx>) -> io::Result<()> {
         };
         writer.line(&reply)?;
         if let Some(id) = start_input {
-            input = Some(spawn_input(ctx.clone(), writer.clone(), id));
+            subs.input = Some(spawn_input(ctx.clone(), writer.clone(), id));
         }
     }
-    closed.store(true, Ordering::Relaxed);
-    if let Some(stop) = input {
-        stop.store(true, Ordering::Relaxed);
-    }
-    ctx.hub.poke();
     Ok(())
 }
 
@@ -164,7 +176,8 @@ fn spawn_watcher(ctx: Arc<Ctx>, w: Arc<Writer>, closed: Arc<AtomicBool>) {
         let mut seen = 0;
         let mut first = true;
         while !closed.load(Ordering::Relaxed) {
-            let (seq, state) = if first { ctx.hub.get() } else { ctx.hub.wait_changed(seen, Duration::from_secs(10)) };
+            let (seq, state) =
+                if first { ctx.hub.get() } else { ctx.hub.wait_changed(seen, &closed, Duration::from_secs(10)) };
             if first || seq != seen {
                 first = false;
                 seen = seq;
@@ -271,6 +284,32 @@ mod tests {
         assert_eq!((rest.len(), dev.as_deref()), (3, Some("ABC")));
         let (rest, dev) = split_device(&a[..3]);
         assert_eq!((rest.len(), dev), (3, None));
+    }
+
+    /// A leaked watcher keeps the worker polling the controller for nobody.
+    #[test]
+    fn a_connection_that_ends_with_an_error_ends_its_watcher() {
+        let gid = nix::unistd::getgid();
+        let group = nix::unistd::Group::from_gid(gid).unwrap().unwrap().name;
+        let hub = Arc::new(hub_with(&["A"]));
+        let ctx = Arc::new(Ctx {
+            hub: hub.clone(),
+            worker: crate::worker::Handle::for_test(),
+            access: Access::new(Some(group)),
+        });
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let conn = std::thread::spawn(move || connection(server, &ctx));
+        client.write_all(b"{\"id\":1,\"args\":[\"watch\"]}\n").unwrap();
+        let until = |want: bool| {
+            (0..100).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                hub.watched() == want
+            })
+        };
+        assert!(until(true));
+        client.write_all(b"\xff\xfe\n").unwrap(); // not UTF-8: the read fails
+        assert!(conn.join().unwrap().is_err());
+        assert!(until(false), "the watcher is still subscribed");
     }
 
     fn hub_with(ids: &[&str]) -> Hub {

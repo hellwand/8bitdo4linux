@@ -523,6 +523,20 @@ pub fn shown_effect(led: Option<LedEffect>) -> LedEffect {
     led.filter(|l| LED_CHOICES.iter().any(|(e, _, _)| e == l)).unwrap_or(LedEffect::Off)
 }
 
+/// What a colour wheel (full-brightness colours) shows for the factory colour `f` at brightness
+/// `v`. Above the factory brightness the wheel colour is darker, so the light keeps its colour.
+pub fn factory_on_wheel((r, g, b): (u8, u8, u8), v: u8, factory_v: u8) -> (u8, u8, u8) {
+    let den = u32::from(v.max(factory_v).max(1));
+    let ch = |c: u8| ((u32::from(c) * 255 + den / 2) / den).min(255) as u8;
+    (ch(r), ch(g), ch(b))
+}
+
+/// Do two wheel colours give different light at brightness `v`? One step per channel is rounding.
+pub fn wheel_differs(a: (u8, u8, u8), b: (u8, u8, u8), v: u8) -> bool {
+    let dim = |c: u8| (i32::from(c) * i32::from(v) + 127) / 255;
+    [(a.0, b.0), (a.1, b.1), (a.2, b.2)].iter().any(|(x, y)| (dim(*x) - dim(*y)).abs() > 1)
+}
+
 /// The slider value for `l`: all colours black means "nothing chosen yet", not "0 %", or the first
 /// colour picked would stay invisible.
 pub fn brightness_shown(l: &Lighting) -> u8 {
@@ -913,5 +927,22 @@ mod tests {
             assert_eq!(dim.scaled(255, b).scaled(b, 255), dim, "brightness {v}");
         }
         assert_eq!(Lighting::of(&default_slot(0)).brightness(), 0xCC, "factory colours top out at 80 %");
+    }
+
+    /// The wheels hold full-brightness colours, the factory colours are at 80 %: compared as they
+    /// are, an untouched profile was marked as changed and the reset made it darker.
+    #[test]
+    fn factory_colours_on_the_wheel_are_not_marked_and_reset_to_themselves() {
+        let f = Lighting::of(&default_slot(0));
+        let fv = f.brightness();
+        let raw = f.dynamic.0;
+        let on = factory_on_wheel(raw, fv, fv);
+        assert_eq!(on, f.scaled(255, fv).dynamic.0, "as the page shows it");
+        assert!(!wheel_differs(on, factory_on_wheel(raw, fv, fv), fv));
+        let back = Lighting { dynamic: (on, on), ..f }.scaled(fv, 255);
+        assert_eq!(back.dynamic.0, raw, "written back as the factory colour");
+        // A brighter light elsewhere in the profile raises the slider; this colour did not change.
+        assert_eq!(factory_on_wheel(raw, 255, fv), raw);
+        assert!(wheel_differs((255, 0, 0), on, fv));
     }
 }

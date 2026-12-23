@@ -6,6 +6,22 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Fixed
+
+- Daemon: used a full CPU core while a calibration was open.
+- Daemon: kept asking the controller for its active profile for up to 10 seconds after the last app
+  had closed, and without end after a connection broke off with an error.
+- Daemon: a controller that came back while the daemon was busy could hang the dongle, because its
+  new input devices were not read.
+- App: crashed when the controller disconnected with its page open and animations were turned off.
+- App: a profile switched on the controller while the app was still reading left the old profile's
+  settings on the pages, under the new profile's name.
+- Lighting: the factory colors were marked as changed, and resetting a color made it darker than the
+  factory setting.
+- Sticks & Triggers: resetting the dead zone could put it above the outer limit, and Apply failed.
+- Calibration: after a failed Save the countdown and the live view stopped, and a disconnect was no
+  longer noticed.
+
 ## [0.1.4] - 2026-12-23
 
 ### Added

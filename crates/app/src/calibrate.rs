@@ -147,6 +147,8 @@ struct Wizard {
     stick_row: gtk::Box,
     trigger_box: gtk::Grid,
     progress: gtk::Label,
+    /// Why the last Save failed; shown instead of the progress until the next try.
+    save_error: RefCell<Option<String>>,
     watch: RefCell<Option<InputWatch>>,
     started: Cell<Option<Instant>>,
     result: adw::StatusPage,
@@ -268,6 +270,7 @@ pub fn open_at(ctl: &Rc<Ctl>, step: Option<&str>) -> adw::Window {
         stick_row,
         trigger_box,
         progress: gtk::Label::builder().wrap(true).justify(gtk::Justification::Center).build(),
+        save_error: RefCell::new(None),
         watch: RefCell::new(None),
         started: Cell::new(None),
         result: adw::StatusPage::new(),
@@ -457,6 +460,7 @@ impl Wizard {
     fn show_moving(self: &Rc<Self>, t: CalTarget) {
         *self.cov.borrow_mut() = Coverage::default();
         self.sample.set(None);
+        self.save_error.borrow_mut().take();
         self.started.set(Some(Instant::now()));
         self.moving.set_description(Some(&esc(movement_text(t))));
         self.stick_row.set_visible(t != CalTarget::Triggers);
@@ -507,7 +511,9 @@ impl Wizard {
         let cov = self.cov.borrow();
         let open = self.session.get() == Session::Open;
         self.save_btn.set_sensitive(open && cov.can_save(t));
-        let text = if cov.feed_unavailable {
+        let text = if let Some(e) = self.save_error.borrow().as_ref() {
+            e.clone()
+        } else if cov.feed_unavailable {
             "The live view is not available. Move everything fully, then choose Save.".to_owned()
         } else {
             let m = cov.missing(t);
@@ -622,13 +628,14 @@ impl Wizard {
 
     fn save(self: &Rc<Self>) {
         self.save_btn.set_sensitive(false);
+        self.save_error.borrow_mut().take();
         self.job(
             vec![commands::calibrate_save()],
             |_| {},
             |w, res| {
-                w.stop_timer();
                 match res {
                     Ok(v) if commands::parse_calibrate_saved(&v) => {
+                        w.stop_timer();
                         w.session.set(Session::Idle);
                         let what = target_name(w.target.get());
                         w.show_message(
@@ -640,6 +647,7 @@ impl Wizard {
                         w.ctl.toast("Calibration saved.");
                     }
                     Ok(_) => {
+                        w.stop_timer();
                         w.session.set(Session::Idle);
                         w.show_message(
                             "dialog-error-symbolic",
@@ -651,9 +659,9 @@ impl Wizard {
                     Err(e) => {
                         // Shown in the wizard, not as a toast behind it that outlives it. The
                         // session may still be open (for example a timeout of the reply): Save
-                        // stays available.
+                        // stays available, and countdown and live view keep running.
+                        *w.save_error.borrow_mut() = Some(format!("Not saved: {}", e.message()));
                         w.refresh_progress();
-                        w.progress.set_text(&format!("Not saved: {}", e.message()));
                     }
                 }
             },

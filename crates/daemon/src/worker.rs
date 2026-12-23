@@ -92,6 +92,12 @@ pub struct Handle {
 }
 
 impl Handle {
+    /// Without a worker behind it.
+    #[cfg(test)]
+    pub fn for_test() -> Handle {
+        Handle { tx: channel().0, wake: UnixStream::pair().unwrap().1 }
+    }
+
     pub fn submit(&self, job: Job) {
         if self.tx.send(job).is_ok() {
             self.wake();
@@ -109,10 +115,15 @@ pub struct Options {
     pub uhid: bool,
 }
 
+/// What a scan found, by device id.
+type Found = BTreeMap<String, (&'static dyn Model, HidrawInfo)>;
+
 struct Dev {
     id: String,
     model: &'static dyn Model,
     node: PathBuf,
+    /// The hid device behind `node`; every re-enumeration makes a new one.
+    sysdev: PathBuf,
     connection: Connection,
     /// Samples in progress: raw reads so far and how many attempts were made.
     reads: Vec<u8>,
@@ -147,6 +158,7 @@ impl Dev {
             id,
             model,
             node: info.node.clone(),
+            sysdev: info.sysdev.clone(),
             // Telling dongle from cable needs more than the read-only battery query
             // (both are 2dc8:310b with identical strings); not guessed.
             connection: Connection::Unknown,
@@ -392,7 +404,10 @@ impl Worker {
         let watched = self.hub.watched();
         self.devs
             .values()
-            .map(|d| d.next)
+            // Not during a calibration: no sample is due then, so nothing would move `next` on and
+            // the loop would spin on a deadline in the past.
+            .filter(|d| d.calibration.is_none())
+            .map(|d| d.next.max(d.ready_at))
             .chain(self.devs.values().filter_map(|d| d.calibration.map(|c| c.deadline)))
             .chain(
                 self.devs
@@ -532,7 +547,7 @@ impl Worker {
         self.rescan_at = None;
         self.next_full_rescan = now + FULL_RESCAN;
 
-        let mut found: BTreeMap<String, (&'static dyn Model, HidrawInfo)> = BTreeMap::new();
+        let mut found: Found = BTreeMap::new();
         for info in hidraw::scan() {
             if let Some(m) = model::find(&info) {
                 let id = if info.uniq.is_empty() { info.node.display().to_string() } else { info.uniq.clone() };
@@ -560,10 +575,13 @@ impl Worker {
 
     /// Gone: dropping the Dev closes its uhid fd, which destroys the virtual device, and ends
     /// a calibration session.
-    fn forget_missing<V>(&mut self, found: &BTreeMap<String, V>, now: Instant) {
+    ///
+    /// A known id on another hid device was gone in between (unseen when an operation blocked the
+    /// worker): it starts over too, so its new input nodes are held before the first query.
+    fn forget_missing(&mut self, found: &Found, now: Instant) {
         let settle = &mut self.settle;
         self.devs.retain(|id, d| {
-            let keep = found.contains_key(id);
+            let keep = found.get(id).is_some_and(|(_, info)| info.sysdev == d.sysdev);
             if !keep {
                 eprintln!("8bitdo4linux: {id} disappeared");
                 if d.calibration.is_some() {
@@ -885,12 +903,10 @@ mod tests {
         assert!(d.calibration.is_none() && d.gate(&Op::ProfileList).is_ok());
     }
 
-    #[test]
-    fn calibration_session_ends_when_the_device_disappears() {
-        let (tx, rx) = channel();
-        drop(tx);
+    fn test_worker() -> Worker {
+        let (_tx, rx) = channel();
         let (wake, _w) = UnixStream::pair().unwrap();
-        let mut w = Worker {
+        Worker {
             hub: Arc::new(Hub::new()),
             rx,
             wake,
@@ -901,11 +917,47 @@ mod tests {
             rescan_at: None,
             next_full_rescan: Instant::now() + FULL_RESCAN,
             waiting: Vec::new(),
+        }
+    }
+
+    /// The loop sleeps until `next_deadline`; one in the past that nothing moves on is a busy loop.
+    #[test]
+    fn the_worker_sleeps_during_a_calibration() {
+        let mut w = test_worker();
+        let mut d = calibrating_dev();
+        d.next = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
+        w.devs.insert("X".into(), d);
+        assert!(w.next_deadline().unwrap() > Instant::now() + Duration::from_secs(1));
+    }
+
+    /// Only a new Dev gets its input nodes held; undrained nodes hang the dongle.
+    #[test]
+    fn a_controller_back_on_another_hid_device_starts_over() {
+        let info = |dir: &str| HidrawInfo {
+            node: PathBuf::from("/dev/hidraw0"),
+            sysdev: PathBuf::from(dir),
+            bus: 3,
+            vid: 0x2dc8,
+            pid: 0x310b,
+            uniq: "X".into(),
+            rdesc_head: [0x06, 0x7a, 0xff],
         };
+        let found = |dir: &str| -> Found { BTreeMap::from([("X".into(), (&model::Ultimate2 as _, info(dir)))]) };
+        let mut w = test_worker();
+        w.devs.insert("X".into(), Dev::new("X".into(), &model::Ultimate2, &info("a.1"), Duration::ZERO));
+        w.forget_missing(&found("a.1"), Instant::now());
+        assert_eq!(w.devs.len(), 1, "the same device stays");
+        w.forget_missing(&found("a.2"), Instant::now());
+        assert!(w.devs.is_empty());
+    }
+
+    #[test]
+    fn calibration_session_ends_when_the_device_disappears() {
+        let mut w = test_worker();
         w.devs.insert("X".into(), calibrating_dev());
         w.publish();
         assert!(w.hub.get().1.devices[0].calibration.is_some());
-        w.forget_missing::<()>(&BTreeMap::new(), Instant::now());
+        w.forget_missing(&BTreeMap::new(), Instant::now());
         w.publish();
         assert!(w.hub.get().1.devices.is_empty(), "the session left with the device");
     }

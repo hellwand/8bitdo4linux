@@ -317,7 +317,10 @@ impl Ui {
                     }
                 }
                 None => {
-                    if let Some(p) = self.page.borrow_mut().take() {
+                    // Its own statement: without animations the pop below runs `connect_hidden` at
+                    // once, which borrows `page` again.
+                    let taken = self.page.borrow_mut().take();
+                    if let Some(p) = taken {
                         p.view.ctl.gone.set(true);
                         self.apply_action.set_enabled(false);
                         self.revert_action.set_enabled(false);

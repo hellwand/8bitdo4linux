@@ -139,7 +139,10 @@ impl ScaleRow {
         sr.label.set_text(&show(sr.scale.value()));
         mark.show(model::scale_differs(sr.scale.value(), factory));
         let s = sr.scale.clone();
-        mark.button.connect_clicked(move |_| s.set_value(f64::from(factory)));
+        // As a drag to that value, so a linked slider (see `link_range`) still limits it.
+        mark.button.connect_clicked(move |_| {
+            s.emit_by_name::<bool>("change-value", &[&gtk::ScrollType::Jump, &f64::from(factory)]);
+        });
         let (p, l) = (page.clone(), sr.label.clone());
         sr.scale.connect_value_changed(move |s| {
             l.set_text(&show(s.value()));
@@ -935,13 +938,14 @@ fn wheel_pair(
     description: &str,
     names: [&str; 2],
     factory: [(u8, u8, u8); 2],
-    footer: &gtk::Widget,
+    adj: &gtk::Adjustment,
+    factory_v: u8,
 ) -> (adw::PreferencesGroup, [Rc<crate::wheel::ColourPick>; 2]) {
     let g = group(title, description);
     let outer = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["card"]).build();
     let card = gtk::Box::builder().homogeneous(true).spacing(12).build();
     outer.append(&card);
-    outer.append(footer);
+    outer.append(&bright_bar(adj, factory_v));
     let picks = [0, 1].map(|k| {
         let pick = crate::wheel::ColourPick::new(names[k]);
         let col = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_top(8).build();
@@ -955,11 +959,18 @@ fn wheel_pair(
         col.append(&head);
         col.append(&pick.panel);
         card.append(&col);
-        let (pk, f) = (pick.clone(), factory[k]);
-        mark.button.connect_clicked(move |_| pk.set(f, true));
+        // The wheel holds full-brightness colours, so the factory colour depends on the slider.
+        let (f, a) = (factory[k], adj.clone());
+        let on_wheel = move || model::factory_on_wheel(f, a.value().round() as u8, factory_v);
+        let (pk, w) = (pick.clone(), on_wheel.clone());
+        mark.button.connect_clicked(move |_| pk.set(w(), true));
+        let a = adj.clone();
+        let show = Rc::new(move |c| mark.show(model::wheel_differs(c, on_wheel(), a.value().round() as u8)));
+        let (pk, s) = (pick.clone(), show.clone());
+        adj.connect_value_changed(move |_| s(pk.rgb()));
         let p = page.clone();
         pick.connect_set(move |c, user| {
-            mark.show(c != f);
+            show(c);
             if user {
                 p.mark();
             }
@@ -1025,7 +1036,8 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
         "The tracing color lights up where you press or move; the background shows the rest of the time.",
         ["Tracing", "Background"],
         [factory.dynamic.0, factory.dynamic.1],
-        &bright_bar(&adj, factory.brightness()),
+        &adj,
+        factory.brightness(),
     );
     let (hot_g, [hot_btn, hot_bg_btn]) = wheel_pair(
         &page,
@@ -1033,7 +1045,8 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
         "The ring color circles the stick over the background.",
         ["Ring", "Background"],
         [factory.hotwheel.0, factory.hotwheel.1],
-        &bright_bar(&adj, factory.brightness()),
+        &adj,
+        factory.brightness(),
     );
 
     // Custom: the two rings, a colour for the selected lights, sync and copy.

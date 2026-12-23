@@ -301,7 +301,7 @@ pub fn watch(hub: &Hub, id: &str, stop: &AtomicBool, send: &mut dyn FnMut(&Value
         }
         // The device is back after a state change (relink, new hidraw node); retry each second too,
         // its evdev nodes may appear a little later.
-        hub.wait_changed(seq, Duration::from_secs(1));
+        hub.wait_changed(seq, stop, Duration::from_secs(1));
     }
 }
 

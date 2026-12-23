@@ -301,6 +301,8 @@ pub struct Ctl {
     recently_saved: Cell<bool>,
     saved_gen: Cell<u32>,
     slot_chosen: Cell<bool>,
+    /// The latest active profile reported while busy (see `catch_up`).
+    missed_active: Cell<Option<Option<usize>>>,
     current: RefCell<&'static str>,
     // chrome
     banner: adw::Banner,
@@ -456,12 +458,14 @@ impl Ctl {
                         if let Some(t) = then.take() {
                             t(&ctl, results);
                         }
+                        ctl.catch_up();
                         return;
                     }
                 }
             }
             // Worker vanished without a result.
             ctl.set_busy(false, "");
+            ctl.catch_up();
         });
     }
 
@@ -616,13 +620,15 @@ impl Ctl {
     ///
     /// When the edited profile was the active one and nothing is unsaved, editing moves along to
     /// the new active profile, so the header names the profile that is running.
-    pub fn follow_active(self: &Rc<Self>, active: Option<usize>) {
+    ///
+    /// Returns whether the active profile changed.
+    pub fn follow_active(self: &Rc<Self>, active: Option<usize>) -> bool {
         let before = {
             let mut list = self.list.borrow_mut();
-            let Some(l) = list.as_mut() else { return };
+            let Some(l) = list.as_mut() else { return false };
             let now = (l.cur_slot < 3).then_some(usize::from(l.cur_slot));
             if now == active {
-                return;
+                return false;
             }
             l.cur_slot = active.map_or(3, |s| s as u16);
             now
@@ -638,6 +644,22 @@ impl Ctl {
         self.notify_listeners();
         self.rebuild_profile_menu();
         self.update_chrome();
+        true
+    }
+
+    /// Follows an active profile that was reported while requests were running. Doing it at once
+    /// would move `slot` under a running read, and the pages would show the old slot's data under
+    /// the new slot's name.
+    fn catch_up(self: &Rc<Self>) {
+        if self.busy.get() {
+            return; // another request followed; its end gets here again
+        }
+        if let Some(active) = self.missed_active.take()
+            && self.follow_active(active)
+            && !self.any_dirty()
+        {
+            self.load(false);
+        }
     }
 
     /// Runs `go` now, or asks first when it would drop unsaved edits (see [`Leave`]). Discard
@@ -1215,6 +1237,7 @@ impl DeviceView {
             recently_saved: Cell::new(false),
             saved_gen: Cell::new(0),
             slot_chosen: Cell::new(false),
+            missed_active: Cell::new(None),
             current: RefCell::new("overview"),
             banner,
             busy_bar,
@@ -1411,7 +1434,12 @@ impl DeviceView {
     /// is read again unless pages hold unsaved edits (Lighting and Motion show the active profile).
     pub fn profiles_changed(&self, summary: Option<&Value>) {
         if let Some(a) = summary.and_then(|p| p.get("active")) {
-            self.ctl.follow_active(a.as_u64().map(|n| n as usize).filter(|n| *n < 3));
+            let active = a.as_u64().map(|n| n as usize).filter(|n| *n < 3);
+            if self.ctl.busy.get() {
+                self.ctl.missed_active.set(Some(active));
+                return;
+            }
+            self.ctl.follow_active(active);
         }
         if !self.ctl.any_dirty() {
             self.ctl.load(false);
