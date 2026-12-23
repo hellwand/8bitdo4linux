@@ -606,6 +606,10 @@ pub fn is_endless(cycles: u32) -> bool {
     !(1..=255).contains(&cycles)
 }
 
+/// To be shown before profiles are written while [`MacroBindings::any_endless`]: the macro may be playing.
+pub const STOP_ENDLESS: &str =
+    "One of the macros repeats without end. If it is playing now, press its button again to stop it first.";
+
 impl MacroRecord {
     /// A record without a macro.
     pub const UNUSED: MacroRecord = MacroRecord {
@@ -665,6 +669,11 @@ impl MacroBindings {
             return Vec::new();
         }
         self.records.iter().enumerate().filter(|(_, r)| r.is_used()).collect()
+    }
+
+    /// Whether one of the macros repeats without end.
+    pub fn any_endless(&self) -> bool {
+        self.used().iter().any(|(_, r)| is_endless(r.cycles_num))
     }
 
     /// Macros whose saving broke off, with their index.

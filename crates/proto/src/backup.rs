@@ -382,7 +382,8 @@ impl Restore {
             }
         }
         if changed.contains(&true) {
-            // No profile is used while it is written, nor one of its macros played.
+            // No profile is used while it is written. A macro that is playing only stands still meanwhile, and
+            // goes on in what was written: see `kept::any_endless`.
             steps.insert(0, (None, args(["profile", "activate", "none"])));
         }
         if now.led != file.led {

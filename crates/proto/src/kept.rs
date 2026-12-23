@@ -4,7 +4,7 @@
 
 use crate::commands::MACRO_BLOCK;
 use crate::macros::{MAX_STEPS, MacroFile, MacroStep, MacroUpload};
-use crate::profile::{GamepadMode, MACROS_PER_SLOT, MacroRecord, Marker, Name, SLOT_COUNT, Slot};
+use crate::profile::{GamepadMode, MACROS_PER_SLOT, MacroBindings, MacroRecord, Marker, Name, SLOT_COUNT, Slot};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -118,6 +118,16 @@ pub struct Contents {
     pub active: Option<usize>,
     /// `None`: an empty slot, or one that was not asked for.
     pub slots: [Option<Kept>; SLOT_COUNT],
+}
+
+/// Whether a macro of any profile on the controller repeats without end. `all`: the reply to `profile get
+/// all`. It has the records of the macros also with the switch at BT, where [`Contents`] has none.
+pub fn any_endless(all: &Value) -> bool {
+    let endless = |s: &Value| {
+        Marker::deserialize(&s["marker"]).is_ok_and(Marker::is_enabled)
+            && MacroBindings::deserialize(&s["macros"]).is_ok_and(|m| m.any_endless())
+    };
+    all["slots"].as_array().is_some_and(|slots| slots.iter().any(endless))
 }
 
 /// Reads profiles with the steps of their macros: start with the reply to `profile get all`, send

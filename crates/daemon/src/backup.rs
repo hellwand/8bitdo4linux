@@ -8,7 +8,8 @@ use std::time::SystemTime;
 
 use clap::Args;
 use eightbitdo_proto::backup::{Backup, Restore, Store, quoted};
-use eightbitdo_proto::kept::{Kept, Reading};
+use eightbitdo_proto::kept::{Kept, Reading, any_endless};
+use eightbitdo_proto::profile::STOP_ENDLESS;
 use nix::errno::Errno;
 use nix::fcntl::{AT_FDCWD, RenameFlags, renameat2};
 
@@ -52,8 +53,8 @@ fn args(words: &[&str]) -> Vec<String> {
 }
 
 /// Reads all that belongs into a backup. Also returns the id of the controller, for all that follows: without
-/// one the daemon takes whichever is there.
-fn read(socket: &Path, device: Option<&str>) -> Result<(Backup, String), String> {
+/// one the daemon takes whichever is there. And whether a macro on it repeats without end.
+fn read(socket: &Path, device: Option<&str>) -> Result<(Backup, String, bool), String> {
     let status = request(socket, args(&["status"]), None, false)?;
     let all = status["devices"].as_array().map_or(&[][..], Vec::as_slice);
     let d = match (device, all) {
@@ -64,13 +65,14 @@ fn read(socket: &Path, device: Option<&str>) -> Result<(Backup, String), String>
     };
     let id = d["id"].as_str().ok_or("the controller has no id")?;
     let call = |a| request(socket, a, Some(id), true);
-    let reading = Reading::start(&call(args(&["profile", "get", "all"]))?, None)?;
+    let all = call(args(&["profile", "get", "all"]))?;
+    let reading = Reading::start(&all, None)?;
     let steps = reading.commands().into_iter().map(call).collect::<Result<Vec<_>, _>>()?;
     let contents = reading.finish(&steps)?;
     let led = call(args(&["settings", "led", "get"]))?;
     let model = d["model"].as_str().unwrap_or_default();
     let b = Backup::new(contents, &led, model, d["firmware"].as_str(), SystemTime::now())?;
-    Ok((b, id.to_owned()))
+    Ok((b, id.to_owned(), any_endless(&all)))
 }
 
 /// Writes a new file: all of it or nothing, and never over another one.
@@ -130,7 +132,7 @@ pub fn backup(socket: &Path, a: BackupArgs) -> Result<(), String> {
     if a.file.symlink_metadata().is_ok() {
         return Err(with_path(&a.file)(io::ErrorKind::AlreadyExists.into()));
     }
-    let (b, _) = read(socket, a.device.as_deref())?;
+    let (b, ..) = read(socket, a.device.as_deref())?;
     b.check().map_err(|e| format!("nothing was saved, because this could not be restored: {e}"))?;
     write_new(&a.file, &b.to_text()).map_err(with_path(&a.file))?;
     println!("saved the profiles for {} to {}", b.store.text(), a.file.display());
@@ -171,9 +173,12 @@ fn keep_copy(now: &Backup) -> Result<PathBuf, String> {
 pub fn restore(socket: &Path, a: RestoreArgs) -> Result<(), String> {
     let file = File::open(&a.file).map_err(with_path(&a.file))?;
     let file = Backup::read(file).map_err(|e| format!("{}: {e}", a.file.display()))?;
-    let (now, device) = read(socket, a.device.as_deref())?;
+    let (now, device, endless) = read(socket, a.device.as_deref())?;
     let plan = Restore::new(&now, &file)?;
     show(&now, &file, &plan);
+    if endless && plan.changed.contains(&true) {
+        println!("{STOP_ENDLESS}");
+    }
     let other = now.store != file.store;
     if other {
         println!(

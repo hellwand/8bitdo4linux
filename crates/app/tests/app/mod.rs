@@ -4,7 +4,7 @@ use adw::prelude::*;
 use eightbitdo_proto::profile::Slot;
 use eightbitdo4linux_app::{client, commands, library, model, ui};
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
@@ -35,6 +35,23 @@ pub fn find_in<T: IsA<gtk::Widget>>(w: &gtk::Widget, f: impl Fn(&T) -> bool) -> 
         None
     }
     walk(w, &f)
+}
+
+/// Chooses a file in the window that asks for one.
+#[allow(deprecated, dead_code)]
+pub fn choose_file(path: &Path) {
+    pump(1000);
+    let all = gtk::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<gtk::FileChooserDialog>().ok());
+    let d = all.into_iter().find(|d| d.is_visible()).expect("a window to choose a file");
+    if d.action() == gtk::FileChooserAction::Save {
+        d.set_current_folder(Some(&gtk::gio::File::for_path(path.parent().unwrap()))).unwrap();
+        d.set_current_name(path.file_name().unwrap().to_str().unwrap());
+    } else {
+        d.set_file(&gtk::gio::File::for_path(path)).unwrap();
+    }
+    pump(1000);
+    d.response(gtk::ResponseType::Accept);
+    pump(2500);
 }
 
 pub struct App {

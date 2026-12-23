@@ -18,7 +18,7 @@ use eightbitdo_proto::kept::Kept;
 use eightbitdo_proto::macros::{MacroFile, MacroUpload};
 use eightbitdo_proto::profile::{
     BUTTON_COUNT, Button, GamepadMode, LedEffect, MacroBindings, MacroRecord, MotionMethod, MotionTarget, Name, Output,
-    Rumble, Slot, feature, is_endless,
+    Rumble, STOP_ENDLESS, Slot, feature, is_endless,
 };
 use gtk::{gio, glib};
 use serde_json::Value;
@@ -2073,12 +2073,11 @@ fn confirm_keep(
     // After a deletion it can go on with the next profile that has macros.
     let endless = |n: usize| {
         let held = ctl.known.slot(n).and_then(Result::ok).flatten();
-        held.is_some_and(|s| s.macros.used().iter().any(|(_, r)| is_endless(r.cycles_num)))
+        held.is_some_and(|s| s.macros.any_endless())
     };
     let mut body = body.to_owned();
     if (0..3).any(|n| keep.slot.is_none_or(|slot| slot == n) && endless(n)) {
-        body +=
-            "\n\nOne of the macros repeats without end. If it is playing now, press its button again to stop it first.";
+        body += &format!("\n\n{STOP_ENDLESS}");
     }
     let (c, k) = (ctl.clone(), keep.clone());
     let d = confirm_dialog(&ctl.window, heading, &body, action, true, move || k.run(&c, then.clone()));

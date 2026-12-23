@@ -6,7 +6,7 @@
 mod app;
 
 use adw::prelude::*;
-use app::{App, find_in, pump};
+use app::{App, choose_file, find_in, pump};
 use eightbitdo_proto::macros::{MacroFile, MacroStep, MacroUpload};
 use eightbitdo_proto::profile::{ENDLESS, Output, is_endless};
 use eightbitdo4linux_app::commands;
@@ -94,4 +94,26 @@ fn a_macro_without_end_stays_one() {
     app.section("maintenance");
     app.click("Reset\u{2026}");
     assert!(app.answer("cancel").contains(hint));
+
+    // Restoring a backup pauses it, and writes the steps under it.
+    let file = std::env::temp_dir().join(format!("8bd-ui-endless-{}.json", std::process::id()));
+    app.click("Back Up\u{2026}");
+    choose_file(&file);
+    let restore = || {
+        pump(1500);
+        app.click("Restore\u{2026}");
+        choose_file(&file);
+        let text = app.answer("cancel");
+        assert!(text.starts_with("Restore this backup?"), "{text}");
+        text.contains(hint)
+    };
+    assert!(!restore(), "no profile is written");
+    app.request(commands::settings_set(1, &serde_json::json!({"sticks": {"left_start": 44}})));
+    assert!(restore(), "also if it is in another profile than the one that is written");
+    app.request(["mock", "switch"].map(str::to_owned).to_vec());
+    assert!(restore(), "also at BT, where the macros cannot be read");
+    app.request(["mock", "switch"].map(str::to_owned).to_vec());
+    app.request(commands::profile_delete(0));
+    assert!(!restore(), "only the backup has such a macro");
+    std::fs::remove_file(&file).unwrap();
 }

@@ -6,13 +6,13 @@
 mod app;
 
 use adw::prelude::*;
-use app::{App, find_in, pump};
+use app::{App, choose_file, find_in, pump};
 use eightbitdo_proto::backup::Backup;
 use eightbitdo_proto::kept::copy_without_macros;
 use eightbitdo_proto::macros::{MacroFile, MacroStep, MacroUpload};
 use eightbitdo_proto::profile::{LedEffect, MacroRecord, Output, Slot};
 use eightbitdo4linux_app::{commands, library};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 fn mock(app: &App, args: &[&str]) {
     app.request(args.iter().map(|a| a.to_string()).collect());
@@ -23,23 +23,6 @@ fn upload(app: &App, slot: u8, index: u8, n: usize) {
     let file = MacroFile { cycles: 1, interval_ms: 0, steps: vec![step; n] };
     let name = format!("Jump {n}");
     app.request(commands::macro_upload(&MacroUpload { slot, index, name, trigger: Output::P1, file }));
-}
-
-/// Chooses a file in the window that asks for one.
-#[allow(deprecated)]
-fn choose(path: &Path) {
-    pump(1000);
-    let all = gtk::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<gtk::FileChooserDialog>().ok());
-    let d = all.into_iter().find(|d| d.is_visible()).expect("a window to choose a file");
-    if d.action() == gtk::FileChooserAction::Save {
-        d.set_current_folder(Some(&gtk::gio::File::for_path(path.parent().unwrap()))).unwrap();
-        d.set_current_name(path.file_name().unwrap().to_str().unwrap());
-    } else {
-        d.set_file(&gtk::gio::File::for_path(path)).unwrap();
-    }
-    pump(1000);
-    d.response(gtk::ResponseType::Accept);
-    pump(2500);
 }
 
 /// The rows of the open question: title and text.
@@ -70,7 +53,7 @@ fn the_whole_controller_is_saved_and_restored() {
     pump(1500);
     app.section("maintenance");
     app.click("Back Up\u{2026}");
-    choose(&file);
+    choose_file(&file);
     assert!(app.says("Backup saved."));
     let b = Backup::read(std::fs::File::open(&file).unwrap()).unwrap();
     assert_eq!((b.active, b.firmware.as_deref(), b.missing().len()), (Some(0), Some("1.10"), 0));
@@ -87,7 +70,7 @@ fn the_whole_controller_is_saved_and_restored() {
     app.request(commands::led_set(LedEffect::Off));
     pump(2500);
     app.click("Restore\u{2026}");
-    choose(&file);
+    choose_file(&file);
     let want = [
         "Profile 1: \"GTA\" with 2 macros is replaced by \"GTA\" with 2 macros",
         "Profile 2: Empty now, gets \"Racing\"",
@@ -102,7 +85,7 @@ fn the_whole_controller_is_saved_and_restored() {
     app.answer("cancel");
     assert_eq!(app.controller(), now);
     app.click("Restore\u{2026}");
-    choose(&file);
+    choose_file(&file);
     app.request(commands::settings_set(0, &serde_json::json!({"sticks": {"left_start": 50}})));
     let now = app.controller();
     app.answer("go");
@@ -113,7 +96,7 @@ fn the_whole_controller_is_saved_and_restored() {
 
     // The first profile is refused: nobody knows whether some of it got through.
     app.click("Restore\u{2026}");
-    choose(&file);
+    choose_file(&file);
     mock(&app, &["mock", "cut", "1"]);
     app.answer("go");
     let text = app.answer("close");
@@ -123,7 +106,7 @@ fn the_whole_controller_is_saved_and_restored() {
 
     // It breaks off at the second macro of the first profile.
     app.click("Restore\u{2026}");
-    choose(&file);
+    choose_file(&file);
     mock(&app, &["mock", "cut", "4"]);
     app.answer("go");
     let text = app.answer("close");
@@ -139,7 +122,7 @@ fn the_whole_controller_is_saved_and_restored() {
     mock(&app, &["mock", "cut", "off"]);
     pump(1500);
     app.click("Restore\u{2026}");
-    choose(&file);
+    choose_file(&file);
     app.answer("go");
     assert!(app.says("Backup restored."));
     assert_eq!([profile(&app, 0), profile(&app, 1)], before);
@@ -156,14 +139,14 @@ fn the_whole_controller_is_saved_and_restored() {
     app.request(commands::settings_set(0, &serde_json::json!({"sticks": {"left_start": 50}})));
     pump(1500);
     app.click("Restore\u{2026}");
-    choose(&file);
+    choose_file(&file);
     let lost = "\nThese macros will be lost and cannot be copied: Jump 3, Jump 4\n";
     assert!(rows(&app)[0].contains(lost), "{:?}", rows(&app)[0]);
     app.answer("cancel");
     app.request(commands::profile_delete(0));
     pump(1500);
     app.click("Restore\u{2026}");
-    choose(&file);
+    choose_file(&file);
     assert_eq!(rows(&app)[0], "Profile 1: Empty now, gets \"GTA\" with 2 macros\nWithout these macros: Jump 3, Jump 4");
     let text = app.answer("cancel");
     assert!(text.contains("the switch on the controller is at the position for Bluetooth"), "{text}");
@@ -173,7 +156,7 @@ fn the_whole_controller_is_saved_and_restored() {
     let text = std::fs::read(&file).unwrap();
     std::fs::write(&file, &text[..text.len() / 2]).unwrap();
     app.click("Restore\u{2026}");
-    choose(&file);
+    choose_file(&file);
     let text = app.answer("close");
     assert!(text.starts_with("This file cannot be restored"), "{text}");
     std::fs::remove_file(&file).unwrap();

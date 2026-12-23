@@ -8,7 +8,8 @@ use crate::model;
 use crate::pages::{MACROS_NEED_24G, confirm_dialog, group, problem_dialog};
 use adw::prelude::*;
 use eightbitdo_proto::backup::{Backup, Restore, Store};
-use eightbitdo_proto::kept::{Contents, Kept, Reading};
+use eightbitdo_proto::kept::{Contents, Kept, Reading, any_endless};
+use eightbitdo_proto::profile::STOP_ENDLESS;
 use gtk::{gio, glib};
 use serde_json::Value;
 use std::rc::Rc;
@@ -219,6 +220,9 @@ fn ask(ctl: &Rc<Ctl>, file: Backup) {
         }
         if now.store == Store::Bluetooth && !file.slots.iter().flatten().all(|k| k.slot.macros.used().is_empty()) {
             body += &format!(" The macros would be left out. {MACROS_NEED_24G}");
+        }
+        if plan.changed.contains(&true) && any_endless(&seen[0]) {
+            body += &format!("\n\n{STOP_ENDLESS}");
         }
         let c = ctl.clone();
         let d = confirm_dialog(&ctl.window, "Restore this backup?", &body, "Restore", true, move || {

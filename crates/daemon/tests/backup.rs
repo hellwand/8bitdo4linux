@@ -5,7 +5,7 @@
 mod mock;
 
 use eightbitdo_proto::macros::{MacroFile, MacroStep, MacroUpload};
-use eightbitdo_proto::profile::Output;
+use eightbitdo_proto::profile::{ENDLESS, Output, STOP_ENDLESS};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -191,8 +191,8 @@ fn an_interrupted_restore_says_what_is_done_and_can_be_repeated() {
             let empty = p["slots"][b]["marker"] != 0x2020_0911;
             let has = |i: usize| macros[i]["max_steps"] != 0;
             match (b, n) {
-                (0, 3) => assert!(!empty && !has(0) && !has(2) && macros[0]["cycles_num"] == 1, "{n}: {macros}"),
-                (0, 4) => assert!(!empty && has(0) && !has(2) && macros[2]["cycles_num"] == 1, "{n}: {macros}"),
+                (0, 3) => assert!(!empty && !has(0) && !has(2) && macros[0]["cycles_num"] == ENDLESS, "{n}: {macros}"),
+                (0, 4) => assert!(!empty && has(0) && !has(2) && macros[2]["cycles_num"] == ENDLESS, "{n}: {macros}"),
                 (0, 2) | (1, 6) => assert!(empty, "{n}"),
                 _ => {}
             }
@@ -233,6 +233,24 @@ fn bluetooth_leaves_the_macros_out_and_says_so() {
     c.ask(&["mock", "switch"]);
     let text = c.ok(&["restore", "bt.json", "--dry-run"]);
     assert!(text.contains("for Bluetooth, but the switch on the controller is at the one for 2.4 GHz"), "{text}");
+}
+
+/// Why: a macro without end that is playing goes on in the steps that a restore writes or erases.
+#[test]
+fn a_restore_asks_to_stop_a_macro_without_end() {
+    let c = Controller::new("endless");
+    c.upload(0, 0, 3);
+    c.ok(&["backup", "all.json"]);
+    let asks = || c.ok(&["restore", "all.json", "--dry-run"]).contains(STOP_ENDLESS);
+    assert!(!asks(), "no profile is written");
+    // Whichever profile is written, and also at BT, where the macros cannot be read.
+    c.ask(&["settings", "set", "1", r#"{"sticks":{"left_start":44}}"#]);
+    assert!(asks());
+    c.ask(&["mock", "switch"]);
+    assert!(asks());
+    c.ask(&["mock", "switch"]);
+    c.ask(&["profile", "delete", "0"]);
+    assert!(!asks(), "only the backup has such a macro");
 }
 
 /// Why: another controller can take the place of the only one at any time. What is left of the restore must

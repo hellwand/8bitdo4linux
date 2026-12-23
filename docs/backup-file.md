@@ -37,7 +37,10 @@ places, start buttons and number of steps of the macros, and that the active slo
 
 Only commands of the [socket protocol](socket-protocol.md) are used, and only for slots that differ:
 
-1. `profile activate none`, so that no profile is used, and no macro played, while it is written.
+1. `profile activate none`, so that no profile is used while it is written. This does not stop a macro that is
+   playing: it stands still, and goes on in the new steps, or after an interruption in erased ones, which hold every
+   button down (from the code of firmware 1.10, not tried). So if a profile on the controller has a macro that repeats
+   without end, both programs say before that it has to be stopped with its button.
 2. For each slot, `profile delete` if it is empty in the file, otherwise:
    1. `profile set` with everything but the macros, with the marker of an empty slot. The marker is sent before the
       rest, so half of this write is an empty slot too.
