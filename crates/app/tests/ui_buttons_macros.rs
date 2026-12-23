@@ -45,6 +45,12 @@ fn shown(row: &adw::ComboRow) -> String {
     row.selected_item().and_downcast::<gtk::StringObject>().unwrap().string().into()
 }
 
+/// What follows the pointer over a widget.
+fn motion(w: &impl IsA<gtk::Widget>) -> gtk::EventControllerMotion {
+    let all = w.observe_controllers();
+    (0..all.n_items()).find_map(|i| all.item(i).and_downcast()).expect("follows the pointer")
+}
+
 fn choose(row: &adw::ComboRow, text: &str) {
     let m = row.model().unwrap();
     let at = (0..m.n_items()).find(|i| m.item(*i).and_downcast::<gtk::StringObject>().unwrap().string() == text);
@@ -93,6 +99,27 @@ fn a_macro_is_chosen_like_a_function_and_kept_without_a_button() {
 
     assert_eq!((shown(&p1).as_str(), p1.is_sensitive()), ("\"Jump\"", true));
     assert_eq!(share.model().unwrap().n_items() as usize, model::OUTPUT_CHOICES.len(), "Share starts no macro");
+
+    // Pointing at the row marks the button on the drawing, and the other way round. A greyed-out row
+    // would not be found under the pointer.
+    let art = view.ctl.buttons_art.borrow().as_ref().unwrap().0.clone();
+    let b = p1.compute_bounds(&win).unwrap();
+    let under = win.pick(f64::from(b.x() + 20.0), f64::from(b.y() + b.height() / 2.0), gtk::PickFlags::DEFAULT);
+    assert!(under.is_some_and(|w| w.is_ancestor(&p1)), "the row gets the pointer");
+    motion(&p1).emit_by_name::<()>("enter", &[&20.0, &10.0]);
+    assert_eq!(art.hovered(), Some(Button::P1));
+    motion(&p1).emit_by_name::<()>("leave", &[]);
+    assert_eq!(art.hovered(), None);
+    // The drawing shows the back now, where P1 is.
+    let (w, h) = (art.area.width(), art.area.height());
+    let mut spots = (0..h).step_by(4).flat_map(|y| (0..w).step_by(4).map(move |x| (x, y)));
+    let found = spots.any(|(x, y)| {
+        motion(&art.area).emit_by_name::<()>("motion", &[&f64::from(x), &f64::from(y)]);
+        art.hovered() == Some(Button::P1)
+    });
+    assert!(found && p1.has_css_class("button-hover") && !x.has_css_class("button-hover"));
+    motion(&art.area).emit_by_name::<()>("leave", &[]);
+    assert!(!p1.has_css_class("button-hover"));
 
     // The macro leaves its button at once, and Revert gives it back.
     choose(&x, "\"Jump\"");

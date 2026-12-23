@@ -598,6 +598,11 @@ impl Art {
         }
     }
 
+    /// The button drawn as hovered.
+    pub fn hovered(&self) -> Option<Button> {
+        self.st.borrow().hover
+    }
+
     /// Sets the selection without calling the callback.
     pub fn set_selected(&self, b: Option<Button>) {
         self.st.borrow_mut().selected = b;
