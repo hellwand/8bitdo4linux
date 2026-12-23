@@ -46,7 +46,7 @@ impl MacroLibrary {
         let group = group(
             "Macros on this computer",
             if in_profile {
-                "Add one to this profile, or choose it for a button on the Buttons page."
+                "Add one to this profile, or choose it for a button on the Buttons page. If you change one here, add it again: the copies in your profiles stay as they are."
             } else {
                 "Keep any number of macros here. To use one, open a profile and add it on the Macros page."
             },
@@ -165,7 +165,7 @@ impl MacroLibrary {
     pub fn save(self: &Rc<Self>, name: &str, file: &MacroFile) {
         let saved = library::save_macro(&library::macro_dir(), name, file);
         self.toast(&match &saved {
-            Ok(()) => format!("Saved \"{name}\" to this computer."),
+            Ok(name) => format!("Saved \"{name}\" to this computer."),
             Err(m) => m.clone(),
         });
         self.refresh();

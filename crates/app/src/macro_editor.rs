@@ -770,7 +770,7 @@ impl Editor {
                 };
                 l.refresh();
                 return match saved {
-                    Ok(()) => {
+                    Ok(name) => {
                         l.toast(&format!("Saved \"{name}\" to this computer."));
                         self.close();
                     }

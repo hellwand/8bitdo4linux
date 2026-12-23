@@ -138,12 +138,12 @@ pub fn list(dir: &Path) -> (Vec<Entry>, usize) {
     (out, bad)
 }
 
-/// `stem.ext` in `dir`, or `stem-2.ext` and so on if that is taken.
-fn free_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
-    let mut p = dir.join(format!("{stem}.{ext}"));
+/// `stem.json` in `dir`, or `stem-2.json` and so on if that is taken.
+fn free_path(dir: &Path, stem: &str) -> PathBuf {
+    let mut p = dir.join(format!("{stem}.json"));
     let mut n = 2;
     while p.exists() {
-        p = dir.join(format!("{stem}-{n}.{ext}"));
+        p = dir.join(format!("{stem}-{n}.json"));
         n += 1;
     }
     p
@@ -176,7 +176,7 @@ pub fn write(e: &Entry) -> Result<(), String> {
 /// Saves a profile as a new library file and returns its path.
 pub fn save(dir: &Path, slot: &Slot, steps: &Steps, saved: &str) -> Result<PathBuf, String> {
     create_dir(dir)?;
-    let path = free_path(dir, &stem(&slot.name.text().unwrap_or_default()), "json");
+    let path = free_path(dir, &stem(&slot.name.text().unwrap_or_default()));
     let e = Entry { path, slot: slot.clone(), steps: steps.clone(), saved: Some(saved.to_owned()) };
     write(&e)?;
     Ok(e.path)
@@ -240,13 +240,22 @@ pub fn macro_dir() -> PathBuf {
 
 /// The name of a macro file: that of the file, cut to what the controller takes.
 pub fn macro_name(path: &Path) -> String {
-    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    cut(&path.file_stem().unwrap_or_default().to_string_lossy(), 16)
+}
+
+/// The start of a text, at most `max` UTF-16 units.
+fn cut(text: &str, max: usize) -> String {
     let mut units = 0;
     let fits = |c: &char| {
         units += c.len_utf16();
-        units <= 16
+        units <= max
     };
-    stem.chars().take_while(fits).collect()
+    text.chars().take_while(fits).collect()
+}
+
+/// Reads a macro file; `None` if it is gone or holds no macro.
+pub fn read_macro(path: &Path) -> Option<MacroFile> {
+    MacroFile::parse_ini(&std::fs::read(path).ok()?).ok().filter(|f| !f.steps.is_empty())
 }
 
 /// All macros in `dir`, sorted by name. Files that cannot be read are skipped and counted.
@@ -257,9 +266,9 @@ pub fn macros(dir: &Path) -> (Vec<Macro>, usize) {
         if !path.extension().is_some_and(|x| x.eq_ignore_ascii_case("ini")) {
             continue;
         }
-        match std::fs::read(&path).ok().and_then(|b| MacroFile::parse_ini(&b).ok()) {
-            Some(file) if !file.steps.is_empty() => out.push(Macro { name: macro_name(&path), path, file }),
-            _ => bad += 1,
+        match read_macro(&path) {
+            Some(file) => out.push(Macro { name: macro_name(&path), path, file }),
+            None => bad += 1,
         }
     }
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.path.cmp(&b.path)));
@@ -272,37 +281,50 @@ fn macro_stem(name: &str) -> String {
     if stem.is_empty() { "Macro".to_owned() } else { stem }
 }
 
+/// Writes a macro file, all of it or nothing: what is left of a new one would take its name.
 fn write_macro(path: &Path, file: &MacroFile) -> Result<(), String> {
-    gtk::glib::file_set_contents(path, &file.to_ini()).map_err(|e| format!("Cannot save the macro: {e}"))
+    let all_or_nothing = gtk::glib::FileSetContentsFlags::CONSISTENT;
+    gtk::glib::file_set_contents_full(path, &file.to_ini(), all_or_nothing, 0o666)
+        .map_err(|e| format!("Cannot save the macro: {e}"))
 }
 
-/// Saves a macro as a new file; the same one again, with the same name, stays one file.
-pub fn save_macro(dir: &Path, name: &str, file: &MacroFile) -> Result<(), String> {
+/// Saves a macro as a new file and returns the name it got: with a number if another one has the name.
+/// The same one again, with the same name, stays one file.
+pub fn save_macro(dir: &Path, name: &str, file: &MacroFile) -> Result<String, String> {
     create_dir(dir)?;
     let stem = macro_stem(name);
-    // Another one of that name got a number, see `free_path`.
-    let numbered = |s: &str| s.strip_prefix(&format!("{stem}-")).is_some_and(|n| n.parse::<u32>().is_ok());
-    let same = |m: &Macro| {
-        let s = m.path.file_stem().unwrap_or_default().to_string_lossy();
-        (s == stem.as_str() || numbered(&s)) && m.file.to_ini() == file.to_ini()
-    };
-    if macros(dir).0.iter().any(same) {
-        return Ok(());
+    let (mut path, mut n) = (dir.join(format!("{stem}.ini")), 1);
+    while path.exists() {
+        if read_macro(&path).is_some_and(|f| f.to_ini() == file.to_ini()) {
+            return Ok(macro_name(&path));
+        }
+        n += 1;
+        // The number must not be what `macro_name` cuts off.
+        let number = format!("-{n}");
+        path = dir.join(format!("{}{number}.ini", cut(&stem, 16 - number.len())));
     }
-    write_macro(&free_path(dir, &stem, "ini"), file)
+    write_macro(&path, file)?;
+    Ok(macro_name(&path))
 }
 
-/// Writes a changed macro back, under its new name.
-pub fn change_macro(m: &Macro, name: &str, file: &MacroFile) -> Result<(), String> {
+/// Writes a changed macro back, under its new name, and returns that.
+pub fn change_macro(m: &Macro, name: &str, file: &MacroFile) -> Result<String, String> {
     let mut path = m.path.clone();
     if name.trim() != m.name {
         path.set_file_name(format!("{}.ini", macro_stem(name)));
         if path.exists() {
             return Err("There is already a macro with this name on this computer.".to_owned());
         }
-        std::fs::rename(&m.path, &path).map_err(|e| format!("Cannot rename the macro: {e}"))?;
     }
-    write_macro(&path, file)
+    // The old file goes last: if anything fails, saving can be tried again.
+    write_macro(&path, file)?;
+    if path != m.path
+        && let Err(e) = std::fs::remove_file(&m.path)
+    {
+        let _ = std::fs::remove_file(&path);
+        return Err(format!("Cannot rename the macro: {e}"));
+    }
+    Ok(macro_name(&path))
 }
 
 #[cfg(test)]
@@ -423,6 +445,18 @@ mod tests {
         assert!(change_macro(&m, "Jump far", &file).is_err(), "would replace the other one");
         change_macro(&m, "Up/down", &file).unwrap();
         assert_eq!((names(), macros(&d).0[1].file.clone()), (vec!["Jump far".into(), "Up-down".into()], file.clone()));
+        // The write fails (the file name has no room for that of a temporary file): the macro is still there,
+        // and saving it can be tried again.
+        let m = macros(&d).0.remove(1);
+        assert!(change_macro(&m, &"x".repeat(245), &other).is_err());
+        assert_eq!((names(), macros(&d).1), (vec!["Jump far".into(), "Up-down".into()], 0));
+        assert_eq!(change_macro(&m, "Down", &other).unwrap(), "Down");
+        assert_eq!(names(), ["Down", "Jump far"]);
+        // The number of a second one is seen also behind a name of full length.
+        assert_eq!(save_macro(&d, "Sixteen letters!", &file).unwrap(), "Sixteen letters!");
+        for _ in 0..2 {
+            assert_eq!(save_macro(&d, "Sixteen letters!", &other).unwrap(), "Sixteen letter-2");
+        }
         // The controller takes 16 characters; a file can have a longer name, or another ending.
         std::fs::write(d.join("A very long name for a macro.INI"), file.to_ini()).unwrap();
         std::fs::write(d.join("broken.ini"), "x").unwrap();

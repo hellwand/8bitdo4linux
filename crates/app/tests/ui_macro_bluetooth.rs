@@ -24,7 +24,9 @@ fn at_bt_a_profile_goes_without_its_macros() {
     pump(2000);
 
     app.more("Profile 1: GTA", 0, 1);
-    assert!(app.shows("without its macros. Macros can only be read and saved while the switch"));
+    let text = app.answer("close");
+    assert!(text.starts_with("Saved without the macros"), "{text}");
+    assert!(text.contains("while the switch on the controller is at 2.4G"), "{text}");
     let e = library::list(&library::dir()).0.remove(0);
     assert!(e.slot.macros.used().is_empty());
 

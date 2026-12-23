@@ -452,16 +452,18 @@ struct ButtonsState {
 }
 
 impl ButtonsState {
-    /// The macros of the library to choose from: not those that the profile already has.
-    fn offered(&self) -> Vec<library::Macro> {
-        let m = self.macros.borrow();
-        let same = |r: &MacroRecord, l: &library::Macro| {
-            r.name.text().as_deref() == Some(&l.name)
+    /// The macros of the library to choose from: not those that the profile already has. The steps of those
+    /// on the controller are not known here.
+    fn offered(&self, ctl: &Ctl) -> Vec<library::Macro> {
+        let (m, file) = (self.macros.borrow(), ctl.entry());
+        let same = |i: usize, r: &MacroRecord, l: &library::Macro| {
+            file.as_ref().is_none_or(|e| e.steps[i] == l.file.steps)
+                && r.name.text().as_deref() == Some(&l.name)
                 && usize::from(r.max_steps) == l.file.steps.len()
                 && (r.cycles_num, r.interval_ms) == (l.file.cycles, l.file.interval_ms)
         };
         let all = self.library.borrow();
-        all.iter().filter(|l| !m.used().iter().any(|(_, r)| same(r, l))).cloned().collect()
+        all.iter().filter(|l| !m.used().iter().any(|(i, r)| same(*i, r, l))).cloned().collect()
     }
 }
 
@@ -711,13 +713,15 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
     // Refresh everything that shows the mapping.
     let refresh_all: Rc<dyn Fn()> = {
         let (st, page, art, choices, dots) = (st.clone(), page.clone(), art.clone(), choices.clone(), dots.clone());
+        let ctl = Rc::downgrade(ctl);
         Rc::new(move || {
+            let Some(ctl) = ctl.upgrade() else { return };
             let outs = *st.outputs.borrow();
             let mut changed = HashSet::new();
             let macros = *st.macros.borrow();
             let used: Vec<usize> = macros.used().into_iter().map(|(i, _)| i).collect();
             let names: Vec<String> = used.iter().map(|i| macro_entry(&macros, *i)).collect();
-            let library = st.offered();
+            let library = st.offered(&ctl);
             let library_names: Vec<String> = library.iter().map(|m| format!("\"{}\"", m.name)).collect();
             let added = page.added.borrow();
             for (i, b) in Button::ALL.iter().enumerate() {
@@ -870,7 +874,7 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
         c.connect_changed(move |i| {
             let (Some(ctl), Some(c)) = (ctl1.upgrade(), combo.upgrade()) else { return };
             let used: Vec<usize> = st1.macros.borrow().used().into_iter().map(|(i, _)| i).collect();
-            let new = i.checked_sub(c.first_of_library(used.len())).and_then(|n| st1.offered().into_iter().nth(n));
+            let new = i.checked_sub(c.first_of_library(used.len())).and_then(|n| st1.offered(&ctl).into_iter().nth(n));
             if let Some(o) = model::OUTPUT_CHOICES.get(i) {
                 st1.outputs.borrow_mut()[b.index()] = *o;
                 choose_macro(&ctl, &page1, &st1, b, None);
@@ -910,18 +914,26 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
             move |ctl| {
                 let (outs, m, added) = (*st2.outputs.borrow(), *st2.macros.borrow(), page2.added.borrow());
                 if !added.is_empty() && matches!(ctl.target, Target::Slot(_)) && !ctl.known.macros_allowed() {
-                    return Err(format!("{MACROS_NEED_24G} Set the switch to 2.4G, or choose something else."));
+                    return Err("Set the controller's switch to 2.4G to save macros.".to_owned());
                 }
+                // As they are now: they can be changed on the Macros page after they were chosen.
+                let read = |(b, m): &(Button, library::Macro)| {
+                    library::read_macro(&m.path).ok_or_else(|| {
+                        let button = model::button_short(*b);
+                        format!("Choose again for {button}: \"{}\" is not on this computer any more.", m.name)
+                    })
+                };
+                let files = added.iter().map(read).collect::<Result<Vec<_>, _>>()?;
                 let names: Vec<&str> = added.iter().map(|(_, m)| m.name.as_str()).collect();
                 let places = model::places(&m, &names).ok_or(macro_editor::FULL)?;
                 let mut cmds = vec![commands::settings_set(CURRENT_SLOT, &model::buttons_patch(&outs, &m))];
-                cmds.extend(added.iter().zip(places).map(|((b, m), i)| {
+                cmds.extend(added.iter().zip(files).zip(places).map(|(((b, m), file), i)| {
                     commands::macro_upload(&MacroUpload {
                         slot: ctl.slot() as u8,
                         index: i as u8,
                         name: m.name.clone(),
                         trigger: model::own_code(*b),
-                        file: m.file.clone(),
+                        file,
                     })
                 }));
                 Ok(cmds)
@@ -1794,6 +1806,13 @@ pub fn confirm_dialog(
     d
 }
 
+/// Says what went wrong where a message at the bottom would cut the text off: it has one line.
+fn problem_dialog(ctl: &Ctl, heading: &str, body: &str) {
+    let d = adw::MessageDialog::new(Some(&ctl.window), Some(heading), Some(body));
+    d.add_response("close", "Close");
+    d.present();
+}
+
 const NO_UNDO: &str = "Without a copy this cannot be undone.";
 
 /// "Keep a copy on this computer" in a question after which profiles of the controller are lost (#85).
@@ -1878,7 +1897,9 @@ impl KeepCopy {
                         then(ctl);
                     }
                 }
-                Err(m) => ctl.toast_lasting(&format!("The copy could not be saved, so nothing was changed. {m}")),
+                Err(m) => {
+                    problem_dialog(ctl, "Nothing was changed", &format!("The copy could not be saved.\n\nReason: {m}"))
+                }
             }
         });
     }
@@ -2393,12 +2414,17 @@ impl Library {
                 let r = all.first().ok_or("This profile is not on the controller any more.")?;
                 library::save(&library::dir(), &r.slot, &r.steps, &library::today())?;
                 let name = model::slot_name(slot, r.slot.name.text().as_deref());
-                Ok(match r.without_macros {
-                    false => format!("Saved \"{name}\" to this computer."),
-                    true => format!("Saved \"{name}\" to this computer, but without its macros. {MACROS_NEED_24G}"),
-                })
+                Ok((name, r.without_macros))
             });
-            ctl.toast(&saved.unwrap_or_else(|m| m));
+            match saved {
+                Ok((name, false)) => ctl.toast(&format!("Saved \"{name}\" to this computer.")),
+                Ok((name, true)) => problem_dialog(
+                    ctl,
+                    "Saved without the macros",
+                    &format!("\"{name}\" is on this computer now, but its macros are missing. {MACROS_NEED_24G}"),
+                ),
+                Err(m) => ctl.toast(&m),
+            }
             l.refresh();
         });
     }
@@ -2558,11 +2584,12 @@ fn put_on(ctl: &Rc<Ctl>, e: &library::Entry, slot: usize, done: impl Fn(&Rc<Ctl>
                 match res.iter().find_map(|r| r.as_ref().err()) {
                     // The profile is there, and shows which macros are not.
                     Some(e) if res.len() > 1 => {
-                        ctl.toast_lasting(&format!(
-                            "\"{name}\" is now profile {}, but not all of its macros could be saved. Put it on the controller again. {}",
+                        let text = format!(
+                            "\"{name}\" is now profile {}, but not all of its macros could be saved. Put it on the controller again.\n\nReason: {}",
                             slot + 1,
                             e.message()
-                        ));
+                        );
+                        problem_dialog(ctl, "Some macros are missing", &text);
                         ctl.load();
                     }
                     _ => {

@@ -46,9 +46,9 @@ fn what_is_lost_is_kept_first() {
     assert!(switch(&app).is_active());
     assert!(switch(&app).subtitle().is_some_and(|s| s.contains("With the macros")));
     app.answer("go");
-    assert!(app.says("The copy could not be saved, so nothing was changed."));
+    let text = app.answer("close");
+    assert!(text.starts_with("Nothing was changed The copy could not be saved."), "{text}");
     assert_eq!((slots(), kept()), (before.clone(), vec![]));
-    app.close_message();
 
     // The folder cannot be written: the same.
     let folder = library::dir();
@@ -56,9 +56,9 @@ fn what_is_lost_is_kept_first() {
     std::fs::write(&folder, "in the way").unwrap();
     app.more("Profile 1: GTA", 1, 0);
     app.answer("go");
-    assert!(app.says("The copy could not be saved, so nothing was changed."));
+    let text = app.answer("close");
+    assert!(text.starts_with("Nothing was changed The copy could not be saved."), "{text}");
     assert_eq!(slots(), before);
-    app.close_message();
     std::fs::remove_file(&folder).unwrap();
 
     // Copying over a profile. An empty slot has nothing to keep.

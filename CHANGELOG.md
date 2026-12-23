@@ -18,7 +18,8 @@ All notable changes to this project are documented in this file. The format foll
   a start button. The macro editor can save macros without a start button too (#84).
 - Macros on this computer: keep any number of macros next to the four of a profile. Create, edit, rename,
   import, export and delete them, also without a controller, and add one to a profile on its Macros page.
-  The Buttons page offers them too; Apply copies the chosen one into the profile if there is room (#86).
+  The Buttons page offers them too; Apply copies the chosen one, as it is then, into the profile if there is
+  room. If a name is taken, a new macro gets a number, and the message says so (#86).
 - Profiles on this computer keep their macros. Saving a profile from the controller reads them, putting
   it on the controller writes them, and they can be edited without a controller. If not all of them could
   be saved to the controller, the app says so and lists them as incomplete. Files of earlier versions

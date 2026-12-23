@@ -164,6 +164,7 @@ Any number of macros can be kept under "Macros on this computer", as `.ini` file
 `~/.local/share/8bitdo4linux/macros`. The list is on the Macros page of every profile, and below the profiles
 that are only on this computer, also without a controller. Add one to a profile there, or choose it for a button
 on the Buttons page: Apply then copies it into the profile, if one of the four places is free.
+The copies in your profiles stay as they are when you change a macro here: add it again to use the new version.
 
 The app does not update the controller's firmware. 8BitDo's own page <https://web.8bitdo.com> can do that
 on Linux too: open it in a Chromium-based browser and connect the controller with the cable. Use it for the

@@ -124,7 +124,8 @@ fn macros_go_between_the_computer_and_profiles() {
     app.request(["mock", "break", "0"].map(str::to_owned).to_vec());
     app.put(2);
     pump(5000);
-    assert!(app.says("not all of its macros could be saved"));
+    let text = app.answer("close");
+    assert!(text.contains("not all of its macros could be saved"), "{text}");
     assert_eq!((app.stored(2).macros.used().len(), app.stored(2).macros.incomplete().len()), (0, 2));
     app.back();
     assert!(app.shows("2 macros are incomplete"));

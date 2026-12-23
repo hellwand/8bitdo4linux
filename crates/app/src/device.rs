@@ -438,12 +438,14 @@ impl EditPage {
         if now == base {
             return;
         }
+        // Without the macros to be added: they find their place in the profile as it is now, and if there
+        // is none the page must still learn that one was deleted.
+        let added = self.added.take();
         ctl.show(base.clone());
         let mine = self.build_commands(ctl);
         ctl.show(now.clone());
-        let (Ok(mut mine), Some(unchanged)) = (mine, self.unchanged.borrow().clone()) else { return };
-        // The macros to be added find their place in the profile as it is now.
-        mine.retain(|c| c[0] != "macro");
+        *self.added.borrow_mut() = added;
+        let (Ok(mine), Some(unchanged)) = (mine, self.unchanged.borrow().clone()) else { return };
         let (Some(old), Some(mut new)) = (with_commands(&base, &unchanged), with_commands(&base, &mine)) else {
             return;
         };
