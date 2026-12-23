@@ -172,6 +172,9 @@ pub struct EditPage {
     pending: RefCell<Option<glib::SourceId>>,
 }
 
+/// The link went away while the controller showed settings that it had not saved.
+pub const FORGOTTEN: &str = "Controller disconnected before the last changes were saved. Check them.";
+
 /// Milliseconds from a change to its write while trying things out.
 const LIVE_PACE: u64 = 50;
 
@@ -495,7 +498,17 @@ impl Ctl {
 
     /// Takes over from the state whether everything is saved; an event older than the last reply
     /// does not count.
-    fn note_unsaved(self: &Rc<Self>, summary: &Value) {
+    fn note_unsaved(self: &Rc<Self>, summary: Option<&Value>) {
+        // Without a summary the daemon has met the controller anew, so quickly that the page is still
+        // open. Nobody saves those settings any more.
+        let Some(summary) = summary else {
+            if self.forgets() {
+                self.unsaved.set(Some(false));
+                self.recently_saved.set(false); // about an earlier change
+                self.toasts.add_toast(adw::Toast::builder().title(FORGOTTEN).timeout(0).build());
+            }
+            return;
+        };
         if matches!((self.known_rev.get(), commands::revision(summary)), (Some(k), Some(r)) if r < k) {
             return;
         }
@@ -878,14 +891,15 @@ impl Ctl {
             return go(self);
         }
         let lost_now: Vec<_> = self.edit_pages.borrow().iter().filter(|p| lost.contains(&p.key)).cloned().collect();
+        // Also with other pages to ask about: `go` could not read anything while the write runs.
+        if self.busy.get() && lost_now.iter().any(|p| p.saves_itself()) {
+            let c = self.clone();
+            glib::timeout_add_local_once(std::time::Duration::from_millis(100), move || c.guard(leave, go, cancel));
+            return;
+        }
         if let [page] = lost_now.as_slice()
             && page.saves_itself()
         {
-            if self.busy.get() {
-                let c = self.clone();
-                glib::timeout_add_local_once(std::time::Duration::from_millis(100), move || c.guard(leave, go, cancel));
-                return;
-            }
             cancel(self);
             page.cancel_write();
             return self.apply_page(page.clone(), |c, _| go(c));
@@ -1224,7 +1238,8 @@ impl Ctl {
             page.dirty.set(page.edits.get() != edits);
             ctl.update_chrome();
             if unverified {
-                ctl.toast("Saved, but reading the controller back did not confirm every value.");
+                let done = if ctl.forgets() { "Sent to the controller" } else { "Saved" };
+                ctl.toast(&format!("{done}, but reading the controller back did not confirm every value."));
             } else if !ctl.forgets() {
                 ctl.show_saved();
             }
@@ -1702,9 +1717,7 @@ impl DeviceView {
             connection_text(&d.connection).to_owned(),
             d.battery_percent.map_or_else(String::new, |_| format!("Battery {}", Battery::text(d))),
         );
-        if let Some(p) = &d.profiles {
-            self.ctl.note_unsaved(p);
-        }
+        self.ctl.note_unsaved(d.profiles.as_ref());
         self.ctl.refresh_status();
     }
 

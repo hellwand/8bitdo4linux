@@ -135,13 +135,33 @@ fn saving_neither_takes_the_focus_nor_drops_later_changes() {
             }
         }
     }
-    let commits = commits();
+    let (commits, saves) = (commits(), saves.get());
     let stored = get(0);
     assert_ne!(seen["rev"], json!(1), "the test needs events about the saves");
+
+    // The link changes before the commit, so quickly that the window never sees the controller gone:
+    // the daemon starts over without a summary. That change is lost, not saved.
+    scale.set_value(60.0);
+    pump(1000);
+    tell(&view);
+    assert!(view.ctl.forgets() && !view.ctl.busy.get(), "the test needs a change that is not saved yet");
+    let state = client::request(&path, 1, &["status".into()], &mut |_| {}).unwrap();
+    let mut anew = state["devices"][0].clone();
+    anew["profiles"] = Value::Null;
+    view.update(&serde_json::from_value(anew).unwrap(), false);
+    view.profiles_changed(None);
+    pump(1500);
+    let mut read = state["devices"][0].clone();
+    read["profiles"]["unsaved"] = json!(false);
+    view.update(&serde_json::from_value(read).unwrap(), false);
+    pump(300);
+    let says = |t| has_text(win.upcast_ref(), t);
+    let (lost, saved) = (says("before the last changes were saved"), says("Saved to the controller."));
     mock.kill().unwrap();
     mock.wait().unwrap();
+    assert!(lost && !saved, "a lost change is called saved: {lost} {saved}");
     assert!(kept, "the slider lost the focus or was locked");
-    assert_eq!(saves.get(), 2, "one write per change and no reading in between");
+    assert_eq!(saves, 2, "one write per change and no reading in between");
     assert_eq!(commits, 1, "one flash commit for both");
     assert_eq!(texts, ["not saved yet", "Saved to the controller."], "says honestly when it is saved");
     let shown = serde_json::from_value(stored.clone()).unwrap();

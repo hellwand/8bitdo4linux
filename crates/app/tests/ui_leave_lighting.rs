@@ -1,5 +1,6 @@
 //! GTK regression test: the Lighting page saves by itself, so switching the profile right after a
-//! change must write that change to the old profile and move on, without a "Discard?" dialog.
+//! change must write that change to the old profile and move on, without a "Discard?" dialog. With
+//! edits on another page too, the dialog waits for that write: the profile could not be read during it.
 //!
 //! Needs a display and the mock daemon; run it like `ui_unplug`.
 
@@ -17,16 +18,16 @@ fn pump(ms: u64) {
     }
 }
 
-fn find_scale(w: &gtk::Widget) -> Option<gtk::Scale> {
+fn find_scale(w: &gtk::Widget, upper: Option<f64>) -> Option<gtk::Scale> {
     if let Some(s) = w.downcast_ref::<gtk::Scale>()
         && s.is_mapped()
-        && s.adjustment().upper() == 255.0
+        && upper.is_none_or(|u| s.adjustment().upper() == u)
     {
         return Some(s.clone());
     }
     let mut c = w.first_child();
     while let Some(w) = c {
-        if let Some(s) = find_scale(&w) {
+        if let Some(s) = find_scale(&w, upper) {
             return Some(s);
         }
         c = w.next_sibling();
@@ -59,14 +60,40 @@ fn switching_the_profile_saves_a_fresh_lighting_change() {
     pump(2000);
     let (before0, before1) = (get(0), get(1));
 
-    find_scale(win.upcast_ref()).expect("brightness").set_value(40.0);
+    let brightness = || find_scale(win.upcast_ref(), Some(255.0)).expect("brightness");
+    brightness().set_value(40.0);
     pump(50);
     view.ctl.select_slot(1);
     let dialog = gtk::Window::list_toplevels().iter().any(|w| w.is::<adw::MessageDialog>());
     pump(3000);
     let after = (get(0) != before0, get(1) == before1, view.ctl.slot.get());
+
+    view.show("vibration");
+    pump(500);
+    let motor = find_scale(win.upcast_ref(), None).expect("a motor slider");
+    motor.set_value(if motor.value() > 2.0 { 1.0 } else { 5.0 });
+    view.show("lighting");
+    pump(500);
+    brightness().set_value(90.0);
+    let end = Instant::now() + Duration::from_secs(2);
+    while !view.ctl.busy.get() && Instant::now() < end {
+        pump(2);
+    }
+    assert!(view.ctl.busy.get(), "the test needs a running write");
+    view.ctl.select_slot(0);
+    let asked = || gtk::Window::list_toplevels().into_iter().find_map(|w| w.downcast::<adw::MessageDialog>().ok());
+    let end = Instant::now() + Duration::from_secs(5);
+    while asked().is_none() && Instant::now() < end {
+        pump(2);
+    }
+    asked().expect("the other page's edits are asked about").response("discard");
+    pump(3000);
+    let level =
+        |slot| eightbitdo4linux_app::model::Lighting::of(&serde_json::from_value(get(slot)).unwrap()).brightness();
+    let shown = (view.ctl.slot.get(), brightness().value(), level(0), level(1));
     mock.kill().unwrap();
     mock.wait().unwrap();
     assert!(!dialog, "asked about a page that saves by itself");
     assert_eq!(after, (true, true, 1), "written to the old profile only, then switched");
+    assert_eq!(shown, (0, 40.0, 40, 90), "the pages show the profile named in the header");
 }

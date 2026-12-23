@@ -94,6 +94,9 @@ Meanwhile `profiles.unsaved` of the state is `true`. The commit comes earlier wi
 commits, when the last connection subscribed with `watch` closes, and when the daemon is stopped with
 SIGTERM or SIGINT (these two also for `--no-commit`). A commit without an answer is sent again after 60 s.
 
+After a write that broke off (`device_error`) the working copy may hold half of it. The daemon then commits
+nothing by itself until another write has gone through; switching the controller off brings the old content back.
+
 - Every commit stores the whole working copy: also a profile switched with `profile activate` without
   `--persist`, which then stays active after power-off, and values somebody tried and forgot. To discard
   a value write the old one back.

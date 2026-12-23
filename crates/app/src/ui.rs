@@ -341,12 +341,8 @@ impl Ui {
                             );
                         } else if p.view.ctl.forgets() && st.is_some() {
                             // Without the daemon (`st`) it is not lost: the daemon saves when it ends.
-                            self.toasts.add_toast(
-                                adw::Toast::builder()
-                                    .title("Controller disconnected before the last changes were saved. Check them.")
-                                    .timeout(0)
-                                    .build(),
-                            );
+                            self.toasts
+                                .add_toast(adw::Toast::builder().title(crate::device::FORGOTTEN).timeout(0).build());
                         }
                         self.nav.pop_to_page(&self.nav.find_page("devices").expect("root page"));
                     }

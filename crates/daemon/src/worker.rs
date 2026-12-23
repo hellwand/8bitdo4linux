@@ -25,7 +25,7 @@ use nix::sys::socket::{AddressFamily, MsgFlags, NetlinkAddr, SockFlag, SockProto
 use crate::hidraw::{self, HidrawInfo};
 use crate::hub::Hub;
 use crate::model::{self, Model, Reading};
-use crate::ops::{self, HidrawTransport, Op, OpError, Outcome, Transport};
+use crate::ops::{self, HidrawTransport, Op, OpError, Outcome, Reached, Traced, Transport};
 use crate::smooth::median;
 use crate::state::{CalibrationState, Connection, DeviceState, PROTOCOL, ProfilesSummary, State};
 use crate::uhid::UhidBattery;
@@ -64,7 +64,7 @@ const ACTIVE_POLL_BACKOFF: Duration = Duration::from_secs(60);
 /// `settings set --live`: the commit follows this long after the last change, so that trying out
 /// colours is one flash erase and not one per change.
 const COMMIT_DELAY: Duration = Duration::from_secs(5);
-/// The next try after a write or commit without an answer.
+/// The next try after a commit without an answer.
 const COMMIT_BACKOFF: Duration = Duration::from_secs(60);
 /// A calibration session ends without saving if no `calibrate save` arrives within this time.
 const CALIBRATION_TIMEOUT: Duration = Duration::from_secs(120);
@@ -170,8 +170,11 @@ struct Dev {
     calibration: Option<Calibration>,
     /// The motors run because of a `rumble hold`: stop them at this instant.
     rumble_until: Option<Instant>,
-    /// The controller's working copy may differ from its flash (see [`Op::SettingsTry`]).
+    /// The controller's working copy has settings its flash does not have (see [`Op::SettingsTry`]).
     unsaved: bool,
+    /// The last write broke off: the working copy may hold half of it. Until a write goes through,
+    /// nothing is committed unasked; switched off, the controller has its old content back.
+    torn: bool,
     /// When to commit it; `None` with `unsaved`: only together with something else.
     commit_at: Option<Instant>,
 }
@@ -206,6 +209,7 @@ impl Dev {
             calibration: None,
             rumble_until: None,
             unsaved: false,
+            torn: false,
             commit_at: None,
         }
     }
@@ -294,10 +298,11 @@ impl Dev {
         let next_poll = self.next_poll;
         let res = self.exec(|d| {
             let known = d.image.take();
+            let t = &mut Traced { t, reached: Reached::Nothing };
             let mut out = ops::run(op, known.as_ref(), t, sink);
             // A write is planned against the working copy. If that holds the values already, nothing
             // was written, but they are not in the flash. (A reset does not tell whether it wrote.)
-            if d.unsaved
+            if (d.unsaved || d.torn)
                 && op.commits()
                 && matches!(&out, Ok(o) if !o.changed || *op == Op::Reset)
                 && *op != Op::SettingsCommit
@@ -305,7 +310,7 @@ impl Dev {
             {
                 out = Err(e);
             }
-            d.track_commit(op, &out, Instant::now());
+            d.track_commit(op, &out, t.reached, Instant::now());
             d.image = match &out {
                 Ok(o) if o.config.is_some() => o.config.clone(),
                 // The effect is not part of the configuration, and the active slot is always read.
@@ -352,20 +357,26 @@ impl Dev {
         }
     }
 
-    /// Keeps `unsaved` and `commit_at` in step with an operation. Every commit stores the whole
-    /// working copy, whatever wrote it.
-    fn track_commit(&mut self, op: &Op, out: &Result<Outcome, OpError>, now: Instant) {
+    /// Keeps `unsaved`, `torn` and `commit_at` in step with an operation. Every commit stores the
+    /// whole working copy, whatever wrote it.
+    fn track_commit(&mut self, op: &Op, out: &Result<Outcome, OpError>, reached: Reached, now: Instant) {
         let live = matches!(op, Op::SettingsTry { .. });
         match out {
-            Ok(o) if o.uncommitted => self.unsaved = true,
+            Ok(o) if o.uncommitted => (self.unsaved, self.torn) = (true, false),
             // Without the commit if the read-back failed.
             Ok(o) if o.result["persisted"] == false => {}
-            Ok(o) if op.commits() || live && o.changed => self.unsaved = false,
-            // It may have got as far as the working copy.
-            Err(e) if e.code == "device_error" && (op.commits() || live) => {
-                self.unsaved = true;
-                self.commit_at = Some(now + COMMIT_BACKOFF);
-            }
+            Ok(o) if op.commits() || live && o.changed => (self.unsaved, self.torn) = (false, false),
+            // Nothing to write, because the write that broke off had got there.
+            Ok(_) if live && self.torn => (self.unsaved, self.torn) = (true, false),
+            Err(_) if op.commits() || live => match reached {
+                Reached::Nothing => {}
+                Reached::WorkingCopy => (self.torn, self.commit_at) = (true, None),
+                Reached::Commit => {
+                    (self.unsaved, self.torn) = (true, false);
+                    self.commit_at = Some(now + COMMIT_BACKOFF);
+                }
+                Reached::Flash => (self.unsaved, self.torn) = (false, false),
+            },
             _ => {}
         }
         if !self.unsaved {
@@ -378,6 +389,11 @@ impl Dev {
     /// Is the commit of unsaved settings due?
     fn commit_due(&self, now: Instant) -> bool {
         self.calibration.is_none() && self.ready_at <= now && self.commit_at.is_some_and(|t| t <= now)
+    }
+
+    /// Is there something to commit when nobody is left to wait for?
+    fn savable(&self) -> bool {
+        self.unsaved && !self.torn
     }
 
     fn commit(&mut self) {
@@ -597,7 +613,7 @@ impl Worker {
                 }
                 Job::Op(job) => self.run_job(*job),
                 Job::Shutdown(done) => {
-                    self.devs.values_mut().filter(|d| d.unsaved).for_each(Dev::commit);
+                    self.devs.values_mut().filter(|d| d.savable()).for_each(Dev::commit);
                     self.publish();
                     let _ = done.send(());
                     // Nothing may be written after that commit; the process ends now.
@@ -786,7 +802,7 @@ impl Worker {
         let watched = self.hub.watched();
         let left = std::mem::replace(&mut self.watched, watched) && !watched;
         for d in self.devs.values_mut() {
-            if left && d.unsaved {
+            if left && d.savable() {
                 d.commit_at = Some(now);
             }
             if d.commit_due(now) {
@@ -1138,6 +1154,66 @@ mod tests {
         assert!(d.unsaved);
         d.run_op(&Op::ProfileActivate { slot: Some(0), persist: true }, &mut f, &mut |_, _, _| {}).unwrap();
         assert!(!d.unsaved && d.commit_at.is_none());
+    }
+
+    /// Why: a write that broke off leaves half a profile in the working copy. Committing that unasked
+    /// would destroy the good one in the flash, which a power cycle still brings back.
+    #[test]
+    fn a_write_that_broke_off_is_not_committed_unasked() {
+        let name = || Op::SettingsSet(0, serde_json::json!({"name": "Other", "hotwheel": {"speed": 3}}));
+        let requests = |op: &Op| {
+            let mut f = Fake::new(IMG_02);
+            test_dev().run_op(op, &mut f, &mut |_, _, _| {}).unwrap();
+            f.sent
+        };
+        for op in [name(), speed(3, false), speed(3, true)] {
+            let sent = requests(&op);
+            let write = sent.iter().position(|r| r[2] == 0x01).unwrap();
+            for (answers, torn) in [(1, false), (write, true), (write + 1, true)] {
+                let mut d = test_dev();
+                let mut f = Fake::new(IMG_02);
+                f.answers_left = Some(answers);
+                d.run_op(&op, &mut f, &mut |_, _, _| {}).unwrap_err();
+                assert_eq!((d.unsaved, d.torn, d.commit_at), (false, torn, None), "{op:?} after {answers} answers");
+                assert_eq!(f.flash, IMG_02);
+            }
+        }
+        // A colour tried out just before does not take the half along, however the app ends.
+        let mut w = test_worker();
+        let mut d = test_dev();
+        let mut f = Fake::new(IMG_02);
+        d.run_op(&speed(4, false), &mut f, &mut |_, _, _| {}).unwrap();
+        f.answers_left = Some(requests(&name()).iter().position(|r| r[2] == 0x01).unwrap());
+        d.run_op(&Op::ProfileDelete(0), &mut f, &mut |_, _, _| {}).unwrap_err();
+        assert!(d.unsaved && d.torn && !d.savable());
+        w.devs.insert("X".into(), d);
+        w.watched = true;
+        w.commit_due();
+        assert_eq!(w.devs["X"].commit_at, None);
+        // Trying the same again finds it in the working copy. It is not saved yet, and then it is.
+        for (op, saved) in [(speed(3, false), false), (name(), true)] {
+            let (mut d, mut f) = (test_dev(), Fake::new(IMG_02));
+            let write = requests(&op).iter().rposition(|r| r[2] == 0x01).unwrap();
+            f.answers_left = Some(write + 1);
+            d.run_op(&op, &mut f, &mut |_, _, _| {}).unwrap_err();
+            f.answers_left = None;
+            let r = d.run_op(&op, &mut f, &mut |_, _, _| {}).unwrap();
+            assert_eq!((&r["plan"], &r["saved"]), (&"empty".into(), &saved.into()));
+            assert_eq!((d.torn, d.commit_at.is_some(), f.flash == f.obj), (false, !saved, saved));
+        }
+    }
+
+    /// Why: the commit went through, only the read-back failed. Another one would be a needless erase.
+    #[test]
+    fn a_failed_read_back_after_the_commit_needs_no_second_one() {
+        let op = Op::SettingsSet(0, serde_json::json!({"hotwheel": {"speed": 3}}));
+        let (mut d, mut f) = (test_dev(), Fake::new(IMG_02));
+        d.run_op(&op, &mut f, &mut |_, _, _| {}).unwrap();
+        let commit = f.sent.iter().position(|r| r[2] == 0x06).unwrap();
+        let (mut d, mut f) = (test_dev(), Fake::new(IMG_02));
+        f.answers_left = Some(commit + 3);
+        d.run_op(&op, &mut f, &mut |_, _, _| {}).unwrap_err();
+        assert_eq!((d.unsaved, d.torn, d.commit_at, f.flash), (false, false, None, f.obj));
     }
 
     /// Why: the app is closed right after a change; nobody is left who would save it. Settings of the

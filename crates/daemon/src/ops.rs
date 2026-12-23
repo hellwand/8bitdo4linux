@@ -54,6 +54,41 @@ impl Transport for HidrawTransport {
     }
 }
 
+/// How far the writes of an operation got; it tells what a failure left behind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reached {
+    /// Nothing was written.
+    Nothing,
+    /// The working copy was written, maybe only in part, and no commit was sent for it.
+    WorkingCopy,
+    /// The commit was sent, but nothing says that it was done.
+    Commit,
+    /// The commit was acknowledged.
+    Flash,
+}
+
+/// A transport that notes how far the writes got.
+pub struct Traced<'a> {
+    pub t: &'a mut dyn Transport,
+    pub reached: Reached,
+}
+
+impl Transport for Traced<'_> {
+    fn send(&mut self, report: &[u8; 64]) -> io::Result<()> {
+        self.reached = match (report[2], report[3]) {
+            (0x01, 0) => Reached::WorkingCopy,
+            (0x06, 0) => Reached::Commit,
+            // Each request waits for the acknowledgement of the one before (see `execute`).
+            _ if self.reached == Reached::Commit => Reached::Flash,
+            _ => self.reached,
+        };
+        self.t.send(report)
+    }
+    fn recv(&mut self, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
+        self.t.recv(timeout)
+    }
+}
+
 /// A failed operation; `code` is a socket error code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpError {

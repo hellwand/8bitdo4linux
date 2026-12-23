@@ -23,7 +23,7 @@ pub struct Fake {
     /// Answer of `05 01` (byte 18): 1 = 2.4 GHz/USB position (bank 3).
     input_mode: u8,
     queue: VecDeque<Vec<u8>>,
-    sent: Vec<[u8; 64]>,
+    pub sent: Vec<[u8; 64]>,
     /// Answer this many requests, then go silent.
     pub answers_left: Option<usize>,
     /// Acknowledge writes but keep nothing (a broken flash).
