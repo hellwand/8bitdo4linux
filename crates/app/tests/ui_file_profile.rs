@@ -47,6 +47,22 @@ fn a_profile_on_this_computer_never_writes_to_the_controller() {
     s.set_value(40.0);
     pump(1500);
     assert_ne!(file(), saved, "the brightness is");
+    // The picture follows a drag on a color wheel, not only its end; nobody else could show the color.
+    effect.set_selected(0);
+    pump(1000);
+    let drag = |w: &gtk::DrawingArea| {
+        let all = w.observe_controllers();
+        (0..all.n_items()).find_map(|i| all.item(i)?.downcast::<gtk::GestureDrag>().ok())
+    };
+    let wheel = drag(&app.find(|w| drag(w).is_some()).expect("a wheel")).unwrap();
+    let colors = |s: Slot| (s.dynamic, s.hotwheel);
+    let before = colors(file());
+    wheel.emit_by_name::<()>("drag-begin", &[&82.0, &82.0]);
+    wheel.emit_by_name::<()>("drag-update", &[&-80.0, &0.0]);
+    pump(1500);
+    assert_ne!(colors(file()), before, "still held");
+    wheel.emit_by_name::<()>("drag-end", &[&-80.0, &0.0]);
+    pump(1000);
     app.section("macros");
     assert!(app.shows("Macros need the controller"));
 

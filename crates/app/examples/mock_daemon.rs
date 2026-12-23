@@ -424,6 +424,7 @@ impl Mock {
                     return Err(bad("macro name longer than 16 characters"));
                 }
                 let allowed = [
+                    Output::Disabled,
                     Output::A,
                     Output::B,
                     Output::X,

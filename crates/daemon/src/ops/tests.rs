@@ -13,6 +13,7 @@ pub const IMG_02: &[u8] = include_bytes!("../../../proto/tests/fixtures/img_02_W
 const IMG_17: &[u8] = include_bytes!("../../../proto/tests/fixtures/img_17_R_972.bin");
 const JUMP_INI: &[u8] = include_bytes!("../../../proto/tests/fixtures/jump.ini");
 
+#[derive(Clone)]
 pub struct Fake {
     /// The working copy: what reads show and games feel.
     pub obj: [u8; OBJECT_LEN],
@@ -547,6 +548,109 @@ fn an_upload_that_breaks_off_anywhere_leaves_no_button_on_broken_steps() {
         }
         assert!(incomplete > 10, "{incomplete}");
     }
+}
+
+/// Why: the firmware looks at the first `total_cnt` records only, and an upload or a deletion rewrites that
+/// number while a record is hidden. Whatever is changed in a profile with a gap and an incomplete macro, and
+/// wherever it breaks off, the other macros must be found and have their steps. A profile of an earlier
+/// version, with the number of macros there, is repaired by the first write.
+#[test]
+fn the_other_macros_stay_playable_at_every_step() {
+    let step = |ms| macros::MacroStep { ms, keys: 0x10, trigger: 0, left_joy: 0x7F7F, right_joy: 0x7F7F };
+    // Every macro has its own steps, also the new one of the same index.
+    let file = |n: u16| MacroFile { cycles: 1, interval_ms: 0, steps: vec![step(n); 4 + usize::from(n)] };
+    let keys = [Output::P1, Output::P2, Output::P3, Output::P4];
+    let upload = |index: u8, n| {
+        let trigger = keys[usize::from(index)];
+        Op::MacroUpload(Box::new(MacroUpload { slot: 0, index, name: format!("m{n}"), trigger, file: file(n) }))
+    };
+    // 0 empty, 1 a macro, 2 incomplete, 3 a macro.
+    let start = |earlier: bool| {
+        let mut f = Fake::new(IMG_02);
+        for index in 0..4 {
+            run_op(&upload(index, u16::from(index)), &mut f).unwrap();
+        }
+        run_op(&Op::MacroDelete(0, 0), &mut f).unwrap();
+        f.drop_steps = true;
+        run_op(&upload(2, 9), &mut f).unwrap_err();
+        f.drop_steps = false;
+        if earlier {
+            f.obj[RecordKind::MacroFun.offset(0) + 4] = 2;
+            f.flash = f.obj;
+        }
+        f.sent.clear();
+        f
+    };
+    let mut ops: Vec<Op> = (0..4).map(|i| upload(i, 10 + u16::from(i))).collect();
+    ops.extend((1..4).map(|i| Op::MacroDelete(0, i)));
+    for (op, earlier) in ops.iter().flat_map(|op| [(op, false), (op, true)]) {
+        let own = match op {
+            Op::MacroUpload(up) => up.index,
+            Op::MacroDelete(_, index) => *index,
+            _ => unreachable!(),
+        };
+        let before = start(earlier);
+        assert_eq!(before.config().slots[0].macros.total_cnt, if earlier { 2 } else { 4 });
+        let check = |f: &Fake, at: &str| {
+            for image in [f.obj, f.flash] {
+                let m = Config::parse(&image).slots[0].macros;
+                for (j, r) in m.used() {
+                    // The deleted one with half a write, and all of an earlier version until the first one.
+                    if j != usize::from(own) && image != before.obj {
+                        assert!(j < usize::from(m.total_cnt), "{at}: macro {j} is not looked at");
+                    }
+                    if r.key_map != Output::Disabled {
+                        let steps = steps_from_wire(&f.macros[&(0, j as u8)][..usize::from(r.max_steps) * 10]);
+                        let new = j == usize::from(own) && steps == file(10 + j as u16).steps;
+                        assert!(new || steps == file(j as u16).steps, "{at}: macro {j} plays something else");
+                    }
+                }
+                for j in [1, 3].into_iter().filter(|j| *j != own) {
+                    assert!(m.records[usize::from(j)].is_used(), "{at}: macro {j} is gone");
+                    assert_eq!(m.records[usize::from(j)].key_map, keys[usize::from(j)]);
+                }
+                assert!(own == 2 || m.records[2].is_incomplete(), "{at}: nothing tells of the incomplete one");
+            }
+        };
+        let mut whole = before.clone();
+        run_op(op, &mut whole).unwrap();
+        check(&whole, "done");
+        let last = Config::parse(&whole.flash).slots[0].macros;
+        assert_eq!(last.total_cnt, if *op == Op::MacroDelete(0, 3) { 3 } else { 4 }, "{op:?}");
+        for (n, answer_lost) in (0..whole.sent.len()).flat_map(|n| [(n, false), (n, true)]) {
+            let mut f = before.clone();
+            (f.answers_left, f.answer_lost) = (Some(n), answer_lost);
+            run_op(op, &mut f).unwrap_err();
+            check(&f, &format!("{op:?}, earlier: {earlier}, {n} answers, the next one done: {answer_lost}"));
+        }
+    }
+}
+
+/// Why: the Buttons page sends the records of all macros with their buttons. If a macro was saved again or
+/// broke off in the meantime, the old record would play steps that are erased or belong to another macro.
+#[test]
+fn a_patch_cannot_put_a_button_back_on_old_steps() {
+    let mut f = Fake::new(IMG_02);
+    let file = MacroFile::parse_ini(JUMP_INI).unwrap();
+    let up = MacroUpload { slot: 0, index: 0, name: "jump".into(), trigger: Output::P1, file };
+    run_op(&Op::MacroUpload(Box::new(up.clone())), &mut f).unwrap();
+    let macros = f.config().slots[0].macros;
+    let patch = |key| {
+        let mut m = macros;
+        m.records[0].key_map = key;
+        Op::SettingsSet(0, json!({"macros": m}))
+    };
+    assert_eq!(run_op(&patch(Output::P2), &mut f).unwrap().result["verified"], true, "only the button");
+    f.drop_steps = true;
+    run_op(&Op::MacroUpload(Box::new(up)), &mut f).unwrap_err();
+    let before = f.obj;
+    let known = f.config();
+    for known in [None, Some(&known)] {
+        let e = run(&patch(Output::P2), known, &mut f, &mut |_, _, _| {}).unwrap_err();
+        assert!(e.code == "bad_args" && e.msg.contains("changed meanwhile"), "{e:?}");
+    }
+    assert_eq!(f.obj, before);
+    run_op(&Op::SettingsSet(0, json!({"sticks": {"left_start": 40}})), &mut f).unwrap();
 }
 
 /// Why: hiding the first macro takes two packets, its steps go with the first and its button with the

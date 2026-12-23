@@ -397,8 +397,17 @@ pub fn merge_edits(base: &Value, mine: &Value, theirs: &mut Value) {
 }
 
 /// After [`merge_edits`]: a button chosen for a macro here is taken from a macro that got it
-/// elsewhere meanwhile, as in [`bind_macro`]. The merge looks at one macro at a time.
-pub fn keep_chosen_buttons(base: &MacroBindings, mine: &MacroBindings, merged: &mut MacroBindings) {
+/// elsewhere meanwhile, as in [`bind_macro`]. The merge looks at one macro at a time. `now`: what the
+/// controller has. A macro that is deleted or incomplete there gets no button.
+pub fn keep_chosen_buttons(
+    base: &MacroBindings,
+    mine: &MacroBindings,
+    now: &MacroBindings,
+    merged: &mut MacroBindings,
+) {
+    for (r, now) in merged.records.iter_mut().zip(&now.records).filter(|(_, now)| !now.is_used()) {
+        *r = *now;
+    }
     for i in 0..merged.records.len() {
         let r = merged.records[i];
         if mine.records[i].key_map != base.records[i].key_map && r.key_map != Output::Disabled && r.is_used() {
@@ -1037,7 +1046,7 @@ mod tests {
             let mut merged = v(theirs);
             merge_edits(&v(&base), &v(&m), &mut merged);
             let mut merged: Slot = serde_json::from_value(merged).unwrap();
-            keep_chosen_buttons(&base.macros, &m.macros, &mut merged.macros);
+            keep_chosen_buttons(&base.macros, &m.macros, &theirs.macros, &mut merged.macros);
             let m = bindings(&merged);
             (m.records[0].key_map, m.records[1].key_map)
         };
@@ -1050,6 +1059,20 @@ mod tests {
         theirs.macros.records[0] = default_slot(0).macros.records[0];
         bind_macro(&mut theirs.macros, Button::X, Some(1));
         assert_eq!(merge(0, &theirs), (Output::Disabled, Output::X));
+        // Deleted there, it must not come back as an incomplete one either, and one whose saving broke off
+        // stays that: a button on it would do nothing.
+        for (left, incomplete) in [(MacroRecord::UNUSED, 0), (base.macros.records[0].hidden(), 1)] {
+            let mut m = base.clone();
+            bind_macro(&mut m.macros, Button::X, Some(0));
+            let mut theirs = base.clone();
+            theirs.macros.records[0] = left;
+            let mut merged = v(&theirs);
+            merge_edits(&v(&base), &v(&m), &mut merged);
+            let mut merged: Slot = serde_json::from_value(merged).unwrap();
+            keep_chosen_buttons(&base.macros, &m.macros, &theirs.macros, &mut merged.macros);
+            let m = bindings(&merged);
+            assert_eq!((m.records[0], m.incomplete().len()), (left, incomplete));
+        }
     }
 
     /// Why: a start button saved in the macro editor is the user's last word. Older unsaved choices on

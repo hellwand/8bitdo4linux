@@ -529,7 +529,7 @@ fn activate(t: &mut dyn Transport, slot: Option<u8>, persist: bool, sink: &mut S
     })
 }
 
-fn same_on_device(a: &Config, b: &Config) -> bool {
+pub fn same_on_device(a: &Config, b: &Config) -> bool {
     plan::diff(&a.to_bytes(), &b.to_bytes()) == Diff::Unchanged
 }
 
@@ -647,7 +647,16 @@ fn patched(c: &Config, n: usize, patch: &Value) -> Result<Slot, OpError> {
     }
     let mut v = serde_json::to_value(&c.slots[n]).map_err(|e| OpError { code: "internal", msg: e.to_string() })?;
     merge_patch(&mut v, patch);
-    serde_json::from_value(v).map_err(|e| OpError::bad_args(format!("the patch does not give a valid slot: {e}")))
+    let new: Slot = serde_json::from_value(v)
+        .map_err(|e| OpError::bad_args(format!("the patch does not give a valid slot: {e}")))?;
+    // A patch names all records of the macros. One made before another program changed them, or before an
+    // upload broke off, would put a button back on steps that are not there any more (see `upload_plan`).
+    let steps = |r: &MacroRecord| (r.max_steps, r.offset);
+    let mut records = c.slots[n].macros.records.iter().zip(&new.macros.records);
+    if patch.get("macros").is_some() && records.any(|(old, new)| new.is_used() && steps(old) != steps(new)) {
+        return Err(OpError::bad_args("the macros of this profile have changed meanwhile; read it again"));
+    }
+    Ok(new)
 }
 
 /// The records of slot `n` that `patch` names, as (offset, length), and the header (slot flags).

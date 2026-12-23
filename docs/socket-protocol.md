@@ -149,7 +149,8 @@ Rules for every device command:
   a query; a later drop (idle auto-off, the user) does not count.
 - `macro upload` and `macro read` get `bad_args` while the controller's switch is at BT (possible with the cable):
   see "Where macros are stored" in [profile-protocol.md](profile-protocol.md).
-- `bad_args` for slot/index/JSON/range violations, also for `settings set` on a slot without a profile.
+- `bad_args` for slot/index/JSON/range violations, also for `settings set` on a slot without a profile,
+  and if its `macros` name other steps than the controller has: a button must not end up on steps that are gone.
 - Long operations send `{"event":"progress","id":N,"phase":"write","done":12,"total":40}` before the
   response (`id` is the request's; phases: `read`, `write`, `write profile`, `write macro`,
   `verify`, `read macro`). Only plans with more than 4 requests report.

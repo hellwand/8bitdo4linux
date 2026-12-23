@@ -387,8 +387,8 @@ impl EditPage {
         let mut merged = json(&now);
         model::merge_edits(&json(&old), &json(&new), &mut merged);
         let Ok(mut profile) = serde_json::from_value::<Option<Slot>>(merged) else { return };
-        if let (Some(old), Some(new), Some(p)) = (&old.0, &new.0, &mut profile) {
-            model::keep_chosen_buttons(&old.macros, &new.macros, &mut p.macros);
+        if let (Some(old), Some(new), Some(now), Some(p)) = (&old.0, &new.0, &now.0, &mut profile) {
+            model::keep_chosen_buttons(&old.macros, &new.macros, &now.macros, &mut p.macros);
         }
         let led = if new.1 == old.1 { now.1 } else { new.1 };
 

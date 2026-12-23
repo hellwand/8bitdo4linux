@@ -381,7 +381,7 @@ impl Dev {
                 && let Ok(Outcome { config: Some(c), .. }) = &out
             {
                 d.relinked = false;
-                if d.flash.as_ref().is_some_and(|f| f.to_bytes() == c.to_bytes()) {
+                if d.flash.as_ref().is_some_and(|f| ops::same_on_device(f, c)) {
                     (d.unsaved, d.torn, d.commit_at) = (false, false, None);
                 }
             }
@@ -1528,6 +1528,29 @@ mod tests {
                 assert_eq!((commits(&f), f.flash == flash, f.bluetooth == bluetooth), (0, true, true));
                 assert_eq!({ f.obj }, *f.store(to));
             }
+        }
+    }
+
+    /// Why: opening a profile in the app activates it without a commit. After switching off, the old one is
+    /// active again; that difference must not make forgotten settings look as if they were still there.
+    #[test]
+    fn a_profile_activated_without_a_commit_does_not_hide_that_settings_are_gone() {
+        let read = Op::ProfileGet(ops::Which::All);
+        for off in [true, false] {
+            let (mut d, mut f) = (test_dev(), weak());
+            for op in [&Op::ProfileActivate { slot: Some(1), persist: false }, &read, &speed(3, false)] {
+                d.run_op(op, &mut f, &mut |_, _, _| {}).unwrap();
+            }
+            let mut w = test_worker();
+            w.devs.insert("X".into(), d);
+            w.forget_missing(&BTreeMap::new(), Instant::now());
+            if off {
+                f.restart(3);
+            }
+            let mut d = test_dev();
+            w.adopt(&mut d);
+            d.save(&mut f).unwrap();
+            assert_eq!((commits(&f), d.unsaved, f.obj == f.flash), (usize::from(!off), false, true), "off: {off}");
         }
     }
 
