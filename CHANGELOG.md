@@ -23,6 +23,9 @@ All notable changes to this project are documented in this file. The format foll
   it on the controller writes them, and they can be edited without a controller. If not all of them could
   be saved to the controller, the app says so and lists them as incomplete. Files of earlier versions
   still open (#86).
+- Reset, Delete and replacing a profile on the controller keep a copy of what is lost on this computer
+  first, with its macros. This is on by default. If the copy cannot be saved, nothing is changed, and a
+  copy that is already there is not saved twice (#85).
 - `macro delete <slot> <index>` in the CLI and the daemon.
 - The live input (`input`) also reports the pressed buttons and the time of each change.
 - Builds that are not a release show it: `0.1.5-dev (fc4d272)` instead of the plain version in the app,

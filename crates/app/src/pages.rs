@@ -1681,14 +1681,16 @@ fn maintenance(ctl: &Rc<Ctl>) -> gtk::Widget {
 }
 
 fn reset_dialog(ctl: &Rc<Ctl>) {
-    let c = ctl.clone();
-    confirm_dialog(
-        &ctl.window,
+    let keep = KeepCopy::new(ctl, None);
+    confirm_keep(
+        ctl,
+        keep,
         "Reset to defaults?",
-        "Reset all profiles, macros, motion and lighting? Stick calibration is not changed. This cannot be undone.",
+        &format!(
+            "Reset all profiles, macros, motion and lighting? Stick calibration is not changed. {NO_UNDO} The lighting effect belongs to the controller and is not in a copy."
+        ),
         "Reset",
-        true,
-        move || {
+        |c| {
             c.run("Resetting the controller", vec![commands::reset()], true, |ctl, res| match res.into_iter().next() {
                 Some(Ok(v)) => {
                     let msg = match commands::parse_reset(&v) {
@@ -1725,7 +1727,7 @@ pub fn confirm_dialog(
     action: &str,
     destructive: bool,
     on_yes: impl Fn() + 'static,
-) {
+) -> adw::MessageDialog {
     let d = adw::MessageDialog::new(Some(window), Some(heading), Some(body));
     d.add_response("cancel", "Cancel");
     d.add_response("go", action);
@@ -1741,6 +1743,111 @@ pub fn confirm_dialog(
         }
     });
     d.present();
+    d
+}
+
+const NO_UNDO: &str = "Without a copy this cannot be undone.";
+
+/// "Keep a copy on this computer" in a question after which profiles of the controller are lost (#85).
+#[derive(Clone)]
+struct KeepCopy {
+    row: adw::SwitchRow,
+    list: gtk::ListBox,
+    /// The slot that is lost, or all.
+    slot: Option<usize>,
+    /// What it held when the question was asked.
+    asked: Option<Result<Option<Slot>, String>>,
+}
+
+impl KeepCopy {
+    /// For a slot that gets another profile: the question is about two of them.
+    fn replaced(ctl: &Ctl, slot: usize) -> KeepCopy {
+        let keep = KeepCopy::new(ctl, Some(slot));
+        keep.row.set_title("Keep the replaced profile on this computer");
+        keep
+    }
+
+    fn new(ctl: &Ctl, slot: Option<usize>) -> KeepCopy {
+        let row = adw::SwitchRow::builder().title("Keep a copy on this computer").active(true).build();
+        let list = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).build();
+        list.append(&row);
+        let mut keep = KeepCopy { row, list, slot, asked: None };
+        keep.set_slot(ctl, slot);
+        keep
+    }
+
+    /// Hidden if there is no profile to lose.
+    fn set_slot(&mut self, ctl: &Ctl, slot: Option<usize>) {
+        self.slot = slot;
+        self.asked = slot.and_then(|n| ctl.known.slot(n));
+        let known = ctl.known.list.borrow();
+        let lost = known.iter().flat_map(|l| &l.slots).filter(|s| s.valid && slot.is_none_or(|n| n == s.slot));
+        let macros: Vec<u32> = lost.map(|s| s.macros).collect();
+        self.row.set_visible(!macros.is_empty());
+        self.row.set_subtitle(&match (macros.iter().any(|n| *n > 0), ctl.known.macros_allowed()) {
+            (false, _) => String::new(),
+            (true, true) => "With the macros. Reading them takes a few seconds.".to_owned(),
+            (true, false) => format!("Without the macros. {MACROS_NEED_24G}"),
+        });
+    }
+
+    /// Saves the copies if wanted, then runs `then`; not if one of them could not be saved, or if the slot
+    /// does not hold what the question was about any more.
+    fn run(&self, ctl: &Rc<Ctl>, then: impl FnOnce(&Rc<Ctl>) + 'static) {
+        let (slot, asked) = (self.slot, self.asked.clone());
+        let same = move |ctl: &Ctl| {
+            let same = slot.is_none_or(|n| asked.is_some() && ctl.known.slot(n) == asked);
+            if !same {
+                ctl.toast("This slot has changed meanwhile. Nothing was changed.");
+            }
+            same
+        };
+        if !same(ctl) {
+            return;
+        }
+        if !self.row.get_visible() || !self.row.is_active() {
+            return then(ctl);
+        }
+        let macros = ctl.known.macros_allowed();
+        read_profiles(ctl, self.slot, move |ctl, read| {
+            let kept = read.and_then(|all| {
+                // The switch was moved since the question promised them.
+                if macros && all.iter().any(|r| r.without_macros) {
+                    return Err(MACROS_NEED_24G.to_owned());
+                }
+                all.iter().try_for_each(|r| library::keep(&library::dir(), &r.slot, &r.steps, &library::today()))?;
+                Ok(all.len())
+            });
+            match kept {
+                Ok(n) => {
+                    match n {
+                        0 => {}
+                        1 => ctl.toast("A copy of the profile is on this computer."),
+                        _ => ctl.toast("Copies of the profiles are on this computer."),
+                    }
+                    ctl.notify_listeners();
+                    if same(ctl) {
+                        then(ctl);
+                    }
+                }
+                Err(m) => ctl.toast_lasting(&format!("The copy could not be saved, so nothing was changed. {m}")),
+            }
+        });
+    }
+}
+
+/// Asks before profiles of the controller are lost, and offers to keep a copy.
+fn confirm_keep(
+    ctl: &Rc<Ctl>,
+    keep: KeepCopy,
+    heading: &str,
+    body: &str,
+    action: &str,
+    then: impl Fn(&Rc<Ctl>) + Clone + 'static,
+) {
+    let (c, k) = (ctl.clone(), keep.clone());
+    let d = confirm_dialog(&ctl.window, heading, body, action, true, move || k.run(&c, then.clone()));
+    d.set_extra_child(Some(&keep.list));
 }
 
 fn report(ctl: &Rc<Ctl>, res: &[Result<Value, RpcError>], ok: &str) -> bool {
@@ -1933,9 +2040,13 @@ fn profiles(ctl: &Rc<Ctl>) -> gtk::Widget {
     // Hidden until the controller's list arrived: the rows' default state (every check, Set up and
     // Activate at once) is no state of any controller.
     g.set_visible(false);
-    let (g2, keep) = (g.clone(), lib.clone());
+    // Held here, the library lives as long as the page.
+    let (g2, lib2) = (g.clone(), lib.clone());
     ctl.listeners.borrow_mut().push(Box::new(move |ctl| {
-        let _lives_as_long_as_the_page = &keep;
+        // A copy may have been kept.
+        if lib2.group.is_mapped() {
+            lib2.refresh();
+        }
         let list = ctl.known.list.borrow();
         let Some(l) = list.as_ref() else { return };
         g2.set_visible(true);
@@ -2382,29 +2493,20 @@ fn put_on(ctl: &Rc<Ctl>, e: &library::Entry, slot: usize, done: impl Fn(&Rc<Ctl>
             });
         }
     };
-    let without = format!("Its macros stay on this computer. {MACROS_NEED_24G}");
+    let without = format!("They stay on this computer. {MACROS_NEED_24G}");
     if ctl.known.list.borrow().as_ref().and_then(|l| l.slots.get(slot)).is_some_and(|s| s.valid) {
-        let (c, asked) = (ctl.clone(), ctl.known.slot(slot));
-        let mut body = format!(
-            "Everything this slot holds is replaced by \"{}\", also its macros. Save it to this computer first if you want to keep it.",
-            e.name()
-        );
+        let mut body =
+            format!("Everything this slot holds is replaced by \"{}\", also its macros. {NO_UNDO}", e.name());
         if left_out {
-            body = format!("{body}\n\n{without}");
+            body = format!("{body}\n\n\"{}\" goes to the controller without its macros. {without}", e.name());
         }
-        confirm_dialog(
-            &ctl.window,
+        confirm_keep(
+            ctl,
+            KeepCopy::replaced(ctl, slot),
             &format!("Replace \"{}\"?", slot_titles(ctl)[slot]),
             &body,
             "Replace",
-            true,
-            move || {
-                if asked.is_some() && c.known.slot(slot) == asked {
-                    write();
-                } else {
-                    c.toast("This slot has changed meanwhile. Nothing was replaced.");
-                }
-            },
+            move |_| write(),
         );
     } else if left_out {
         let heading = format!("Put \"{}\" on the controller without its macros?", e.name());
@@ -2456,19 +2558,19 @@ fn rename_dialog(ctl: &Rc<Ctl>, slot: usize) {
 }
 
 fn delete_dialog(ctl: &Rc<Ctl>, slot: usize) {
-    let c = ctl.clone();
     let is_active = ctl.known.active() == Some(slot);
     let body = if is_active {
         format!(
-            "The profile and its settings are erased from the controller. It is the active profile, so the controller switches to \"{}\". This cannot be undone.",
+            "The profile and its settings are erased from the controller. It is the active profile, so the controller switches to \"{}\". {NO_UNDO}",
             model::NO_PROFILE
         )
     } else {
-        "The profile and its settings are erased from the controller. This cannot be undone.".to_owned()
+        format!("The profile and its settings are erased from the controller. {NO_UNDO}")
     };
     // The heading names the profile as the lists do ("Profile 1: GTA"), not only its number.
     let title = slot_titles(ctl).swap_remove(slot);
-    confirm_dialog(&ctl.window, &format!("Delete \"{title}\"?"), &body, "Delete", true, move || {
+    let keep = KeepCopy::new(ctl, Some(slot));
+    confirm_keep(ctl, keep, &format!("Delete \"{title}\"?"), &body, "Delete", move |c| {
         c.run("Deleting", vec![commands::profile_delete(slot)], true, |ctl, res| {
             if report(ctl, &res, "Profile deleted.") {
                 ctl.load();
@@ -2483,8 +2585,15 @@ fn copy_dialog(ctl: &Rc<Ctl>, src: usize) {
     titles.remove(src);
     let refs: Vec<&str> = titles.iter().map(String::as_str).collect();
     let combo = combo_row("Copy to profile", "", &refs);
-    let list = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).build();
-    list.append(&combo);
+    let keep = Rc::new(RefCell::new(KeepCopy::replaced(ctl, targets[0])));
+    let list = keep.borrow().list.clone();
+    list.prepend(&combo);
+    let (c, k, t) = (ctl.clone(), keep.clone(), targets.clone());
+    combo.connect_selected_notify(move |combo| {
+        if let Some(slot) = t.get(combo.selected() as usize) {
+            k.borrow_mut().set_slot(&c, Some(*slot));
+        }
+    });
     let d = adw::MessageDialog::new(
         Some(&ctl.window),
         Some(&format!("Copy profile {}", src + 1)),
@@ -2502,20 +2611,22 @@ fn copy_dialog(ctl: &Rc<Ctl>, src: usize) {
             return;
         }
         let Some(dst) = targets.get(combo.selected() as usize).copied() else { return };
-        c.run("Reading the profile", vec![commands::profile_get(src)], true, move |ctl, res| {
-            let slot = match res.into_iter().next() {
-                Some(Ok(v)) => commands::parse_profile_get(&v),
-                Some(Err(e)) => return ctl.toast_error(&e),
-                None => return,
-            };
-            let slot = match slot {
-                Ok(s) => model::copy_without_macros(&s),
-                Err(m) => return ctl.toast(&m),
-            };
-            ctl.run("Copying", vec![commands::profile_set(dst, &slot)], true, move |ctl, res| {
-                if report(ctl, &res, &format!("Copied to profile {}.", dst + 1)) {
-                    ctl.load();
-                }
+        keep.borrow().run(&c, move |c| {
+            c.run("Reading the profile", vec![commands::profile_get(src)], true, move |ctl, res| {
+                let slot = match res.into_iter().next() {
+                    Some(Ok(v)) => commands::parse_profile_get(&v),
+                    Some(Err(e)) => return ctl.toast_error(&e),
+                    None => return,
+                };
+                let slot = match slot {
+                    Ok(s) => model::copy_without_macros(&s),
+                    Err(m) => return ctl.toast(&m),
+                };
+                ctl.run("Copying", vec![commands::profile_set(dst, &slot)], true, move |ctl, res| {
+                    if report(ctl, &res, &format!("Copied to profile {}.", dst + 1)) {
+                        ctl.load();
+                    }
+                });
             });
         });
     });

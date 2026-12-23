@@ -182,6 +182,20 @@ pub fn save(dir: &Path, slot: &Slot, steps: &Steps, saved: &str) -> Result<PathB
     Ok(e.path)
 }
 
+/// Keeps a copy of a profile (#85), unless one is there that has all of it. That one may have more
+/// macros: it was put on the controller, but not all of them got there.
+pub fn keep(dir: &Path, slot: &Slot, steps: &Steps, saved: &str) -> Result<(), String> {
+    let has_all = |e: &Entry| {
+        let settings = Slot { macros: slot.macros, ..e.slot.clone() };
+        let there = e.slot.macros.used();
+        settings == *slot && slot.macros.used().iter().all(|m| there.contains(m) && e.steps[m.0] == steps[m.0])
+    };
+    if list(dir).0.iter().any(has_all) {
+        return Ok(());
+    }
+    save(dir, slot, steps, saved).map(drop)
+}
+
 /// Imports a profile file (library or `profile get --json` output) into `dir`.
 pub fn import(dir: &Path, text: &str, today: &str) -> Result<PathBuf, String> {
     let e = parse(text)?;
@@ -368,6 +382,29 @@ mod tests {
         assert_eq!(last, MacroUpload { slot: 2, ..jump(3) });
         // Where macros cannot be saved, nothing may look incomplete.
         assert_eq!(put_commands(&e, 2, false), [commands::profile_set(2, &copy_without_macros(&s))]);
+    }
+
+    /// Why: replacing a profile again and again must not fill the list with copies of it, but one that
+    /// differs only in the steps of a macro would be lost.
+    #[test]
+    fn the_same_copy_is_kept_once() {
+        let d = tmp("keep");
+        let (mut s, mut steps) = (named("GTA"), Steps::default());
+        let mut up = jump(0);
+        for ms in [50, 50, 60, 60] {
+            up.file.steps[1].ms = ms;
+            add_macro(&mut s, &mut steps, &up).unwrap();
+            keep(&d, &s, &steps, "2026-12-23").unwrap();
+            keep(&d, &s, &steps, "2026-12-24").unwrap();
+        }
+        assert_eq!(list(&d).0.len(), 2);
+        // Its macros did not get to the controller: nothing is lost with it.
+        keep(&d, &copy_without_macros(&s), &Steps::default(), "2026-12-25").unwrap();
+        assert_eq!(list(&d).0.len(), 2);
+        s.hotwheel.speed += 1;
+        keep(&d, &copy_without_macros(&s), &Steps::default(), "2026-12-25").unwrap();
+        assert_eq!(list(&d).0.len(), 3);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// The file name is the name of the macro, and two macros of one name stay apart.

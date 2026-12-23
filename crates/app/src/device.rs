@@ -928,7 +928,7 @@ impl Ctl {
         self.update_chrome();
     }
 
-    fn notify_listeners(self: &Rc<Self>) {
+    pub fn notify_listeners(self: &Rc<Self>) {
         let n = self.listeners.borrow().len();
         for i in 0..n {
             let l = std::mem::replace(&mut self.listeners.borrow_mut()[i], Box::new(|_| {}));

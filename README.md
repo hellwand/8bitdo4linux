@@ -153,6 +153,10 @@ profile). Reading and saving macros needs the controller's switch at 2.4G, also 
 a macro while it is being saved: if buttons stay pressed, press the profile button on the controller.
 Macros can be saved as and loaded from the vendor app's `.ini` files.
 
+Before a profile on the controller is lost, by Reset, Delete or by putting another one in its place, the app
+keeps a copy on this computer, unless you switch that off in the question. With the controller's switch at BT
+the copy has no macros. The command line keeps no copies.
+
 Any number of macros can be kept under "Macros on this computer", as `.ini` files in
 `~/.local/share/8bitdo4linux/macros`. The list is on the Macros page of every profile, and below the profiles
 that are only on this computer, also without a controller. Add one to a profile there, or choose it for a button
