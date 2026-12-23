@@ -16,6 +16,8 @@ All notable changes to this project are documented in this file. The format foll
   light layout was measured on the controller: light 1 at the bottom, then clockwise.
   A brightness slider darkens or lightens all colors of the profile together, as the vendor app's
   does (the controller stores no separate brightness).
+  Like the vendor app, the page saves each change by itself right after it (no Apply), so the
+  controller shows it at once.
 
 ### Fixed
 

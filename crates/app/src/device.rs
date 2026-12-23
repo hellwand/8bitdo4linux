@@ -150,6 +150,10 @@ pub struct EditPage {
     ctl: Weak<Ctl>,
     reload: RefCell<Option<Hook>>,
     commands: RefCell<Option<CmdHook>>,
+    /// Writes every change by itself shortly after the last one, like the vendor app's lighting
+    /// page; no Apply needed.
+    instant: Cell<bool>,
+    pending: RefCell<Option<glib::SourceId>>,
 }
 
 impl EditPage {
@@ -161,6 +165,8 @@ impl EditPage {
             ctl: Rc::downgrade(ctl),
             reload: RefCell::new(None),
             commands: RefCell::new(None),
+            instant: Cell::new(false),
+            pending: RefCell::new(None),
         });
         ctl.edit_pages.borrow_mut().push(p.clone());
         p
@@ -177,15 +183,47 @@ impl EditPage {
         *self.commands.borrow_mut() = Some(Box::new(commands));
     }
 
+    /// Makes the page write each change by itself (see [`EditPage::mark`]).
+    pub fn set_instant(&self) {
+        self.instant.set(true);
+    }
+
     /// Call from every change handler.
-    pub fn mark(&self) {
-        if self.loading.get() || self.dirty.get() {
+    pub fn mark(self: &Rc<Self>) {
+        if self.loading.get() {
+            return;
+        }
+        if self.instant.get() {
+            self.schedule_write(400);
+        }
+        if self.dirty.get() {
             return;
         }
         self.dirty.set(true);
         if let Some(c) = self.ctl.upgrade() {
             c.update_chrome();
         }
+    }
+
+    /// Writes the page after `ms` without further changes; waits while another write runs.
+    fn schedule_write(self: &Rc<Self>, ms: u64) {
+        if let Some(id) = self.pending.borrow_mut().take() {
+            id.remove();
+        }
+        let w = Rc::downgrade(self);
+        let id = glib::timeout_add_local_once(std::time::Duration::from_millis(ms), move || {
+            let Some(p) = w.upgrade() else { return };
+            p.pending.borrow_mut().take();
+            let Some(c) = p.ctl.upgrade() else { return };
+            if !p.dirty.get() {
+                return;
+            }
+            if c.busy.get() {
+                return p.schedule_write(200);
+            }
+            c.apply_page(p.clone(), |c| c.load(false));
+        });
+        *self.pending.borrow_mut() = Some(id);
     }
 
     pub fn loading(&self) -> bool {
@@ -767,7 +805,8 @@ impl Ctl {
     pub fn update_chrome(&self) {
         let key = *self.current.borrow();
         let pages = self.edit_pages.borrow();
-        let cur_dirty = pages.iter().any(|p| p.key == key && p.dirty.get());
+        // An instant page writes by itself: no Apply bar for the moment until its write starts.
+        let cur_dirty = pages.iter().any(|p| p.key == key && p.dirty.get() && !p.instant.get());
         self.cur_dirty.set(cur_dirty);
         self.refresh_status();
         for (k, dot) in self.dots.borrow().iter() {

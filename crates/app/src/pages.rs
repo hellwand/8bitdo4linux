@@ -956,6 +956,7 @@ fn colour_row(
 
 fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     let page = EditPage::new(ctl, "lighting");
+    page.set_instant();
     let factory = model::Lighting::of(&model::default_slot(0));
 
     let g = group("Effect", "One effect for every profile; each profile keeps its own colors.");
@@ -973,7 +974,7 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     );
     g.add(&bright.row);
 
-    let c = group("Colors", "Saved in the profile you are editing.");
+    let c = group("Colors", "Saved right away in the profile you are editing.");
     let (dyn_row, dyn_btn) =
         colour_row(&page, "Tracing color", "Lights up where you press or move.", factory.dynamic.0);
     let (dyn_bg_row, dyn_bg_btn) =
