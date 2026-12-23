@@ -99,6 +99,7 @@ struct Left {
     commit_at: Option<Instant>,
     flash: Option<Config>,
     bank: Option<GamepadMode>,
+    stored: Option<Option<u8>>,
 }
 
 fn full(r: Rumble) -> Rumble {
@@ -212,6 +213,12 @@ struct Dev {
     /// The configuration before the first write that `unsaved` or `torn` is about, if it is known: what
     /// the flash holds.
     flash: Option<Config>,
+    /// The active slot that the flash holds, if it is known: see [`Dev::active_saved`].
+    stored: Option<Option<u8>>,
+    /// The flash has the active slot of the working copy, which was not read yet.
+    in_step: bool,
+    /// A write that changes the active slot broke off: if it is another one now, that was us.
+    switch_lost: bool,
     /// The profile store that the working copy belongs to, as last read. The controller has one for
     /// 2.4 GHz and one for Bluetooth, and restarts with the other one when its switch is moved.
     bank: Option<GamepadMode>,
@@ -256,6 +263,9 @@ impl Dev {
             committed: false,
             commit_at: None,
             flash: None,
+            stored: None,
+            in_step: false,
+            switch_lost: false,
             bank: None,
             relinked: false,
         }
@@ -319,12 +329,13 @@ impl Dev {
 
     /// Keeps the state's profile summary in step with what the operation saw or changed.
     fn note(&mut self, out: &Outcome) {
+        let before = self.profiles.as_ref().map(|p| p.active);
         let rev = self.profiles.as_ref().map_or(0, |p| p.rev) + u32::from(out.changed);
         if let Some(c) = &out.config {
             let names = c.slots.iter().map(|s| s.marker.is_enabled().then(|| s.name.text()).flatten()).collect();
             let active = (c.cur_slot < 3).then_some(c.cur_slot as u8);
             let led = self.profiles.as_ref().and_then(|p| p.led);
-            self.profiles = Some(ProfilesSummary { active, names, rev, led, unsaved: false });
+            self.profiles = Some(ProfilesSummary { active, names, rev, led, unsaved: false, active_saved: None });
         } else if let Some(raw) = out.active
             && let Some(p) = self.profiles.as_mut()
         {
@@ -332,6 +343,13 @@ impl Dev {
             p.rev = rev;
         } else if let Some(p) = self.profiles.as_mut() {
             p.rev = rev;
+        }
+        if let Some(p) = self.profiles.as_ref().filter(|_| out.config.is_some() || out.active.is_some()) {
+            // Another one, but not by us: the profile button, which commits (see `put_back`).
+            let button = !std::mem::take(&mut self.switch_lost) && before.is_some_and(|b| b != p.active);
+            if std::mem::take(&mut self.in_step) || button {
+                self.stored = Some(p.active);
+            }
         }
         if let Some(l) = out.led
             && let Some(p) = self.profiles.as_mut()
@@ -366,8 +384,10 @@ impl Dev {
             // Its other profiles, whatever operation notices it: what was not saved is gone.
             if t.bank.is_some_and(|now| d.bank.is_some_and(|b| b != now)) {
                 (d.unsaved, d.torn, d.commit_at, d.flash, d.relinked) = (false, false, None, None, false);
+                (d.stored, d.in_step) = (None, true);
             }
             d.bank = t.bank.or(d.bank);
+            let first_commit = t.flash.is_some();
             d.flash = t.flash.take().or(d.flash.take());
             if t.reached == Reached::Nothing && matches!(&out, Err(e) if e.code == "device_error") {
                 d.hold_back(op);
@@ -410,12 +430,14 @@ impl Dev {
             if let (Op::RumbleHold { left, right, .. }, Ok(_)) = (op, &out) {
                 d.rumble_until = (*left > 0 || *right > 0).then(|| Instant::now() + RUMBLE_HOLD);
             }
+            let stored = d.stored;
             // A failed write may still have changed the device; make watchers look again. A failed
             // read has not: they would read again, fail again and never stop.
             match &out {
                 Ok(o) => d.note(o),
                 Err(_) => d.note(&Outcome { changed: !op.only_reads(), ..Outcome::default() }),
             }
+            d.track_active(op, out.is_err(), stored, t.reached, first_commit);
             let rev = d.profiles.as_ref().map(|p| p.rev);
             out.map(|mut o| {
                 // So that a client can tell the event about its own change from others.
@@ -519,8 +541,13 @@ impl Dev {
                 (self.unsaved, self.torn, self.committed) = (false, false, true);
             }
             // Nothing to write, because the write that broke off had got there. Maybe it did so before this
-            // daemon was started.
-            Ok(_) if live && (self.torn || !self.committed) => (self.unsaved, self.torn) = (true, false),
+            // daemon was started: then the flash may have something else than what was read.
+            Ok(_) if live && (self.torn || !self.committed) => {
+                if !self.torn && !self.unsaved {
+                    self.flash = None;
+                }
+                (self.unsaved, self.torn) = (true, false);
+            }
             Err(_) if op.commits() || live => match reached {
                 Reached::Nothing => {}
                 Reached::WorkingCopy => (self.torn, self.commit_at) = (true, None),
@@ -540,6 +567,41 @@ impl Dev {
         }
     }
 
+    /// Keeps `stored` in step with an operation; `before`: what it was. Every commit stores the active slot.
+    fn track_active(
+        &mut self,
+        op: &Op,
+        failed: bool,
+        before: Option<Option<u8>>,
+        reached: Reached,
+        first_commit: bool,
+    ) {
+        if matches!(op, Op::ProfileActivate { .. }) {
+            (self.stored, self.in_step) = (before, false);
+        }
+        if failed
+            && matches!(reached, Reached::WorkingCopy | Reached::Commit)
+            && matches!(op, Op::ProfileActivate { .. } | Op::ProfileDelete(_) | Op::Reset)
+        {
+            self.switch_lost = true;
+        }
+        if reached == Reached::Commit {
+            (self.stored, self.in_step) = (None, false);
+        } else if reached == Reached::Flash || first_commit {
+            self.stored = self.profiles.as_ref().map(|p| p.active);
+            (self.in_step, self.switch_lost) = (self.stored.is_none(), false);
+        }
+    }
+
+    /// Is the active slot still active after the controller was switched off? `None`: not known, as with a
+    /// controller that was there before the daemon.
+    fn active_saved(&self) -> Option<bool> {
+        if self.in_step {
+            return Some(true);
+        }
+        self.stored.map(|s| self.profiles.as_ref().is_some_and(|p| p.active == s))
+    }
+
     fn left(&self) -> Left {
         Left {
             raised: self.raised,
@@ -548,6 +610,7 @@ impl Dev {
             commit_at: self.commit_at,
             flash: self.flash.clone(),
             bank: self.bank,
+            stored: self.stored,
         }
     }
 
@@ -634,7 +697,11 @@ impl Dev {
             firmware: self.last.as_ref().map(|r| r.firmware.clone()),
             colour: self.last.as_ref().map(|r| r.colour),
             hidraw: self.node.display().to_string(),
-            profiles: self.profiles.clone().map(|p| ProfilesSummary { unsaved: self.unsaved || self.torn, ..p }),
+            profiles: self.profiles.clone().map(|p| ProfilesSummary {
+                unsaved: self.unsaved || self.torn,
+                active_saved: self.active_saved(),
+                ..p
+            }),
             calibration: self.calibration.map(|c| CalibrationState { target: c.target.name(), since: c.since }),
         }
     }
@@ -651,6 +718,8 @@ pub struct Worker {
     /// Per device id: what to put back or to save once the controller is there again.
     left: BTreeMap<String, Left>,
     opts: Options,
+    /// The controllers that were there before the daemon are found.
+    scanned: bool,
     rescan_at: Option<Instant>,
     next_full_rescan: Instant,
     waiting: Vec<Sender<()>>,
@@ -674,6 +743,7 @@ pub fn spawn(hub: Arc<Hub>, opts: Options) -> std::io::Result<Handle> {
         settle: BTreeMap::new(),
         left: BTreeMap::new(),
         opts,
+        scanned: false,
         rescan_at: Some(Instant::now()),
         next_full_rescan: Instant::now() + FULL_RESCAN,
         waiting: Vec::new(),
@@ -917,18 +987,20 @@ impl Worker {
                     }
                     let settle = settle_for(&self.settle, &id);
                     let mut d = Dev::new(id.clone(), m, &info, settle);
+                    d.in_step = self.scanned; // switched on, unless `left` knows better
                     self.adopt(&mut d);
                     self.devs.insert(id, d);
                 }
             }
         }
+        self.scanned = true;
     }
 
     /// A controller that is back may still have replaced levels and unsaved settings.
     fn adopt(&mut self, d: &mut Dev) {
         let Some(l) = self.left.remove(&d.id) else { return };
         (d.raised, d.unsaved, d.torn, d.commit_at, d.flash) = (l.raised, l.unsaved, l.torn, l.commit_at, l.flash);
-        d.bank = l.bank;
+        (d.bank, d.stored, d.in_step) = (l.bank, l.stored, false);
         d.rumble_until = d.raised.map(|_| d.ready_at);
         d.relinked = d.unsaved || d.torn;
     }
@@ -944,7 +1016,7 @@ impl Worker {
             let keep = found.get(id).is_some_and(|(_, info)| info.sysdev == d.sysdev);
             if !keep {
                 eprintln!("8bitdo4linux: {id} disappeared");
-                if d.raised.is_some() || d.unsaved || d.torn {
+                if d.raised.is_some() || d.unsaved || d.torn || d.active_saved() != Some(true) {
                     left.insert(id.clone(), d.left());
                 }
                 if d.calibration.is_some() {
@@ -1793,7 +1865,9 @@ mod tests {
     /// nothing says nothing about the settings that wait.
     #[test]
     fn what_was_to_be_replaced_while_the_controller_was_away_is_not_committed() {
-        for (op, held_back) in [(speed(3, false), true), (Op::ProfileList, false)] {
+        let set = Op::SettingsSet(0, serde_json::json!({"hotwheel": {"speed": 3}}));
+        // One of several live writes that did not get there does not take back the one before.
+        for (op, held_back) in [(set, true), (speed(3, false), false), (Op::ProfileList, false)] {
             for away in [true, false] {
                 let mut w = test_worker();
                 let mut d = test_dev();
@@ -1845,6 +1919,115 @@ mod tests {
         let mut f = Fake::new(IMG_02);
         test_dev().run_op(&Op::Reset, &mut f, &mut |_, _, _| {}).unwrap();
         assert_eq!(commits(&f), 1);
+    }
+
+    /// Why: that daemon said that it saves the settings. If the link is lost first, what it had read must not
+    /// pass for the content of the flash, or it takes the controller for switched off and drops the save.
+    #[test]
+    fn a_new_daemon_saves_what_it_promised_after_a_lost_link() {
+        let mut f = Fake::new(IMG_02);
+        let mut c = f.config();
+        c.slots[0].hotwheel.speed = 3;
+        f.obj = c.to_bytes();
+        assert!(f.obj != f.flash);
+        let mut w = test_worker();
+        let mut d = test_dev();
+        d.run_op(&Op::ProfileGet(ops::Which::All), &mut f, &mut |_, _, _| {}).unwrap();
+        let r = d.run_op(&speed(3, false), &mut f, &mut |_, _, _| {}).unwrap();
+        assert_eq!((&r["plan"], &r["saved"]), (&"empty".into(), &false.into()));
+        w.devs.insert("X".into(), d);
+        w.forget_missing(&BTreeMap::new(), Instant::now());
+        let mut d = test_dev();
+        w.adopt(&mut d);
+        d.save(&mut f).unwrap();
+        assert_eq!((commits(&f), f.flash, d.unsaved), (1, f.obj, false));
+    }
+
+    /// Why: every step of a drag is a live write. One that did not get there says nothing against the one
+    /// before, which the client was told would be saved.
+    #[test]
+    fn a_live_write_that_wrote_nothing_leaves_the_earlier_one_to_be_saved() {
+        let (mut d, mut f) = (test_dev(), Fake::new(IMG_02));
+        d.run_op(&Op::ProfileGet(ops::Which::All), &mut f, &mut |_, _, _| {}).unwrap();
+        d.run_op(&speed(3, false), &mut f, &mut |_, _, _| {}).unwrap();
+        f.answers_left = Some(0);
+        d.run_op(&speed(4, false), &mut f, &mut |_, _, _| {}).unwrap_err();
+        assert!(d.savable() && d.commit_at.is_some());
+        f.answers_left = None;
+        d.save(&mut f).unwrap();
+        assert_eq!((Config::from_slice(&f.flash).unwrap().slots[0].hotwheel.speed, d.unsaved), (3, false));
+    }
+
+    /// Why: only the daemon sees every commit, so it tells whether a profile stays active after power-off.
+    /// It must not say so of one that does not, nor claim to know what it cannot.
+    #[test]
+    fn the_state_tells_whether_the_active_profile_is_saved() {
+        let saved = |d: &Dev| d.state().profiles.unwrap().active_saved;
+        let op = |d: &mut Dev, f: &mut Fake, op: &Op| d.run_op(op, f, &mut |_, _, _| {});
+        let activate = |slot, persist| Op::ProfileActivate { slot: Some(slot), persist };
+        let start = || {
+            let (mut d, mut f) = (test_dev(), weak());
+            d.in_step = true; // it was switched on while the daemon was running
+            op(&mut d, &mut f, &Op::ProfileList).unwrap();
+            assert_eq!(saved(&d), Some(true));
+            (d, f)
+        };
+
+        let (mut d, mut f) = start();
+        op(&mut d, &mut f, &activate(1, false)).unwrap();
+        assert_eq!(saved(&d), Some(false));
+        op(&mut d, &mut f, &Op::ProfileList).unwrap();
+        op(&mut d, &mut f, &Op::ProfileActive).unwrap();
+        assert_eq!(saved(&d), Some(false), "reading does not save it");
+        op(&mut d, &mut f, &activate(0, false)).unwrap();
+        assert_eq!(saved(&d), Some(true), "the one in the flash again");
+        op(&mut d, &mut f, &activate(1, false)).unwrap();
+        // A lost link does not save it either.
+        let mut w = test_worker();
+        w.devs.insert("X".into(), d);
+        w.forget_missing(&BTreeMap::new(), Instant::now());
+        let mut d = test_dev();
+        d.in_step = true;
+        w.adopt(&mut d);
+        op(&mut d, &mut f, &Op::ProfileList).unwrap();
+        assert_eq!(saved(&d), Some(false));
+        // Any commit does.
+        op(&mut d, &mut f, &speed(3, false)).unwrap();
+        assert_eq!(saved(&d), Some(false));
+        op(&mut d, &mut f, &Op::SettingsCommit).unwrap();
+        assert_eq!((saved(&d), Config::from_slice(&f.flash).unwrap().cur_slot), (Some(true), 1));
+        // The profile button commits.
+        let mut c = f.config();
+        c.cur_slot = 0;
+        (f.obj, f.flash) = (c.to_bytes(), c.to_bytes());
+        op(&mut d, &mut f, &Op::ProfileActive).unwrap();
+        assert_eq!(saved(&d), Some(true));
+
+        // Wherever a persistent switch breaks off: never "saved" while it is not.
+        let (mut d, mut whole) = start();
+        whole.sent.clear();
+        op(&mut d, &mut whole, &activate(1, true)).unwrap();
+        assert_eq!(saved(&d), Some(true));
+        for n in 0..whole.sent.len() {
+            let (mut d, mut f) = start();
+            f.answers_left = Some(n);
+            op(&mut d, &mut f, &activate(1, true)).unwrap_err();
+            f.answers_left = None;
+            op(&mut d, &mut f, &Op::ProfileActive).unwrap();
+            let same = f.config().cur_slot == Config::from_slice(&f.flash).unwrap().cur_slot;
+            assert!(saved(&d).is_none_or(|s| s == same), "{n} answers: {:?}, {same}", saved(&d));
+            op(&mut d, &mut f, &activate(1, true)).unwrap();
+            assert_eq!(saved(&d), Some(true), "{n} answers");
+        }
+
+        // There before the daemon.
+        let (mut d, mut f) = (test_dev(), weak());
+        op(&mut d, &mut f, &Op::ProfileList).unwrap();
+        assert_eq!(saved(&d), None);
+        op(&mut d, &mut f, &activate(1, false)).unwrap();
+        assert_eq!(saved(&d), None);
+        op(&mut d, &mut f, &activate(1, true)).unwrap();
+        assert_eq!(saved(&d), Some(true));
     }
 
     /// Why: a deletion that broke off has gone from the working copy, so there seemed to be nothing left to
@@ -1932,6 +2115,7 @@ mod tests {
             rev: 4,
             led: None,
             unsaved: false,
+            active_saved: None,
         });
         d.next_poll = Instant::now();
         d
@@ -2026,6 +2210,7 @@ mod tests {
             settle: BTreeMap::new(),
             left: BTreeMap::new(),
             opts: Options { uhid: false },
+            scanned: true,
             rescan_at: None,
             next_full_rescan: Instant::now() + FULL_RESCAN,
             waiting: Vec::new(),

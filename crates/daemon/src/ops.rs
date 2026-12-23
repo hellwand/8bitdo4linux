@@ -258,9 +258,10 @@ impl Op {
         )
     }
 
-    /// Does it replace settings by those of a client?
+    /// Does it replace settings by those of a client for good? With `--live` a client goes on from what it
+    /// wrote before, and takes nothing back.
     pub fn replaces_settings(&self) -> bool {
-        matches!(self, Op::ProfileSet(..) | Op::SettingsSet(..) | Op::SettingsTry { .. })
+        matches!(self, Op::ProfileSet(..) | Op::SettingsSet(..))
     }
 
     /// Does it end with a commit? If there is nothing to write none is sent; see `Dev::run_op`.
@@ -651,12 +652,14 @@ fn lacks_steps(old: &MacroRecord, new: &MacroRecord) -> bool {
 }
 
 /// `new` for slot `n` of `c`. The JSON of a profile has the records of its macros but not their steps, so it
-/// may come from another slot, or from before a macro was saved again. Such a record is refused; without the
+/// may come from another slot, or from before a macro was saved again. Such a record is refused, also one that
+/// only differs in name, repeats or pause: it is most likely another macro of the same length. Without the
 /// marker it is cleared, or a later write of the marker would bring it to life.
 fn without_lost_macros(c: &Config, n: usize, mut new: Slot) -> Result<Slot, OpError> {
     let enabled = new.macros.marker.is_enabled();
     for (j, (old, new)) in c.slots[n].macros.records.iter().zip(&mut new.macros.records).enumerate() {
-        if !lacks_steps(old, new) {
+        let same = (&old.name, old.cycles_num, old.interval_ms) == (&new.name, new.cycles_num, new.interval_ms);
+        if !lacks_steps(old, new) && (same || !new.is_used()) {
             continue;
         }
         if enabled {

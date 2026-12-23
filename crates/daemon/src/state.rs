@@ -54,6 +54,9 @@ pub struct ProfilesSummary {
     pub led: Option<LedEffect>,
     /// The controller uses settings that are not in its flash yet (`settings set --live`).
     pub unsaved: bool,
+    /// Is the active slot the one in its flash? `false`: only until power-off (`profile activate` without
+    /// `--persist`). `null`: not known.
+    pub active_saved: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]

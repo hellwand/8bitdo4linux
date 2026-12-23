@@ -72,7 +72,7 @@ impl Fake {
         self.selected = 3;
     }
 
-    fn config(&self) -> Config {
+    pub fn config(&self) -> Config {
         Config::parse(&self.obj)
     }
 
@@ -690,7 +690,11 @@ fn a_profile_cannot_bring_macros_whose_steps_are_not_there() {
     refused(&mut f, 1, &backup);
     run_op(&Op::SettingsSet(1, json!({"macros": {"marker": Marker::ENABLED}})), &mut f).unwrap();
     assert!(f.config().slots[1].macros.used().is_empty());
-    // A shorter macro was saved in its place.
+    // Another macro of the same length was saved in its place.
+    let up = MacroUpload { slot: 0, index: 1, name: "reload".into(), trigger: Output::P1, file: file.clone() };
+    run_op(&Op::MacroUpload(Box::new(up)), &mut f).unwrap();
+    refused(&mut f, 0, &backup);
+    // A shorter one.
     upload(&mut f, 2);
     refused(&mut f, 0, &backup);
 }
