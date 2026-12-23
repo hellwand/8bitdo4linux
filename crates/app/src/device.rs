@@ -152,6 +152,8 @@ pub struct EditPage {
     /// Writes every change by itself shortly after the last one, like the vendor app's lighting
     /// page; no Apply needed.
     instant: Cell<bool>,
+    /// Counts the edits: a write that ends knows whether the page moved on meanwhile.
+    edits: Cell<u32>,
     /// The last write failed: an instant page then shows Apply and Revert like any other, or its
     /// edits could be neither saved nor dropped (and would block the Profiles page).
     write_failed: Cell<bool>,
@@ -172,6 +174,7 @@ impl EditPage {
             reload: RefCell::new(None),
             commands: RefCell::new(None),
             instant: Cell::new(false),
+            edits: Cell::new(0),
             write_failed: Cell::new(false),
             pending: RefCell::new(None),
         });
@@ -216,6 +219,7 @@ impl EditPage {
         if self.loading.get() {
             return;
         }
+        self.edits.set(self.edits.get().wrapping_add(1));
         if self.instant.get() {
             self.schedule_write(400);
         }
@@ -242,7 +246,7 @@ impl EditPage {
             if c.busy.get() {
                 return p.schedule_write(200);
             }
-            c.apply_page(p.clone(), |c| c.load(false));
+            c.write_quietly(p.clone());
         });
         *self.pending.borrow_mut() = Some(id);
     }
@@ -298,6 +302,8 @@ pub struct Ctl {
     /// The controller disappeared from the state (set by the window).
     pub gone: Cell<bool>,
     pub busy: Cell<bool>,
+    /// The running requests belong to this page, which stays usable meanwhile.
+    quiet: Cell<Option<&'static str>>,
     /// The status bar: constant height, its text is a live region.
     status: gtk::Label,
     status_icon: gtk::Image,
@@ -369,10 +375,20 @@ impl Ctl {
         self.busy.set(on);
         *self.busy_text.borrow_mut() = text.to_owned();
         self.busy_bar.set_fraction(0.0);
-        self.content_area.set_sensitive(!on);
+        if !on {
+            self.quiet.set(None);
+        }
+        self.lock_content();
         self.profile_menu.set_sensitive(!on);
         self.refresh_status();
         self.chrome_listeners.borrow().iter().for_each(|l| l());
+    }
+
+    /// While requests run the page cannot be used, except the one that is saving by itself: losing
+    /// the focus or a drag to every save would make it unusable.
+    fn lock_content(&self) {
+        let free = self.quiet.get() == Some(*self.current.borrow());
+        self.content_area.set_sensitive(!self.busy.get() || free);
     }
 
     /// Shows "Saved to the controller." in the status bar for a few seconds.
@@ -484,6 +500,54 @@ impl Ctl {
         self.banner.set_button_label(Some("Retry"));
         self.banner.set_revealed(true);
         self.stack.set_sensitive(false);
+    }
+
+    /// The write of a page that saves by itself: the page stays usable, and nothing is read again
+    /// afterwards, because the daemon has compared what the controller holds.
+    fn write_quietly(self: &Rc<Self>, page: Rc<EditPage>) {
+        let cmds = match page.build_commands(self) {
+            Ok(c) => c,
+            Err(m) => return self.toast(&m),
+        };
+        // An empty slot becomes a profile by the write; the lists have to follow.
+        if !self.slot_valid() || cmds.is_empty() {
+            return self.apply_page(page, |c| c.load(false));
+        }
+        self.quiet.set(Some(page.key));
+        let sent = cmds.clone();
+        self.apply_page(page, move |c| c.adopt(&sent));
+    }
+
+    /// Takes over what was just written and confirmed, as if it had been read.
+    fn adopt(self: &Rc<Self>, cmds: &[Args]) {
+        for c in cmds {
+            let words: Vec<&str> = c.iter().map(String::as_str).collect();
+            match words.as_slice() {
+                ["settings", "set", _, patch] => {
+                    let patch: Value = serde_json::from_str(patch).unwrap_or(Value::Null);
+                    let patched = |s: &Slot| {
+                        let mut v = serde_json::to_value(s).ok()?;
+                        model::merge_patch(&mut v, &patch);
+                        serde_json::from_value::<Slot>(v).ok()
+                    };
+                    let new = self.profile.borrow().as_ref().and_then(patched);
+                    if new.is_none() {
+                        return self.load(false);
+                    }
+                    if self.global_slot() == self.slot.get() {
+                        self.global.borrow_mut().clone_from(&new);
+                    }
+                    *self.profile.borrow_mut() = new;
+                }
+                ["settings", "led", name] => {
+                    let effect = model::LED_CHOICES.iter().map(|c| c.0).find(|e| commands::led_set(*e)[2] == *name);
+                    *self.led.borrow_mut() = effect;
+                }
+                _ => {}
+            }
+        }
+        self.notify_listeners();
+        self.update_chrome();
     }
 
     /// (Re)loads the profile list, the selected slot and the LED effect.
@@ -942,6 +1006,7 @@ impl Ctl {
 
     fn show_section(&self, key: &'static str) {
         *self.current.borrow_mut() = key;
+        self.lock_content();
         self.stack.set_visible_child_name(key);
         let s = SECTIONS.iter().find(|s| s.key == key).expect("section");
         self.content_page.set_title(s.title);
@@ -985,6 +1050,7 @@ impl Ctl {
             return next(self);
         }
         let cmds = cmds.into_iter().map(|c| self.fill_slot(c)).collect();
+        let edits = page.edits.get();
         self.run("Writing to the controller", cmds, true, move |ctl, res| {
             let failed = res.iter().find_map(|r| r.as_ref().err());
             page.write_failed.set(failed.is_some());
@@ -994,7 +1060,8 @@ impl Ctl {
                 return;
             }
             let unverified = res.iter().filter_map(|r| r.as_ref().ok()).any(commands::unconfirmed);
-            page.dirty.set(false);
+            // Edited meanwhile (a page that saves by itself): those edits have their own write.
+            page.dirty.set(page.edits.get() != edits);
             ctl.update_chrome();
             if unverified {
                 ctl.toast("Saved, but reading the controller back did not confirm every value.");
@@ -1002,6 +1069,9 @@ impl Ctl {
                 ctl.show_saved();
             }
             next(ctl);
+            if unverified {
+                ctl.load(false); // show what it really holds (nothing if `next` is reading already)
+            }
         });
     }
 }
@@ -1247,6 +1317,7 @@ impl DeviceView {
             chrome_listeners: RefCell::new(Vec::new()),
             gone: Cell::new(false),
             busy: Cell::new(false),
+            quiet: Cell::new(None),
             status,
             status_icon,
             status_spinner: spinner,

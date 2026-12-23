@@ -48,7 +48,53 @@ fn switch_row(title: &str, subtitle: &str) -> adw::SwitchRow {
 
 pub fn combo_row(title: &str, subtitle: &str, items: &[&str]) -> adw::ComboRow {
     let m = gtk::StringList::new(items);
-    adw::ComboRow::builder().title(title).subtitle(subtitle).use_markup(false).model(&m).build()
+    let row = adw::ComboRow::builder().title(title).subtitle(subtitle).use_markup(false).model(&m).build();
+    let longest = items.iter().map(|i| i.chars().count()).max().unwrap_or(0);
+    row.set_list_factory(Some(&full_text_list(&row, longest)));
+    row
+}
+
+/// The entries of an open dropdown. The stock ones cut their text short in narrow rows; these are
+/// as wide as the longest text.
+fn full_text_list(row: &adw::ComboRow, longest: usize) -> gtk::SignalListItemFactory {
+    let f = gtk::SignalListItemFactory::new();
+    let text = |li: &gtk::ListItem| li.item().and_downcast::<gtk::StringObject>().map(|s| s.string());
+    let parts = |li: &gtk::ListItem| {
+        let b = li.child()?;
+        Some((b.first_child()?.downcast::<gtk::Label>().ok()?, b.last_child()?))
+    };
+    let mark = move |li: &gtk::ListItem, row: &adw::ComboRow| {
+        if let Some((_, check)) = parts(li) {
+            check.set_opacity(if li.item() == row.selected_item() { 1.0 } else { 0.0 });
+        }
+    };
+    let r = row.downgrade();
+    f.connect_setup(move |_, li| {
+        let Some(li) = li.downcast_ref::<gtk::ListItem>() else { return };
+        let b = gtk::Box::builder().spacing(6).build();
+        b.append(&gtk::Label::builder().xalign(0.0).hexpand(true).width_chars(longest as i32).build());
+        b.append(&gtk::Image::from_icon_name("object-select-symbolic"));
+        li.set_child(Some(&b));
+        if let Some(r) = r.upgrade() {
+            let li = li.downgrade();
+            r.connect_selected_item_notify(move |r| {
+                if let Some(li) = li.upgrade() {
+                    mark(&li, r);
+                }
+            });
+        }
+    });
+    let r = row.downgrade();
+    f.connect_bind(move |_, li| {
+        let Some(li) = li.downcast_ref::<gtk::ListItem>() else { return };
+        if let (Some((label, _)), Some(t)) = (parts(li), text(li)) {
+            label.set_label(&t);
+        }
+        if let Some(r) = r.upgrade() {
+            mark(li, &r);
+        }
+    });
+    f
 }
 
 /// A combo row whose list is built once. Showing a value never touches the model from inside a
@@ -341,6 +387,8 @@ const WIDE_SP: f64 = 820.0;
 
 struct ButtonsState {
     outputs: RefCell<[Output; BUTTON_COUNT]>,
+    /// The macro each button plays; it replaces the output.
+    macros: RefCell<[Option<String>; BUTTON_COUNT]>,
     selected: Cell<Option<Button>>,
 }
 
@@ -357,8 +405,11 @@ fn show_in_art(art: &Art, toggles: &[gtk::ToggleButton], b: Button) {
 }
 
 /// The picture's accessible description: which button is selected and what it acts as.
-fn describe(art: &Art, b: Option<Button>, outs: &[Output; BUTTON_COUNT]) {
-    let text = model::selection_description(b.map(|b| (b, outs[b.index()])));
+fn describe(art: &Art, b: Option<Button>, st: &ButtonsState) {
+    let text = match b.and_then(|b| Some((b, st.macros.borrow()[b.index()].clone()?))) {
+        Some((b, name)) => format!("Selected: {}, plays macro {name}", model::button_short(b)),
+        None => model::selection_description(b.map(|b| (b, st.outputs.borrow()[b.index()]))),
+    };
     art.area.update_property(&[gtk::accessible::Property::Description(&text)]);
 }
 
@@ -366,6 +417,7 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
     let page = EditPage::new(ctl, "buttons");
     let st = Rc::new(ButtonsState {
         outputs: RefCell::new(std::array::from_fn(|i| model::default_output(Button::ALL[i]))),
+        macros: RefCell::default(),
         selected: Cell::new(None),
     });
 
@@ -532,6 +584,14 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
             let mut changed = HashSet::new();
             for (i, b) in Button::ALL.iter().enumerate() {
                 let cur = outs[i];
+                let macro_name = st.macros.borrow()[i].clone();
+                choices[i].row.set_sensitive(macro_name.is_none());
+                if let Some(n) = macro_name {
+                    choices[i].show(None, &format!("Macro: {n}"));
+                    choices[i].row.set_tooltip_text(Some("Change or delete the macro on the Macros page."));
+                    dots[i].set_visible(false);
+                    continue;
+                }
                 let differs = cur != model::default_output(*b);
                 choices[i].show(model::OUTPUT_CHOICES.iter().position(|c| *c == cur), &model::output_label(cur));
                 let tip =
@@ -543,7 +603,7 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
                 }
             }
             art.set_changed(changed);
-            describe(&art, st.selected.get(), &outs);
+            describe(&art, st.selected.get(), &st);
         })
     };
 
@@ -558,7 +618,7 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
                 choices_sel[old.index()].row.remove_css_class("button-selected");
             }
             art2.set_selected(b);
-            describe(&art2, b, &st.outputs.borrow());
+            describe(&art2, b, &st);
             if let Some(b) = b {
                 show_in_art(&art2, &toggles_sel, b);
                 let row = &choices_sel[b.index()].row;
@@ -635,14 +695,12 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
         });
         bin.add_controller(keys);
     }
-    // A macro replaces what its button is mapped to, which the dropdown alone would hide.
-    let rows: Vec<adw::ComboRow> = choices.iter().map(|c| c.row.clone()).collect();
+    let (st_m, refresh) = (st.clone(), refresh_all.clone());
     ctl.listeners.borrow_mut().push(Box::new(move |ctl| {
         let prof = ctl.profile.borrow();
-        for (i, r) in rows.iter().enumerate() {
-            let name = prof.as_ref().and_then(|p| model::macro_on(p, Button::ALL[i]));
-            r.set_subtitle(&name.map_or(String::new(), |n| format!("Macro: {n}")));
-        }
+        let on = |i| prof.as_ref().and_then(|p| model::macro_on(p, Button::ALL[i]));
+        *st_m.macros.borrow_mut() = std::array::from_fn(on);
+        refresh();
     }));
     for (i, c) in choices.iter().enumerate() {
         let b = Button::ALL[i];
