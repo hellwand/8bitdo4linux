@@ -125,7 +125,7 @@ the controller. Settings pages are edited locally and written with **Apply** (or
 from the factory defaults and created ("Profile N") by its first Apply. The lighting
 effect belongs to the controller, everything else to each profile. The Lighting page saves each change
 right away, like the vendor app. On the Vibration page the motors run at the sliders' levels while you hold LT
-(left), RT (right) or A (both), without saving. The profile library on the Profiles page keeps profiles in
+(left), RT (right) or A (both), without saving, but never stronger than the level saved in the active profile. The profile library on the Profiles page keeps profiles in
 `~/.local/share/8bitdo4linux/profiles` (one JSON file each, the format of `profile get --json`;
 macros are not kept). The controller picture (front, back and top view; artwork and
 generator in `crates/app/data/art`) lights the profile LEDs as the controller does (profile 2: LEDs 1 and 2).

@@ -137,7 +137,7 @@ Rules for every device command:
   exception: while at least one connection is subscribed with `watch` and `profiles` is not `null`, it
   reads the active slot and the LED effect every 3 s (the `profile active` read: `07 00`, one 20-byte
   read, `07 01`, then `41 00`;
-  never during or within 3 s of another operation or during calibration; after a failed read it waits
+  never during or within 3 s of another operation (`rumble hold` does not count) or during calibration; after a failed read it waits
   60 s), so `active` and `led` follow the controller's own profile and star buttons. Without watchers
   nothing is polled.
 - `calibration`: `null`, or `{"target":"both","since":1766400000}` (`since` = unix seconds) while a

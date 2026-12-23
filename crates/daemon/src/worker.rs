@@ -278,7 +278,8 @@ impl Dev {
 
     /// Runs `op` over `t` (see [`Dev::exec`]) and updates the profile summary.
     fn run_op(&mut self, op: &Op, t: &mut dyn Transport, sink: &mut ops::Sink) -> Result<serde_json::Value, OpError> {
-        self.exec(|d| {
+        let next_poll = self.next_poll;
+        let res = self.exec(|d| {
             let known = d.image.take();
             let out = ops::run(op, known.as_ref(), t, sink);
             d.image = match &out {
@@ -304,7 +305,13 @@ impl Dev {
                 }
                 o.result
             })
-        })
+        });
+        // Repeated several times a second and without a reply from the controller: it must not hold
+        // off the active-slot read, or a switch on the controller goes unseen for as long as it runs.
+        if matches!(op, Op::RumbleHold { .. }) {
+            self.next_poll = next_poll;
+        }
+        res
     }
 
     /// Ends a `rumble hold`.
@@ -922,6 +929,7 @@ mod tests {
         }
         let mut t = Sent(Vec::new());
         let mut d = test_dev();
+        let next_poll = d.next_poll;
         let mut hold = |d: &mut Dev, left, right| {
             d.run_op(&Op::RumbleHold { left, right }, &mut t, &mut |_, _, _| {}).unwrap();
         };
@@ -931,6 +939,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(5));
         hold(&mut d, 0, 9);
         assert!(d.rumble_until.unwrap() > first, "repeating it goes on");
+        assert_eq!(d.next_poll, next_poll, "a switch of the profile on the controller is still seen meanwhile");
         hold(&mut d, 0, 0);
         assert!(d.rumble_until.is_none(), "stopped by the client");
         hold(&mut d, 3, 0);
