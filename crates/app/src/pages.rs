@@ -1109,7 +1109,7 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
             Ok(vec![commands::settings_set(CURRENT_SLOT, &model::lighting_patch(&l)), commands::led_set(eff)])
         },
     );
-    columns(&[g.upcast_ref(), c.upcast_ref()], &[custom.upcast_ref(), tools.upcast_ref()])
+    columns(&[g.upcast_ref()], &[c.upcast_ref(), custom.upcast_ref(), tools.upcast_ref()])
 }
 
 // ---------------------------------------------------------------------------------------------
