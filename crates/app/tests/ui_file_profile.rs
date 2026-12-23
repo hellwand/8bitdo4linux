@@ -10,6 +10,7 @@ use app::{App, pump};
 use adw::prelude::*;
 use eightbitdo_proto::profile::Slot;
 use eightbitdo4linux_app::{commands, library, model};
+use std::os::unix::fs::PermissionsExt;
 
 fn file() -> Slot {
     library::list(&library::dir()).0.remove(0).slot
@@ -63,6 +64,23 @@ fn a_profile_on_this_computer_never_writes_to_the_controller() {
     assert_ne!(colors(file()), before, "still held");
     wheel.emit_by_name::<()>("drag-end", &[&-80.0, &0.0]);
     pump(2200);
+
+    // A failed save after the user went to another page: the bar there says so until it is dealt with.
+    app.section("lighting");
+    let access = |mode| std::fs::set_permissions(library::dir(), std::fs::Permissions::from_mode(mode)).unwrap();
+    access(0o500);
+    let s = app.find::<gtk::Scale>(|s| s.adjustment().upper() == 255.0).expect("brightness");
+    s.set_value(90.0);
+    app.section("motion");
+    assert!(app.shows("Not saved yet"));
+    pump(7000); // longer than the toast
+    access(0o700); // before anything can fail: the folder is used again
+    assert!(app.shows("Lighting not saved: Cannot save the profile"));
+    app.section("lighting");
+    assert!(app.shows("Not saved: Cannot save the profile"));
+    app.click("Apply");
+    assert!(app.shows("Saved to Fighting on this computer.") && !app.shows("ot saved: "));
+
     assert_eq!(app.controller(), controller, "the controller was not written");
 
     // Putting it on the controller: unsaved edits first go to the file, a used slot asks before it is

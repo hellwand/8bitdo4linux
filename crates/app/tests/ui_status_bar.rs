@@ -161,6 +161,27 @@ fn short_requests_change_nothing_but_the_result() {
     app.click("Apply");
     assert!(app.shows("Saved to GTA.") && !app.shows("Not saved: "));
 
+    // In the smallest window the whole state can still be read, next to the buttons and without them.
+    let info = || {
+        let l = app.find::<gtk::Label>(|l| {
+            l.text().contains("Battery\u{a0}") && l.ancestor(gtk::Grid::static_type()).is_some()
+        });
+        l.expect("the state")
+    };
+    app.win.set_default_size(360, 600);
+    pump(1000);
+    assert_eq!(app.win.width(), 360);
+    assert!(!info().layout().is_ellipsized(), "{}", info().text());
+    let height = bar(&app).place.0;
+    let slider = app.find::<gtk::Scale>(|_| true).unwrap();
+    slider.set_value(if slider.value() > 2.0 { 1.0 } else { 4.0 });
+    pump(300);
+    assert!(button("Apply").is_some() && !info().layout().is_ellipsized());
+    assert_eq!(bar(&app).place.0, height, "the buttons change the height");
+    app.click("Revert");
+    app.win.set_default_size(1200, 800);
+    pump(1000);
+
     // Five steps of 120 ms: long enough to show, and then to be read.
     app.back();
     app.section("maintenance");

@@ -179,7 +179,7 @@ fn leave_body(titles: &[&str]) -> String {
 enum Status {
     /// A long operation with steps.
     Running,
-    /// The page's changes could not be written.
+    /// The changes of this page, or of one that was left, could not be written.
     Failed,
     Unsaved,
     /// Changes that are saved without Apply, but not yet.
@@ -216,9 +216,10 @@ fn has_steps(cmds: &[Args]) -> bool {
     })
 }
 
-/// The state of the controller: parts that are unknown are left out.
+/// The state of the controller: parts that are unknown are left out. A line can only break between them.
 fn info_line(parts: &[&str]) -> String {
-    parts.iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(" \u{b7} ")
+    let parts: Vec<_> = parts.iter().filter(|p| !p.is_empty()).map(|p| p.replace(' ', "\u{a0}")).collect();
+    parts.join(" \u{b7} ")
 }
 
 type Hook = Box<dyn Fn(&Rc<Ctl>)>;
@@ -753,8 +754,13 @@ impl Ctl {
 
         let key = *self.current.borrow();
         let pages = self.edit_pages.borrow();
-        let error = pages.iter().find(|p| p.key == key && p.write_failed.get()).map(|p| p.error.borrow().clone());
-        let error = error.filter(|e| self.cur_dirty.get() && !e.is_empty());
+        // Also of a page that the user has left meanwhile. Unsaved changes on the visible one come first:
+        // Revert and Apply are about those.
+        let mut failed = pages.iter().filter(|p| p.dirty.get() && p.write_failed.get() && !p.error.borrow().is_empty());
+        let error = failed.find(|p| p.key == key || !self.cur_dirty.get()).map(|p| {
+            let what = if p.key == key { "Not".to_owned() } else { format!("{} not", section_title(p.key)) };
+            format!("{what} saved: {}", p.error.borrow())
+        });
         let pending =
             self.known.forgets() && !self.is_file() || pages.iter().any(|p| p.dirty.get() && p.saves_itself());
         let activity = self.activity.borrow();
@@ -771,7 +777,7 @@ impl Ctl {
         }
         let (text, icon) = match state {
             Status::Running => (format!("{activity}\u{2026}"), None),
-            Status::Failed => (format!("Not saved: {}", error.unwrap_or_default()), Some("dialog-error-symbolic")),
+            Status::Failed => (error.unwrap_or_default(), Some("dialog-error-symbolic")),
             Status::Unsaved => {
                 (format!("Unsaved changes in {}: {}", self.name(), section_title(key)), Some("document-edit-symbolic"))
             }
@@ -2265,9 +2271,9 @@ mod tests {
     fn info_line_skips_unknown_parts() {
         assert_eq!(
             info_line(&["Profile 1 active", "2.4 GHz dongle", "Battery 61%"]),
-            "Profile 1 active \u{b7} 2.4 GHz dongle \u{b7} Battery 61%"
+            "Profile\u{a0}1\u{a0}active \u{b7} 2.4\u{a0}GHz\u{a0}dongle \u{b7} Battery\u{a0}61%"
         );
-        assert_eq!(info_line(&["", "USB cable", ""]), "USB cable");
+        assert_eq!(info_line(&["", "USB cable", ""]), "USB\u{a0}cable");
     }
 
     /// After Apply on Buttons (its flag is cleared first) the reload must not overwrite the

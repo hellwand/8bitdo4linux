@@ -110,6 +110,9 @@ impl StatusBar {
         bp.add_setter(&place, "column-span", Some(&3.to_value()));
         bp.add_setter(&self.info, "hexpand", Some(&true.to_value()));
         bp.add_setter(&self.info, "width-chars", Some(&(-1).to_value()));
+        // At the smallest width the battery level would be cut off next to the buttons.
+        bp.add_setter(&self.info, "wrap", Some(&true.to_value()));
+        bp.add_setter(&self.info, "lines", Some(&2.to_value()));
     }
 
     pub fn set_info(&self, text: &str) {
