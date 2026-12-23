@@ -96,6 +96,13 @@ pub enum MacroCmd {
         #[command(flatten)]
         common: Common,
     },
+    /// Delete a macro
+    Delete {
+        slot: String,
+        index: String,
+        #[command(flatten)]
+        common: Common,
+    },
 }
 
 #[derive(Subcommand)]
@@ -197,6 +204,11 @@ pub fn macros(socket: &Path, cmd: MacroCmd) -> Result<(), String> {
         }
         MacroCmd::Read { slot, index, common } => {
             run(socket, vec![s("macro"), s("read"), slot, index], &common, render_macro)
+        }
+        MacroCmd::Delete { slot, index, common } => {
+            run(socket, vec![s("macro"), s("delete"), slot, index], &common, |v| {
+                println!("macro {} of slot {} deleted, verified: {}", v["index"], v["slot"], yes_no(&v["verified"]));
+            })
         }
     }
 }

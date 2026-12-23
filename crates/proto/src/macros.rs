@@ -7,7 +7,7 @@
 use crate::commands::{self, MACRO_BLOCK};
 use crate::plan::Plan;
 use crate::profile::{
-    Config, GamepadMode, MACROS_PER_SLOT, MacroRecord, Marker, Name, NameTooLong, Output, SLOT_COUNT,
+    Config, GamepadMode, MACROS_PER_SLOT, MacroBindings, MacroRecord, Marker, Name, NameTooLong, Output, SLOT_COUNT,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -147,6 +147,36 @@ pub struct MacroUpload {
     pub file: MacroFile,
 }
 
+/// A record without a macro.
+const UNBOUND: MacroRecord = MacroRecord {
+    name: Name([0; 32]),
+    gamepad_mode: 0,
+    special_flag: 0,
+    max_steps: 0,
+    offset: 0,
+    key_map: Output::Disabled,
+    cycles_num: 0,
+    interval_ms: 0,
+};
+
+fn bound_count(b: &MacroBindings) -> u8 {
+    b.records.iter().filter(|r| r.max_steps > 0 && r.max_steps != 0xFFFF).count() as u8
+}
+
+/// The configuration without macro `index` of `slot`. Its step block is erased separately
+/// ([`commands::macro_erase`]), after this was written: a binding must never point at erased steps.
+pub fn unbind(current: &Config, slot: u8, index: u8) -> Result<Config, MacroError> {
+    let (s, j) = (usize::from(slot), usize::from(index));
+    if s >= SLOT_COUNT || j >= MACROS_PER_SLOT {
+        return Err(MacroError::BadIndex);
+    }
+    let mut config = current.clone();
+    let b = &mut config.slots[s].macros;
+    b.records[j] = UNBOUND;
+    b.total_cnt = bound_count(b);
+    Ok(config)
+}
+
 /// Result of [`upload_plan`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct MacroUploadPlan {
@@ -179,16 +209,7 @@ pub fn upload_plan(current: &Config, up: &MacroUpload) -> Result<MacroUploadPlan
     let bindings = &mut config.slots[slot].macros;
     if !bindings.marker.is_enabled() {
         // Blank or deleted slot: the other records are 0xFF/garbage, start them cleared.
-        bindings.records.fill(MacroRecord {
-            name: Name([0; 32]),
-            gamepad_mode: 0,
-            special_flag: 0,
-            max_steps: 0,
-            offset: 0,
-            key_map: Output::Disabled,
-            cycles_num: 0,
-            interval_ms: 0,
-        });
+        bindings.records.fill(UNBOUND);
     }
     bindings.marker = Marker::ENABLED;
     let rec = &mut bindings.records[j];
@@ -200,7 +221,7 @@ pub fn upload_plan(current: &Config, up: &MacroUpload) -> Result<MacroUploadPlan
     rec.key_map = up.trigger;
     rec.cycles_num = up.file.cycles;
     rec.interval_ms = up.file.interval_ms;
-    bindings.total_cnt = bindings.records.iter().filter(|r| r.max_steps > 0 && r.max_steps != 0xFFFF).count() as u8;
+    bindings.total_cnt = bound_count(bindings);
 
     let profile = crate::plan::full_write_plan(&config);
     let mut steps = vec![commands::enter_config(), commands::macro_erase(mode, up.slot, up.index)];

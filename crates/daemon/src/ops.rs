@@ -14,7 +14,8 @@ use eightbitdo_proto::commands::{self, CalTarget, ObjectReader, Request};
 use eightbitdo_proto::macros::{self, MacroUpload, steps_from_wire};
 use eightbitdo_proto::plan::{self, Diff, PlanKind};
 use eightbitdo_proto::profile::{
-    Config, GamepadMode, LedEffect, MACROS_PER_SLOT, Marker, OBJECT_LEN, SLOT_COUNT, Slot, slot_marker_offset,
+    Config, GamepadMode, LedEffect, MACROS_PER_SLOT, MacroRecord, Marker, OBJECT_LEN, SLOT_COUNT, Slot,
+    slot_marker_offset,
 };
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use serde_json::{Value, json};
@@ -112,6 +113,8 @@ pub enum Op {
     LedSet(LedEffect),
     MacroUpload(Box<MacroUpload>),
     MacroRead(u8, u8),
+    /// Unbinds a macro and erases its steps.
+    MacroDelete(u8, u8),
     RumbleTest {
         left: u8,
         right: u8,
@@ -207,14 +210,14 @@ pub fn parse(args: &[String]) -> Result<Option<Op>, OpError> {
             arity(3)?;
             Op::MacroUpload(Box::new(json_arg("macro JSON", a[2])?))
         }
-        ["macro", "read", ..] => {
+        ["macro", what @ ("read" | "delete"), ..] => {
             arity(4)?;
             let slot = slot_arg(a[2])? as u8;
             let index: u8 = num_arg("index", a[3])?;
             if usize::from(index) >= MACROS_PER_SLOT {
                 return Err(OpError::bad_args("macro index must be 0..3"));
             }
-            Op::MacroRead(slot, index)
+            if *what == "read" { Op::MacroRead(slot, index) } else { Op::MacroDelete(slot, index) }
         }
         ["rumble", "test", ..] => {
             arity(5)?;
@@ -569,17 +572,29 @@ pub fn run(op: &Op, t: &mut dyn Transport, sink: &mut Sink) -> Result<Outcome, O
         Op::MacroUpload(up) => upload_macro(t, up, sink),
         Op::MacroRead(slot, index) => {
             let c = read_config(t, "read", sink)?;
-            let rec = &c.slots[usize::from(*slot)].macros;
-            let r = rec.records[usize::from(*index)];
-            if !rec.marker.is_enabled() || r.max_steps == 0 || usize::from(r.max_steps) > macros::MAX_STEPS {
-                return Err(OpError::bad_args(format!("slot {slot} has no macro {index}")));
-            }
+            let r = bound_macro(&c, *slot, *index)?;
             let steps = read_macro_steps(t, c.gamepad_mode, *slot, *index, r.max_steps, sink)?;
             let result = json!({
                 "slot": slot, "index": index, "name": r.name.text(), "trigger": r.key_map,
                 "cycles": r.cycles_num, "interval_ms": r.interval_ms, "steps": steps,
             });
             Ok(Outcome { result, config: Some(c), ..Outcome::default() })
+        }
+        Op::MacroDelete(slot, index) => {
+            let old = read_config(t, "read", sink)?;
+            bound_macro(&old, *slot, *index)?;
+            let new = macros::unbind(&old, *slot, *index).map_err(|e| OpError::bad_args(e.to_string()))?;
+            let w = write_verified(t, &old, &new, false, sink)?;
+            let verified = w.result["verified"] == true;
+            if verified {
+                erase_macros(t, old.gamepad_mode, &[(*slot, *index)], sink)?;
+            }
+            Ok(Outcome {
+                result: json!({"slot": slot, "index": index, "verified": verified}),
+                config: Some(w.after),
+                changed: true,
+                ..Outcome::default()
+            })
         }
         Op::RumbleTest { left, right, ms } => {
             // No ack exists for 08; the stop is sent whatever happens in between.
@@ -643,11 +658,7 @@ fn reset(t: &mut dyn Transport, sink: &mut Sink) -> Result<Outcome, OpError> {
     execute(t, &[commands::led_effect_set(led)], "write", sink)?;
     let effect = read_led(t, sink)?;
     if !bound.is_empty() {
-        let mut steps = vec![commands::enter_config()];
-        steps.extend(bound.iter().map(|&(s, j)| commands::macro_erase(old.gamepad_mode, s, j)));
-        steps.push(commands::commit());
-        steps.push(commands::leave_config());
-        execute(t, &steps, "erase macros", sink)?;
+        erase_macros(t, old.gamepad_mode, &bound, sink)?;
     }
     let verified = w.result["verified"] == true && effect == led;
     let mut config = w.after;
@@ -662,6 +673,23 @@ fn reset(t: &mut dyn Transport, sink: &mut Sink) -> Result<Outcome, OpError> {
         active: w.active,
         led: Some(effect),
     })
+}
+
+/// Erases the step blocks of the given `(slot, index)` macros.
+fn erase_macros(t: &mut dyn Transport, mode: GamepadMode, which: &[(u8, u8)], sink: &mut Sink) -> Result<(), OpError> {
+    let mut steps = vec![commands::enter_config()];
+    steps.extend(which.iter().map(|&(s, j)| commands::macro_erase(mode, s, j)));
+    steps.push(commands::commit());
+    steps.push(commands::leave_config());
+    execute(t, &steps, "erase macros", sink).map(|_| ())
+}
+
+/// The binding of macro `index` in `slot`, or the error that there is none.
+fn bound_macro(c: &Config, slot: u8, index: u8) -> Result<MacroRecord, OpError> {
+    if !bound_macros(c).contains(&(slot, index)) {
+        return Err(OpError::bad_args(format!("slot {slot} has no macro {index}")));
+    }
+    Ok(c.slots[usize::from(slot)].macros.records[usize::from(index)])
 }
 
 fn read_led(t: &mut dyn Transport, sink: &mut Sink) -> Result<LedEffect, OpError> {

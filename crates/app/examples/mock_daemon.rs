@@ -382,6 +382,20 @@ impl Mock {
                     None => Err(bad(format!("no macro {j} in slot {i}"))),
                 }
             }
+            ["macro", "delete", s, idx] => {
+                let i = Self::slot_index(s)?;
+                let j: usize =
+                    idx.parse().ok().filter(|j| *j < MACROS_PER_SLOT).ok_or_else(|| bad("macro index must be 0..3"))?;
+                if std::env::var_os("MOCK_FAIL_WRITES").is_some() {
+                    return Err(("device_error", "the controller did not acknowledge the write (mock)".into()));
+                }
+                if self.macro_steps.remove(&(i, j)).is_none() {
+                    return Err(bad(format!("slot {i} has no macro {j}")));
+                }
+                self.config =
+                    eightbitdo_proto::macros::unbind(&self.config, i as u8, j as u8).expect("indices checked");
+                Ok(json!({"slot": i, "index": j, "verified": true}))
+            }
             ["reset", "--confirm"] => {
                 if std::env::var_os("MOCK_FAIL_WRITES").is_some() {
                     return Err(("device_error", "the controller did not acknowledge the write (mock)".into()));

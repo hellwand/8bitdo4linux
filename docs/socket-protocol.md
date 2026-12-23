@@ -51,6 +51,7 @@ Slots are 0-based. Complex values travel as one JSON string argument. A trailing
 | `["settings","led","get\|dynamic\|hotwheel\|custom\|off"]` | `{"effect":"Hotwheel"}`; setting also returns `"verified"` |
 | `["macro","upload","<MacroUpload JSON>"]` | `{"slot":0,"index":1,"steps":39,"verified":true}` |
 | `["macro","read","<slot>","<index>"]` | `{"slot","index","name","trigger","cycles","interval_ms","steps":[…]}` |
+| `["macro","delete","<slot>","<index>"]` | `{"slot":0,"index":1,"verified":true}`; removes the binding, then erases the steps. `bad_args` if there is no such macro |
 | `["rumble","test","<left 0-255>","<right 0-255>","<ms 1-5000>"]` | `{"left":128,"right":128,"ms":500}`; motors on, wait, then an explicit stop (command `08`, no ack exists) |
 
 Calibration (stick and trigger centre/range on the controller's second chip) and reset:

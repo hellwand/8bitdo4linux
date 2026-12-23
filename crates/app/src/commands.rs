@@ -64,6 +64,10 @@ pub fn macro_upload(up: &MacroUpload) -> Args {
     vec!["macro".into(), "upload".into(), serde_json::to_string(up).expect("MacroUpload serialises")]
 }
 
+pub fn macro_delete(slot: usize, index: usize) -> Args {
+    vec!["macro".into(), "delete".into(), slot.to_string(), index.to_string()]
+}
+
 pub fn macro_read(slot: usize, index: usize) -> Args {
     vec!["macro".into(), "read".into(), slot.to_string(), index.to_string()]
 }

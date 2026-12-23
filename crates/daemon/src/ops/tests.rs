@@ -299,6 +299,29 @@ fn macro_upload_is_verified_and_reads_back_identically() {
     assert_eq!(run_op(&Op::MacroRead(0, 3), &mut f).unwrap_err().code, "bad_args");
 }
 
+/// Deleting one macro must not touch the others, and must unbind before it erases: a button bound
+/// to erased steps would play garbage.
+#[test]
+fn macro_delete_unbinds_first_and_keeps_the_other_macros() {
+    let mut f = Fake::new(IMG_02);
+    let file = MacroFile::parse_ini(JUMP_INI).unwrap();
+    for (index, trigger) in [(0, Output::P2), (1, Output::P1)] {
+        let up = MacroUpload { slot: 0, index, name: "jump".into(), trigger, file: file.clone() };
+        run_op(&Op::MacroUpload(Box::new(up)), &mut f).unwrap();
+    }
+    f.sent.clear();
+    let out = run_op(&Op::MacroDelete(0, 1), &mut f).unwrap();
+    assert_eq!(out.result, json!({"slot": 0, "index": 1, "verified": true}));
+    let bindings = &out.config.unwrap().slots[0].macros;
+    assert_eq!((bindings.total_cnt, bindings.records[1].key_map), (1, Output::Disabled));
+    let write = f.sent.iter().position(|r| r[2] == 0x01 && r[3] == 0).expect("profile write");
+    let erase = f.sent.iter().position(|r| r[2] == 0x04 && r[3] == 0x01).expect("erase");
+    assert!(write < erase);
+    assert_eq!(run_op(&Op::MacroDelete(0, 1), &mut f).unwrap_err().code, "bad_args", "already gone");
+    let other = run_op(&Op::MacroRead(0, 0), &mut f).unwrap();
+    assert_eq!(other.result["steps"], serde_json::to_value(&file.steps).unwrap());
+}
+
 /// An empty slot is flash garbage around its marker: a binding there would belong to no profile.
 #[test]
 fn a_macro_needs_a_profile() {
@@ -351,6 +374,8 @@ fn parse_accepts_the_contract_shapes_and_rejects_bad_ones() {
         vec!["rumble", "test", "1", "1", "0"],
         vec!["rumble", "test", "1", "1", "999999"],
         vec!["macro", "read", "0", "4"],
+        vec!["macro", "delete", "0", "4"],
+        vec!["macro", "delete", "0"],
         vec!["profile", "frobnicate"],
     ] {
         assert_eq!(parse(&args(&bad)).unwrap_err().code, "bad_args", "{bad:?}");
