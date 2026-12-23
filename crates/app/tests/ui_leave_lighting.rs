@@ -40,7 +40,8 @@ fn switching_the_profile_saves_a_fresh_lighting_change() {
     let mut mock = Command::new(std::env::var("MOCK").expect("MOCK")).spawn().unwrap();
     std::thread::sleep(Duration::from_secs(1));
     let path = std::path::PathBuf::from(std::env::var("EIGHTBITDO4LINUX_SOCKET").unwrap());
-    let get = |slot| client::request(&path, 1, &commands::profile_get(slot), &mut |_| {}).unwrap();
+    // Only the profile: the reply also carries the revision, which every write raises.
+    let get = |slot| client::request(&path, 1, &commands::profile_get(slot), &mut |_| {}).unwrap()["profile"].clone();
     let state = client::request(&path, 1, &["status".into()], &mut |_| {}).unwrap();
     adw::init().unwrap();
     let app = adw::Application::builder().application_id("test.leave").build();

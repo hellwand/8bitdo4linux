@@ -14,6 +14,7 @@ use crate::pages;
 use adw::prelude::*;
 use eightbitdo_proto::profile::{LedEffect, Slot};
 use gtk::glib;
+use serde::Deserialize;
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -251,6 +252,7 @@ impl EditPage {
             if p.unchanged.borrow().is_some() && p.build_commands(&c).ok() == *p.unchanged.borrow() {
                 p.dirty.set(false);
                 c.update_chrome();
+                c.refresh();
             }
         });
     }
@@ -342,6 +344,13 @@ pub struct Ctl {
     slot_chosen: Cell<bool>,
     /// The latest active profile reported while busy (see `catch_up`).
     missed_active: Cell<Option<Option<usize>>>,
+    /// The profile summary of a state event that came while requests were running.
+    missed: RefCell<Option<Value>>,
+    /// Revision of the controller's content after the app's last request; `None` while it is read
+    /// and with a daemon that does not tell it.
+    known_rev: Cell<Option<u64>>,
+    /// Somebody else changed the controller: what is shown has to be read again (see `refresh`).
+    stale: Cell<bool>,
     current: RefCell<&'static str>,
     // chrome
     banner: adw::Banner,
@@ -504,6 +513,12 @@ impl Ctl {
                     }
                     JobMsg::Done(results) => {
                         ctl.set_busy(false, "");
+                        for v in results.iter().flatten() {
+                            if commands::foreign_change(ctl.known_rev.get(), v) {
+                                ctl.stale.set(true);
+                            }
+                            ctl.known_rev.set(commands::revision(v).or(ctl.known_rev.get()));
+                        }
                         if let Some(t) = then.take() {
                             t(&ctl, results);
                         }
@@ -539,10 +554,14 @@ impl Ctl {
         }
         self.quiet.set(Some(page.key));
         let sent = cmds.clone();
-        self.apply_page(page, move |c| c.adopt(&sent));
+        self.apply_page(page, move |c| {
+            c.adopt(&sent);
+            c.notify_listeners();
+            c.update_chrome();
+        });
     }
 
-    /// Takes over what was just written and confirmed, as if it had been read.
+    /// Takes over what was just written, as if it had been read.
     fn adopt(self: &Rc<Self>, cmds: &[Args]) {
         for c in cmds {
             let words: Vec<&str> = c.iter().map(String::as_str).collect();
@@ -556,7 +575,8 @@ impl Ctl {
                     };
                     let new = self.profile.borrow().as_ref().and_then(patched);
                     if new.is_none() {
-                        return self.load(false);
+                        self.stale.set(true);
+                        return;
                     }
                     if self.global_slot() == self.slot.get() {
                         self.global.borrow_mut().clone_from(&new);
@@ -570,102 +590,58 @@ impl Ctl {
                 _ => {}
             }
         }
-        self.notify_listeners();
-        self.update_chrome();
     }
 
-    /// (Re)loads the profile list, the selected slot and the LED effect.
+    /// (Re)loads the profiles, the active slot and the LED effect.
     pub fn load(self: &Rc<Self>, pick_slot: bool) {
+        if self.busy.get() {
+            return;
+        }
+        // Before the reading, so that a failed one is not repeated without end.
+        self.stale.set(false);
+        self.known_rev.set(None);
         self.run(
             "Reading the controller",
-            vec![commands::profile_list(), commands::profile_active()],
+            vec![commands::profile_get_all(), commands::led_get()],
             false,
             move |ctl, res| {
                 let mut it = res.into_iter();
-                let list = match it.next() {
-                    Some(Ok(v)) => match commands::parse_profile_list(&v) {
+                let (list, slots) = match it.next() {
+                    Some(Ok(v)) => match commands::parse_all(&v) {
                         Ok(l) => l,
                         Err(m) => return ctl.show_load_error(&m),
                     },
                     Some(Err(e)) => return ctl.show_load_error(&load_error_text(&e)),
                     None => return,
                 };
-                let active =
-                    it.next().and_then(Result::ok).as_ref().and_then(commands::parse_active).unwrap_or(list.cur_slot);
-                let mut list = list;
-                list.cur_slot = active;
+                *ctl.led.borrow_mut() = it.next().and_then(Result::ok).and_then(|v| commands::parse_led(&v).ok());
+                let valid = |i: usize| list.slots.get(i).is_some_and(|s| s.valid);
                 if pick_slot || !ctl.slot_chosen.get() {
-                    let valid = |i: usize| list.slots.get(i).is_some_and(|s| s.valid);
-                    let pick = if valid(usize::from(active)) {
-                        usize::from(active)
-                    } else {
-                        (0..3).find(|i| valid(*i)).unwrap_or(0)
-                    };
-                    ctl.slot.set(pick);
+                    let cur = usize::from(list.cur_slot);
+                    ctl.slot.set(if valid(cur) { cur } else { (0..3).find(|i| valid(*i)).unwrap_or(0) });
                     ctl.slot_chosen.set(true);
                 }
                 *ctl.list.borrow_mut() = Some(list);
-                ctl.rebuild_profile_menu();
-                ctl.load_slot();
+                // An empty slot is edited from the factory default.
+                let get = |i: usize| match slots.get(i) {
+                    Some(Err(m)) => Err(m.clone()),
+                    Some(Ok(Some(s))) => Ok(s.clone()),
+                    _ => Ok(model::default_slot(i)),
+                };
+                let (own, global) = match (get(ctl.slot.get()), get(ctl.global_slot())) {
+                    (Ok(o), Ok(g)) => (o, g),
+                    (Err(m), _) | (_, Err(m)) => {
+                        ctl.rebuild_profile_menu(); // another profile can still be chosen
+                        return ctl.show_load_error(&m);
+                    }
+                };
+                *ctl.profile.borrow_mut() = Some(own);
+                *ctl.global.borrow_mut() = Some(global);
+                ctl.banner.set_revealed(false);
+                ctl.stack.set_sensitive(true);
+                ctl.after_load();
             },
         );
-    }
-
-    fn load_slot(self: &Rc<Self>) {
-        let slot = self.slot.get();
-        let gslot = self.global_slot();
-        let valid = |i: usize| self.list.borrow().as_ref().and_then(|l| l.slots.get(i)).is_some_and(|s| s.valid);
-        // An empty slot is edited from the factory default; nothing to read.
-        let (own, glob) = (valid(slot), valid(gslot));
-        let mut cmds = Vec::new();
-        if own {
-            cmds.push(commands::profile_get(slot));
-        }
-        if glob && !(own && gslot == slot) {
-            cmds.push(commands::profile_get(gslot));
-        }
-        cmds.push(commands::led_get());
-        self.run("Reading the profile", cmds, false, move |ctl, res| {
-            let mut it = res.into_iter();
-            let mut read = |ctl: &Rc<Ctl>| -> Result<Slot, bool> {
-                match it.next() {
-                    Some(Ok(v)) => match commands::parse_profile_get(&v) {
-                        Ok(p) => Ok(p),
-                        Err(m) => {
-                            ctl.show_load_error(&m);
-                            Err(true)
-                        }
-                    },
-                    Some(Err(e)) => {
-                        ctl.show_load_error(&load_error_text(&e));
-                        Err(true)
-                    }
-                    None => Err(true),
-                }
-            };
-            let own_p = if own {
-                match read(ctl) {
-                    Ok(p) => Some(p),
-                    Err(_) => return,
-                }
-            } else {
-                None
-            };
-            let glob_p = if glob && !(own && gslot == slot) {
-                match read(ctl) {
-                    Ok(p) => Some(p),
-                    Err(_) => return,
-                }
-            } else {
-                own_p.clone().filter(|_| glob)
-            };
-            *ctl.profile.borrow_mut() = Some(own_p.unwrap_or_else(|| model::default_slot(slot)));
-            *ctl.global.borrow_mut() = Some(glob_p.unwrap_or_else(|| model::default_slot(gslot)));
-            *ctl.led.borrow_mut() = it.next().and_then(Result::ok).and_then(|v| commands::parse_led(&v).ok());
-            ctl.banner.set_revealed(false);
-            ctl.stack.set_sensitive(true);
-            ctl.after_load();
-        });
     }
 
     /// What the controller runs, as the menus name it ("Profile 1: GTA", "Factory default");
@@ -751,12 +727,28 @@ impl Ctl {
         if self.busy.get() {
             return; // another request followed; its end gets here again
         }
-        if let Some(active) = self.missed_active.take()
-            && self.follow_active(active)
-            && !self.any_dirty()
-        {
+        let moved = self.missed_active.take().is_some_and(|a| self.follow_active(a));
+        // Without revisions (old daemon) there is no telling whose change it was.
+        let missed = self.missed.take().filter(|_| self.known_rev.get().is_some());
+        if moved || missed.is_some_and(|m| self.is_news(&m)) {
+            self.stale.set(true);
+        }
+        self.refresh();
+    }
+
+    /// Reads the controller again if somebody else changed it; with unsaved edits, or while a
+    /// request runs, that waits until they are written or dropped.
+    fn refresh(self: &Rc<Self>) {
+        if self.stale.get() && !self.busy.get() && !self.any_dirty() {
             self.load(false);
         }
+    }
+
+    /// Does a state event tell of a change that is not the app's own? Reading everything again after
+    /// each own save would lock the page.
+    fn is_news(&self, summary: &Value) -> bool {
+        let led = || summary.get("led").and_then(|l| LedEffect::deserialize(l).ok());
+        news(self.known_rev.get(), commands::revision(summary), led(), *self.led.borrow())
     }
 
     /// Runs `go` now, or asks first when it would drop unsaved edits (see [`Leave`]). Discard
@@ -1047,6 +1039,7 @@ impl Ctl {
             p.reload(self);
         }
         self.update_chrome();
+        self.refresh();
     }
 
     /// Whether Apply and Revert (buttons, Ctrl+S, Ctrl+Z) can act now.
@@ -1058,7 +1051,17 @@ impl Ctl {
     pub fn apply(self: &Rc<Self>) {
         let key = *self.current.borrow();
         let Some(page) = self.edit_pages.borrow().iter().find(|p| p.key == key).cloned() else { return };
-        self.apply_page(page, |c| c.load(false));
+        if !self.slot_valid() {
+            return self.apply_page(page, |c| c.load(false)); // creates the profile
+        }
+        let sent = page.build_commands(self).unwrap_or_default();
+        self.apply_page(page, move |c| {
+            c.adopt(&sent);
+            if c.stale.get() {
+                return c.load(false); // also with edits on other pages: they are kept
+            }
+            c.after_load();
+        });
     }
 
     /// Writes one page's edits; `next` runs after a successful write and reloads what it needs
@@ -1125,6 +1128,16 @@ impl Ctl {
             }
         }
         c
+    }
+}
+
+/// See [`Ctl::is_news`]. `known` and `rev` are revisions, `None` from a daemon without them; the
+/// star button of the controller changes the effect without a new revision.
+fn news(known: Option<u64>, rev: Option<u64>, led: Option<LedEffect>, shown: Option<LedEffect>) -> bool {
+    match (known, rev) {
+        (Some(k), Some(r)) if r < k => false,
+        (Some(k), Some(r)) if r == k => led.is_some() && led != shown,
+        _ => true,
     }
 }
 
@@ -1353,6 +1366,9 @@ impl DeviceView {
             saved_gen: Cell::new(0),
             slot_chosen: Cell::new(false),
             missed_active: Cell::new(None),
+            missed: RefCell::new(None),
+            known_rev: Cell::new(None),
+            stale: Cell::new(false),
             current: RefCell::new("overview"),
             banner,
             busy_bar,
@@ -1552,13 +1568,16 @@ impl DeviceView {
             let active = a.as_u64().map(|n| n as usize).filter(|n| *n < 3);
             if self.ctl.busy.get() {
                 self.ctl.missed_active.set(Some(active));
+                *self.ctl.missed.borrow_mut() = summary.cloned();
                 return;
             }
-            self.ctl.follow_active(active);
+            let moved = self.ctl.follow_active(active);
+            if !moved && !summary.is_some_and(|s| self.ctl.is_news(s)) {
+                return;
+            }
         }
-        if !self.ctl.any_dirty() {
-            self.ctl.load(false);
-        }
+        self.ctl.stale.set(true);
+        self.ctl.refresh();
     }
 }
 
@@ -1712,6 +1731,18 @@ mod tests {
         assert_eq!(split_brand("My Pad"), ("My Pad", ""));
         assert_eq!(split_brand("8BitDoUltimate"), ("8BitDoUltimate", ""), "only the word 8BitDo");
         assert_eq!(split_brand("8BitDo "), ("8BitDo ", ""), "never an empty title");
+    }
+
+    /// Why: taking the event about the app's own save for a foreign change made it read everything
+    /// again after every save, which locked the page under the mouse.
+    #[test]
+    fn events_about_own_changes_are_no_news() {
+        let (dynamic, off) = (Some(LedEffect::Dynamic), Some(LedEffect::Off));
+        assert!(!news(Some(7), Some(7), dynamic, dynamic), "own save");
+        assert!(!news(Some(7), Some(6), off, dynamic), "an event older than the last reply");
+        assert!(news(Some(7), Some(8), dynamic, dynamic), "somebody else wrote");
+        assert!(news(Some(7), Some(7), off, dynamic), "star button on the controller");
+        assert!(news(None, Some(7), None, None), "a daemon without revisions in its replies");
     }
 
     /// A page that saves by itself hides Apply, except after a failed write: without the buttons

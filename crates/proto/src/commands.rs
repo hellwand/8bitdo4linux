@@ -144,6 +144,17 @@ pub fn read_object() -> Vec<Request> {
     (0..OBJECT_LEN).step_by(CHUNK).map(|off| read_chunk(off, CHUNK.min(OBJECT_LEN - off), OBJECT_LEN)).collect()
 }
 
+/// Reads of the [`read_object`] packets that hold any byte of `ranges` (offset, length): the same
+/// requests as for the whole object, only fewer.
+pub fn read_object_parts(ranges: &[(usize, usize)]) -> Vec<Request> {
+    let hit = |off: usize| ranges.iter().any(|&(o, l)| o < off + CHUNK && off < o + l);
+    (0..OBJECT_LEN)
+        .step_by(CHUNK)
+        .filter(|&off| hit(off))
+        .map(|off| read_chunk(off, CHUNK.min(OBJECT_LEN - off), OBJECT_LEN))
+        .collect()
+}
+
 /// The 20-byte header read (`cur_slot` at data bytes 0..2). [V] The app repeats it 5 times before a full write; once is enough.
 pub fn read_header() -> Vec<Request> {
     vec![read_chunk(0, 20, 20)]

@@ -2,7 +2,7 @@
 //! reply parsers, GTK-free. Slots are 0-based on the wire; the UI shows them as 1..3.
 
 use eightbitdo_proto::macros::{MacroFile, MacroStep, MacroUpload};
-use eightbitdo_proto::profile::{GamepadMode, LedEffect, Slot};
+use eightbitdo_proto::profile::{GamepadMode, LedEffect, Marker, Name, Slot};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -23,6 +23,43 @@ pub fn profile_active() -> Args {
 
 pub fn profile_get(slot: usize) -> Args {
     vec!["profile".into(), "get".into(), slot.to_string()]
+}
+
+/// The whole configuration: reading one profile takes the controller just as long.
+pub fn profile_get_all() -> Args {
+    args(["profile", "get", "all"])
+}
+
+/// The reply to [`profile_get_all`]: the overview that `profile list` gives, and per slot the
+/// profile, `None` for an empty one. The bytes of an empty slot can be anything (0xFF on a new
+/// controller), so they are not looked at; a profile that cannot be read is no reason to refuse the others.
+#[allow(clippy::type_complexity)]
+pub fn parse_all(v: &Value) -> Result<(ProfileList, Vec<Result<Option<Slot>, String>>), String> {
+    let slots = v.get("slots").and_then(Value::as_array).ok_or("reply to profile get all has no slots")?;
+    let enabled = |v: &Value| Marker::deserialize(&v["marker"]).is_ok_and(|m| m.is_enabled());
+    let (mut infos, mut all) = (Vec::new(), Vec::new());
+    for (i, s) in slots.iter().enumerate() {
+        let valid = enabled(s);
+        let name = Name::deserialize(&s["name"]).ok().filter(|_| valid).and_then(|n| n.text());
+        let macros = if valid && enabled(&s["macros"]) { s["macros"]["total_cnt"].clone() } else { json!(0) };
+        infos.push(json!({"slot": i, "valid": valid, "name": name, "macros": macros}));
+        let slot = valid.then(|| Slot::deserialize(s)).transpose();
+        all.push(slot.map_err(|e| format!("unexpected profile: {e}")));
+    }
+    let list = json!({"gamepad_mode": v["gamepad_mode"], "cur_slot": v["cur_slot"], "slots": infos});
+    Ok((ProfileList::deserialize(&list).map_err(|e| format!("unexpected profile list: {e}"))?, all))
+}
+
+/// Revision of the controller's content after a command (daemons up to 0.1.5 do not tell).
+pub fn revision(v: &Value) -> Option<u64> {
+    v.get("rev").and_then(Value::as_u64)
+}
+
+/// Did somebody else change the controller between the reply that told `known` and this one? Every
+/// write raises the revision by one, unless there was nothing to write.
+pub fn foreign_change(known: Option<u64>, reply: &Value) -> bool {
+    let own = u64::from(reply.get("verified").is_some() && reply["plan"] != "empty");
+    matches!((known, revision(reply)), (Some(k), Some(r)) if r != k + own)
 }
 
 pub fn profile_set(slot: usize, profile: &Slot) -> Args {
@@ -399,6 +436,43 @@ mod tests {
         assert_eq!((m.slot, m.index, m.steps, m.verified), (0, 1, 39, true));
         let step = json!({"ms":50,"keys":4096,"trigger":0,"left_joy":32639,"right_joy":32639});
         assert_eq!(parse_macro_steps(&json!({"steps":[step]})).unwrap()[0].keys, 0x1000);
+    }
+
+    /// Why: the app does not read again after its own writes, so a change made by somebody else just
+    /// before one of them must stand out in the reply, or the pages would never show it.
+    #[test]
+    fn a_change_by_somebody_else_shows_in_the_next_reply() {
+        let write = |rev| json!({"plan":"partial","writes":[],"verified":true,"rev":rev});
+        assert!(!foreign_change(Some(4), &write(5)), "only the own write");
+        assert!(foreign_change(Some(4), &write(6)));
+        assert!(!foreign_change(Some(4), &json!({"plan":"empty","writes":[],"verified":true,"rev":4})));
+        assert!(foreign_change(Some(4), &json!({"plan":"empty","writes":[],"verified":true,"rev":5})));
+        assert!(!foreign_change(Some(4), &json!({"effect":"Off","verified":true,"rev":5})), "effect set");
+        assert!(foreign_change(Some(4), &json!({"effect":"Off","rev":5})), "effect only read");
+        assert!(foreign_change(Some(4), &write(1)), "the daemon was restarted");
+        assert!(!foreign_change(None, &write(1)), "nothing known yet");
+        assert!(!foreign_change(Some(4), &json!({"plan":"partial","writes":[],"verified":true})), "older daemon");
+    }
+
+    /// Why: `profile get all` replaces `profile list`; both must tell the same, also about an empty
+    /// slot, whose bytes can be anything.
+    #[test]
+    fn the_whole_configuration_gives_the_overview_and_the_profiles() {
+        let mut cfg = fixture();
+        cfg.slots[1] = Config::default().slots[1].clone();
+        let mut v = serde_json::to_value(&cfg).unwrap();
+        v["slots"][1]["map"] = json!("garbage");
+        v["slots"][2] = v["slots"][0].clone();
+        v["slots"][2]["rumble"]["left"] = Value::Null; // a number the controller holds that is none
+        v["rev"] = json!(3);
+        let (list, slots) = parse_all(&v).unwrap();
+        assert_eq!((list.gamepad_mode, list.cur_slot), (cfg.gamepad_mode, cfg.cur_slot));
+        assert_eq!(slots[0], Ok(Some(cfg.slots[0].clone())));
+        assert_eq!((list.slots[0].valid, list.slots[0].name.clone()), (true, cfg.slots[0].name.text()));
+        assert_eq!(list.slots[0].macros, u32::from(cfg.slots[0].macros.total_cnt));
+        assert!(!list.slots[1].valid && list.slots[1].name.is_none() && slots[1] == Ok(None));
+        assert!(list.slots[2].valid && slots[2].is_err(), "one unreadable profile does not hide the others");
+        assert!(parse_all(&json!({})).is_err());
     }
 
     #[test]

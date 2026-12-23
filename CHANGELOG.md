@@ -14,6 +14,11 @@ All notable changes to this project are documented in this file. The format foll
 - `macro delete <slot> <index>` in the CLI and the daemon.
 - The live input (`input`) also reports the pressed buttons and the time of each change.
 
+### Changed
+
+- Saving a setting and opening a controller are faster: the app and the daemon no longer read the whole
+  configuration several times. What was saved is still read back and compared (#78).
+
 ### Fixed
 
 - **Buttons: A was swapped with B, and X with Y.** Profiles created by the app swapped them in games,
@@ -25,6 +30,10 @@ All notable changes to this project are documented in this file. The format foll
 - A setting changed and put back to the stored value no longer counts as an unsaved change.
 - Lighting: every save locked the page for a moment, which took the focus and ended a drag. It saves
   in the background now, and a change made during a save is saved as well.
+- The app read everything again and locked the page after each of its own saves. It does that only when
+  something else changed the controller: the command line, another program or the controller's own
+  buttons. Such a change made while a page had unsaved changes now shows up once they are saved or
+  reverted (#78).
 - Macro files of the vendor app: the triggers did not play (RT) or played the wrong one (LT).
 - Profiles: creating, renaming, copying or deleting a profile was reported as done even if reading
   it back did not confirm it.

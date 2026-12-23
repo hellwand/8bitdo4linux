@@ -112,7 +112,7 @@ fn settings_patches_of_every_page_apply_and_read_back() {
     assert_eq!((p.motion.sensitivity, p.motion.dead_zone, p.motion.target), (3, 55, MotionTarget::LeftStick));
     // Setting the same thing again changes nothing.
     let w = c::parse_write_result(&s.ok(c::settings_set(0, &model::name_patch("Renamed")))).unwrap();
-    assert_eq!(w.plan, "none");
+    assert_eq!(w.plan, "empty");
 }
 
 #[test]

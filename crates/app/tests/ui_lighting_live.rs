@@ -41,7 +41,8 @@ fn saving_neither_takes_the_focus_nor_drops_later_changes() {
     let mut mock = Command::new(std::env::var("MOCK").expect("MOCK")).spawn().unwrap();
     std::thread::sleep(Duration::from_secs(1));
     let path = std::path::PathBuf::from(std::env::var("EIGHTBITDO4LINUX_SOCKET").unwrap());
-    let get = |slot| client::request(&path, 1, &commands::profile_get(slot), &mut |_| {}).unwrap();
+    // Only the profile: the reply also carries the revision, which every write raises.
+    let get = |slot| client::request(&path, 1, &commands::profile_get(slot), &mut |_| {}).unwrap()["profile"].clone();
     let state = client::request(&path, 1, &["status".into()], &mut |_| {}).unwrap();
     adw::init().unwrap();
     let app = adw::Application::builder().application_id("test.leave").build();
@@ -64,10 +65,24 @@ fn saving_neither_takes_the_focus_nor_drops_later_changes() {
     let focused = || gtk::prelude::GtkWindowExt::focus(&win).is_some_and(|f| f == *scale.upcast_ref::<gtk::Widget>());
     assert!(focused(), "the test needs the focus on the slider");
     let (mut saves, mut was_busy, mut kept) = (0, false, true);
+    // The window passes on every changed summary of the state, also those about the app's own saves.
+    let summary = || {
+        let s = client::request(&path, 1, &["status".into()], &mut |_| {}).unwrap();
+        s["devices"][0]["profiles"].clone()
+    };
+    let (mut seen, mut asked) = (summary(), Instant::now());
     scale.set_value(40.0);
     let end = Instant::now() + Duration::from_secs(6);
     while Instant::now() < end {
         pump(5);
+        if asked.elapsed() > Duration::from_millis(150) {
+            asked = Instant::now();
+            let now = summary();
+            if now != seen {
+                view.profiles_changed(Some(&now));
+                seen = now;
+            }
+        }
         let busy = view.ctl.busy.get();
         if busy && !was_busy {
             saves += 1;
@@ -79,11 +94,12 @@ fn saving_neither_takes_the_focus_nor_drops_later_changes() {
         kept &= focused() && scale.is_sensitive();
     }
     let stored = get(0);
+    assert_ne!(seen["rev"], json!(1), "the test needs events about the saves");
     mock.kill().unwrap();
     mock.wait().unwrap();
     assert!(kept, "the slider lost the focus or was locked");
     assert_eq!(saves, 2, "one save per change and no reading in between");
-    let shown = eightbitdo4linux_app::commands::parse_profile_get(&stored).unwrap();
+    let shown = serde_json::from_value(stored.clone()).unwrap();
     assert_ne!(stored, before);
     assert_eq!(eightbitdo4linux_app::model::Lighting::of(&shown).brightness(), 200, "the later change arrived");
     assert!(!view.has_unsaved());

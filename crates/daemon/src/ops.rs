@@ -14,7 +14,7 @@ use eightbitdo_proto::commands::{self, CalTarget, ObjectReader, Request};
 use eightbitdo_proto::macros::{self, MacroUpload, steps_from_wire};
 use eightbitdo_proto::plan::{self, Diff, PlanKind};
 use eightbitdo_proto::profile::{
-    Config, GamepadMode, LedEffect, MACROS_PER_SLOT, MacroRecord, Marker, OBJECT_LEN, SLOT_COUNT, Slot,
+    Config, GamepadMode, LedEffect, MACROS_PER_SLOT, MacroRecord, Marker, OBJECT_LEN, RecordKind, SLOT_COUNT, Slot,
     slot_marker_offset,
 };
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
@@ -488,6 +488,100 @@ fn set_slot(
     Ok(Outcome { result: w.result, config: Some(config), changed, active: w.active, led: None })
 }
 
+/// The slot of `c` with the merge patch applied.
+fn patched(c: &Config, n: usize, patch: &Value) -> Result<Slot, OpError> {
+    if !c.slots[n].marker.is_enabled() {
+        return Err(OpError::bad_args(format!("slot {n} holds no profile; create it with profile set")));
+    }
+    let mut v = serde_json::to_value(&c.slots[n]).map_err(|e| OpError { code: "internal", msg: e.to_string() })?;
+    merge_patch(&mut v, patch);
+    serde_json::from_value(v).map_err(|e| OpError::bad_args(format!("the patch does not give a valid slot: {e}")))
+}
+
+/// The records of slot `n` that `patch` names, as (offset, length), and the header (slot flags).
+/// `None` for a key that is no record.
+fn patched_ranges(n: usize, patch: &Value) -> Option<Vec<(usize, usize)>> {
+    let mut ranges = vec![(0, 20)];
+    for key in patch.as_object()?.keys() {
+        let kind = match key.as_str() {
+            "marker" => continue, // in the header
+            "name" => RecordKind::Name,
+            "rumble" => RecordKind::Rumble,
+            "sticks" => RecordKind::Sticks,
+            "triggers" => RecordKind::Triggers,
+            "special" => RecordKind::Special,
+            "map" => RecordKind::MapKey,
+            "macros" => RecordKind::MacroFun,
+            "x_rumble" => RecordKind::XRumble,
+            "motion" => RecordKind::Motion,
+            "dynamic" => RecordKind::Dynamic,
+            "hotwheel" => RecordKind::Hotwheel,
+            "single" => RecordKind::Single,
+            _ => return None,
+        };
+        ranges.push((kind.offset(n), kind.size()));
+    }
+    Some(ranges)
+}
+
+/// `base` with the packets that hold `ranges` read again.
+fn read_parts(
+    t: &mut dyn Transport,
+    base: &Config,
+    ranges: &[(usize, usize)],
+    phase: &'static str,
+    sink: &mut Sink,
+) -> Result<Config, OpError> {
+    let mut steps = vec![commands::enter_config()];
+    steps.extend(commands::read_object_parts(ranges));
+    steps.push(commands::leave_config());
+    let acks = execute(t, &steps, phase, sink)?;
+    let (mut image, mut filled) = (base.to_bytes(), [false; OBJECT_LEN]);
+    for (off, data) in acks.iter().filter_map(|r| commands::parse_read_reply(r)) {
+        if off + data.len() <= OBJECT_LEN {
+            image[off..off + data.len()].copy_from_slice(data);
+            filled[off..off + data.len()].fill(true);
+        }
+    }
+    if ranges.iter().any(|&(o, l)| filled[o..o + l].contains(&false)) {
+        return Err(OpError::device("the controller's configuration read was incomplete"));
+    }
+    Ok(Config::parse(&image))
+}
+
+/// `settings set` without reading the whole object twice, which took nearly all of its 0.9 s over
+/// the dongle. Only the records the patch names are read before and after the write; `known`, an
+/// earlier read, stands in for the rest. `None`, with nothing written, if those records are not as
+/// in `known` any more (somebody else changed them) or this is no partial write: the caller then
+/// does it the long way.
+fn settings_set_quick(
+    t: &mut dyn Transport,
+    known: &Config,
+    n: usize,
+    patch: &Value,
+    sink: &mut Sink,
+) -> Result<Option<Outcome>, OpError> {
+    let Some(ranges) = patched_ranges(n, patch).filter(|_| known.slots[n].marker.is_enabled()) else {
+        return Ok(None);
+    };
+    let old = read_parts(t, known, &ranges, "read", sink)?;
+    if !same_on_device(&old, known) {
+        return Ok(None);
+    }
+    let mut new = old.clone();
+    new.slots[n] = patched(&old, n, patch)?;
+    let Diff::Partial(writes) = plan::diff(&old.to_bytes(), &new.to_bytes()) else { return Ok(None) };
+    // The JSON form of a slot tidies up a name with leftovers behind its end: not looked at above.
+    if writes.iter().any(|w| !ranges.iter().any(|&(o, l)| o <= w.offset && w.offset + w.len <= o + l)) {
+        return Ok(None);
+    }
+    execute(t, &plan::write_plan(&old, &new).steps, "write", sink)?;
+    let after = read_parts(t, &new, &ranges, "verify", sink)?;
+    let writes: Vec<_> = writes.iter().map(|w| json!({"offset": w.offset, "len": w.len})).collect();
+    let result = json!({"plan": "partial", "writes": writes, "verified": same_on_device(&after, &new)});
+    Ok(Some(Outcome { result, config: Some(after), changed: true, ..Outcome::default() }))
+}
+
 fn delete_slot(s: &mut Slot) {
     // Like the app's clearConfigWith: markers of all records but motion and LED go to 0.
     s.marker = Marker::DELETED;
@@ -500,8 +594,8 @@ fn delete_slot(s: &mut Slot) {
     s.x_rumble.marker = Marker::DELETED;
 }
 
-/// Runs one operation.
-pub fn run(op: &Op, t: &mut dyn Transport, sink: &mut Sink) -> Result<Outcome, OpError> {
+/// Runs one operation. `known`: the configuration as last read, if any; it may be outdated.
+pub fn run(op: &Op, known: Option<&Config>, t: &mut dyn Transport, sink: &mut Sink) -> Result<Outcome, OpError> {
     match op {
         Op::ProfileList => {
             let c = read_config(t, "read", sink)?;
@@ -544,15 +638,13 @@ pub fn run(op: &Op, t: &mut dyn Transport, sink: &mut Sink) -> Result<Outcome, O
             set_slot(t, old, *n, s, deactivate, sink)
         }
         Op::SettingsSet(n, patch) => {
-            let old = read_config(t, "read", sink)?;
-            if !old.slots[*n].marker.is_enabled() {
-                return Err(OpError::bad_args(format!("slot {n} holds no profile; create it with profile set")));
+            if let Some(k) = known
+                && let Some(out) = settings_set_quick(t, k, *n, patch, sink)?
+            {
+                return Ok(out);
             }
-            let mut v =
-                serde_json::to_value(&old.slots[*n]).map_err(|e| OpError { code: "internal", msg: e.to_string() })?;
-            merge_patch(&mut v, patch);
-            let s: Slot = serde_json::from_value(v)
-                .map_err(|e| OpError::bad_args(format!("the patch does not give a valid slot: {e}")))?;
+            let old = read_config(t, "read", sink)?;
+            let s = patched(&old, *n, patch)?;
             set_slot(t, old, *n, s, false, sink)
         }
         Op::LedGet => {

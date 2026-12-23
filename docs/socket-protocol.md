@@ -44,7 +44,7 @@ Slots are 0-based. Complex values travel as one JSON string argument. A trailing
 | args | result |
 |---|---|
 | `["profile","list"]` | gamepad mode, `cur_slot`, per slot `{slot, valid, name, macros}` |
-| `["profile","active"]` | `{"slot":0,"raw":0}`; `slot` is `null` if the controller reports none (`raw` >= 3). Read from the 20-byte header (`cur_slot`), the same place the vendor app uses |
+| `["profile","active"]` | `{"slot":0,"raw":0,"led":"Dynamic"}` (no `led` from the oldest daemons); `slot` is `null` if the controller reports none (`raw` >= 3). Read from the 20-byte header (`cur_slot`), the same place the vendor app uses |
 | `["profile","activate","<0\|1\|2\|none>"]`, optional trailing `"--persist"` | `{"active":1,"persisted":false,"verified":true}` (`active` is `null` for none). Sends `07 00`, a header read of the three slot flags, one `01` write of exactly offset 0x12, length 2 (`cur_slot`), then reads `0D` back (`verified` = it reports the written slot, or 6 for none). `bad_args` if the slot holds no profile (it would only apply defaults). Without `--persist` nothing is committed: the slot holds until power-off (on Bluetooth the firmware saves it at power-off anyway). With `--persist`, after a successful read-back: `05 01` (transport switch position) selects the bank, `14 00 <bank> 00`, then commit `06 00 23 01` (a 4 KiB flash erase/write, about 4 s; `persisted` is false if the read-back failed, nothing is committed then). Updates the state's `profiles.active` and broadcasts |
 | `["profile","get","<slot>\|all"]` | `{"slot":0,"profile":{…}}`, or the whole configuration for `all` |
 | `["profile","set","<slot>","<Slot JSON>"]`, `["profile","delete","<slot>"]`, `["settings","set","<slot>","<merge patch>"]` | `{"plan":"empty\|partial\|full","writes":[{"offset":152,"len":8}],"verified":true}`. `profile delete` of the active slot also switches the controller to "No profile" in the same commit (2-byte write of `cur_slot` = 3, checked with `0D` = 6): the result then has `"active":null`, `profiles.active` becomes `null` and is broadcast |
@@ -53,6 +53,13 @@ Slots are 0-based. Complex values travel as one JSON string argument. A trailing
 | `["macro","read","<slot>","<index>"]` | `{"slot","index","name","trigger","cycles","interval_ms","steps":[…]}` |
 | `["macro","delete","<slot>","<index>"]` | `{"slot":0,"index":1,"verified":true}`; removes the binding, then erases the steps. `bad_args` if there is no such macro |
 | `["rumble","test","<left 0-255>","<right 0-255>","<ms 1-5000>"]` | `{"left":128,"right":128,"ms":500}`; motors on, wait, then an explicit stop (command `08`, no ack exists) |
+
+Every successful reply in this table also carries `"rev"`: `profiles.rev` of the state object after the
+command (daemons up to 0.1.5 leave it out, and it is missing until a profile command has read the
+configuration). A write raises it by one, except one with `"plan":"empty"`. So a client can tell the
+`state` event about its own write from others, and sees in the reply whether somebody else wrote in
+between (it rose by more than its own writes). For `profile get all` it stands next to the fields of
+the configuration.
 
 Calibration (stick and trigger centre/range on the controller's second chip) and reset:
 
@@ -77,7 +84,9 @@ Rules for every device command:
 - They run in the daemon's single device worker, one at a time; battery polling pauses while one
   runs and for 2 s afterwards, so a device operation never interleaves with a battery query.
 - Every write reads the object just before, writes only what differs, reads it back and compares;
-  `verified: false` means the controller accepted the writes but holds something else.
+  `verified: false` means the controller accepted the writes but holds something else. `settings set`
+  reads only the header and the records named in the patch, before and after, if the daemon has read
+  the whole object earlier and those records are still the same; else the whole object.
 - One request at a time, each waits for its ack (1 s, 4 s for commit/erase). A missing ack stops the
   operation with `device_error`; nothing is retried, the dongle may be stuck.
 - The first moments after a controller links are left alone (see README). A request in that time

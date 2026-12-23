@@ -119,7 +119,7 @@ impl Transport for Fake {
 }
 
 fn run_op(op: &Op, f: &mut Fake) -> Result<Outcome, OpError> {
-    run(op, f, &mut |_, _, _| {})
+    run(op, None, f, &mut |_, _, _| {})
 }
 
 fn reports(steps: &[Request]) -> Vec<[u8; 64]> {
@@ -299,6 +299,125 @@ fn macro_upload_is_verified_and_reads_back_identically() {
     assert_eq!(run_op(&Op::MacroRead(0, 3), &mut f).unwrap_err().code, "bad_args");
 }
 
+fn count(f: &Fake, cmd: u8) -> usize {
+    f.sent.iter().filter(|r| r[2] == cmd).count()
+}
+
+/// Why: every setting used to take 0.9 s, nearly all of it for reading the whole object twice. With
+/// a copy that is still right, only the packets of the changed record and the header are read.
+#[test]
+fn settings_set_with_a_known_configuration_reads_only_what_it_changes() {
+    let mut f = Fake::new(IMG_02);
+    let (known, mut want) = (f.config(), f.config());
+    want.slots[0].sticks.left_start = 38;
+    let op = Op::SettingsSet(0, json!({"sticks": {"left_start": 38}}));
+    let out = run(&op, Some(&known), &mut f, &mut |_, _, _| {}).unwrap();
+    assert_eq!((&out.result["verified"], out.changed), (&json!(true), true));
+    assert_eq!(f.config().to_bytes(), want.to_bytes());
+    assert_eq!(out.config.unwrap().to_bytes(), want.to_bytes());
+    assert!(count(&f, 0x02) <= 6, "{} read packets", count(&f, 0x02));
+}
+
+/// Why: records are written whole. Another computer (over another link) may have changed another
+/// field of the same record since the copy was made; writing the record from the copy would undo
+/// that and still read back as written.
+#[test]
+fn an_outdated_copy_does_not_undo_a_change_in_the_same_record() {
+    let mut f = Fake::new(IMG_02);
+    let known = f.config();
+    let mut now = known.clone();
+    now.slots[0].sticks.right_start = 21; // same record as the setting
+    now.slots[0].triggers.lt_start = 77; // another record
+    now.cur_slot = 2;
+    f.obj = now.to_bytes();
+    let op = Op::SettingsSet(0, json!({"sticks": {"left_start": 38}}));
+    let out = run(&op, Some(&known), &mut f, &mut |_, _, _| {}).unwrap();
+    now.slots[0].sticks.left_start = 38;
+    assert_eq!(f.config().to_bytes(), now.to_bytes());
+    assert_eq!(out.result["verified"], true);
+    assert_eq!(out.config.unwrap().to_bytes(), now.to_bytes(), "read anew, not taken from the copy");
+}
+
+/// Why: a value that the copy already has gives nothing to write there. If the controller holds
+/// something else by now, the setting must still arrive, not only be reported.
+#[test]
+fn a_setting_that_only_the_outdated_copy_holds_is_written() {
+    let mut f = Fake::new(IMG_02);
+    let known = f.config();
+    let lt = known.slots[0].triggers.lt_start;
+    let mut now = known.clone();
+    now.slots[0].triggers.lt_start = lt + 9;
+    f.obj = now.to_bytes();
+    let op = Op::SettingsSet(0, json!({"sticks": {"left_start": 38}, "triggers": {"lt_start": lt}}));
+    let out = run(&op, Some(&known), &mut f, &mut |_, _, _| {}).unwrap();
+    assert_eq!(out.result["verified"], true);
+    assert_eq!((f.config().slots[0].sticks.left_start, f.config().slots[0].triggers.lt_start), (38, lt));
+}
+
+/// Why: the slot may have been deleted elsewhere; the copy must not bring settings into it.
+#[test]
+fn a_slot_deleted_since_the_copy_is_refused_without_writing() {
+    let mut f = Fake::new(IMG_02);
+    let known = f.config();
+    let mut now = known.clone();
+    now.slots[0].marker = Marker::DELETED;
+    f.obj = now.to_bytes();
+    let op = Op::SettingsSet(0, json!({"sticks": {"left_start": 38}}));
+    assert_eq!(run(&op, Some(&known), &mut f, &mut |_, _, _| {}).unwrap_err().code, "bad_args");
+    assert_eq!(count(&f, 0x01), 0);
+}
+
+/// Why: a write that did not stick is reported, not tried again.
+#[test]
+fn a_quick_write_that_does_not_stick_is_reported_and_not_repeated() {
+    let mut f = Fake::new(IMG_02);
+    let known = f.config();
+    f.drop_writes = true;
+    let op = Op::SettingsSet(0, json!({"sticks": {"left_start": 38}}));
+    let out = run(&op, Some(&known), &mut f, &mut |_, _, _| {}).unwrap();
+    assert_eq!((&out.result["verified"], count(&f, 0x01)), (&json!(false), 1));
+    assert_eq!(out.config.unwrap().to_bytes(), known.to_bytes(), "what the controller really holds");
+}
+
+/// Why: only what was read just before may be written, also when more than the patch asks for changes
+/// (here a name with leftovers behind its end, which its JSON form does not have).
+#[test]
+fn a_write_outside_the_records_read_goes_the_long_way() {
+    let mut f = Fake::new(IMG_02);
+    let name = RecordKind::Name.offset(0);
+    f.obj[name + 28..name + 32].copy_from_slice(&[0, 0, 0, b'x']);
+    let known = f.config();
+    let op = Op::SettingsSet(0, json!({"sticks": {"left_start": 38}}));
+    let out = run(&op, Some(&known), &mut f, &mut |_, _, _| {}).unwrap();
+    assert_eq!(out.result["verified"], true);
+    assert!(count(&f, 0x02) > 72, "the whole object before and after the write");
+}
+
+/// Why: a record left out of `patched_ranges` would be written without a look at the controller.
+#[test]
+fn the_ranges_of_a_patch_cover_everything_it_can_change() {
+    let mut base = Config::parse(&IMG_02.try_into().unwrap());
+    base.slots = std::array::from_fn(|_| base.slots[0].clone());
+    let mut other = Config::default();
+    for s in 0..SLOT_COUNT {
+        other.slots[s].marker = Marker::DELETED;
+        (other.slots[s].rumble.left, other.slots[s].rumble.right) = (0.1, 0.1); // 0xFF is no number
+        let v = serde_json::to_value(&other.slots[s]).unwrap();
+        for (key, value) in v.as_object().unwrap() {
+            let patch = json!({ key: value });
+            let mut slot = serde_json::to_value(&base.slots[s]).unwrap();
+            merge_patch(&mut slot, &patch);
+            let mut new = base.clone();
+            new.slots[s] = serde_json::from_value(slot).unwrap();
+            let (a, b) = (base.to_bytes(), new.to_bytes());
+            let ranges = patched_ranges(s, &patch).unwrap_or_else(|| panic!("{key} is unknown"));
+            for i in (0..OBJECT_LEN).filter(|&i| a[i] != b[i]) {
+                assert!(ranges.iter().any(|&(o, l)| (o..o + l).contains(&i)), "{key}: byte {i} not read");
+            }
+        }
+    }
+}
+
 /// Deleting one macro must not touch the others, and must unbind before it erases: a button bound
 /// to erased steps would play garbage.
 #[test]
@@ -397,8 +516,9 @@ fn calibrate_start_waits_for_a_slow_ack_and_reports_centering() {
     let mut f = Fake::new(IMG_17);
     f.silent_polls = 4;
     let mut stages = Vec::new();
-    let out = run(&Op::CalibrateStart(CalTarget::Both), &mut f, &mut |p, _, total| stages.push((p.to_string(), total)))
-        .unwrap();
+    let out =
+        run(&Op::CalibrateStart(CalTarget::Both), None, &mut f, &mut |p, _, total| stages.push((p.to_string(), total)))
+            .unwrap();
     assert_eq!(out.result, json!({"stage": "moving", "target": "both"}));
     assert_eq!(f.sent, vec![frame(&[0x81, 0x04, 0x60, 0, 0, 0, 0, 0, 0xFF, 0xFF])]);
     assert!(stages.len() >= 2 && stages.iter().all(|s| *s == ("centering".to_string(), 0)), "{stages:?}");

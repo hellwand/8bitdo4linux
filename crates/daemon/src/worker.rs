@@ -30,6 +30,7 @@ use crate::smooth::median;
 use crate::state::{CalibrationState, Connection, DeviceState, PROTOCOL, ProfilesSummary, State};
 use crate::uhid::UhidBattery;
 use eightbitdo_proto::commands::CalTarget;
+use eightbitdo_proto::profile::Config;
 
 /// Reads per sample, spacing between them, and spacing between samples.
 const READS_PER_SAMPLE: usize = 3;
@@ -150,6 +151,9 @@ struct Dev {
     /// A device operation is running: no sampling.
     busy: bool,
     profiles: Option<ProfilesSummary>,
+    /// The configuration as last read, for quick writes (see [`ops::run`]). Maybe outdated: another
+    /// computer can change it over another link.
+    image: Option<Config>,
     /// Next read of the active slot (only while a client watches).
     next_poll: Instant,
     /// Open calibration session: no battery queries, other commands refused.
@@ -181,6 +185,7 @@ impl Dev {
             uhid_failed: false,
             busy: false,
             profiles: None,
+            image: None,
             next_poll: ready_at,
             calibration: None,
         }
@@ -222,7 +227,7 @@ impl Dev {
         let r = match hidraw::open(&self.node) {
             Ok(file) => {
                 let mut t = HidrawTransport(file);
-                self.exec(|_| ops::run(&Op::ProfileActive, &mut t, &mut |_, _, _| {}))
+                self.exec(|_| ops::run(&Op::ProfileActive, None, &mut t, &mut |_, _, _| {}))
             }
             Err(e) => Err(OpError::device(format!("open {}: {e}", self.node.display()))),
         };
@@ -268,13 +273,27 @@ impl Dev {
     /// Runs `op` over `t` (see [`Dev::exec`]) and updates the profile summary.
     fn run_op(&mut self, op: &Op, t: &mut dyn Transport, sink: &mut ops::Sink) -> Result<serde_json::Value, OpError> {
         self.exec(|d| {
-            let out = ops::run(op, t, sink);
+            let known = d.image.take();
+            let out = ops::run(op, known.as_ref(), t, sink);
+            d.image = match &out {
+                Ok(o) if o.config.is_some() => o.config.clone(),
+                // The effect is not part of the configuration, and the active slot is always read.
+                Ok(o) if !o.changed || matches!(op, Op::LedSet(_) | Op::ProfileActivate { .. }) => known,
+                _ => None,
+            };
             // A failed write may still have changed the device; make watchers look again.
             match &out {
                 Ok(o) => d.note(o),
                 Err(_) => d.note(&Outcome { changed: true, ..Outcome::default() }),
             }
-            out.map(|o| o.result)
+            let rev = d.profiles.as_ref().map(|p| p.rev);
+            out.map(|mut o| {
+                // So that a client can tell the event about its own change from others.
+                if let (Some(rev), Some(m)) = (rev, o.result.as_object_mut()) {
+                    m.insert("rev".into(), rev.into());
+                }
+                o.result
+            })
         })
     }
 
@@ -521,7 +540,7 @@ impl Worker {
         }
         if matches!(op, Op::CalibrateStart(_) | Op::CalibrateSave(_)) {
             // Not a profile operation: no profile revision bump, session handling afterwards.
-            let r = d.exec(|_| ops::run(&op, &mut t, &mut *job.progress)).map(|o| o.result);
+            let r = d.exec(|_| ops::run(&op, None, &mut t, &mut *job.progress)).map(|o| o.result);
             if r.is_ok() {
                 match op {
                     Op::CalibrateStart(target) => d.begin_calibration(target),
@@ -826,6 +845,28 @@ mod tests {
         d.note(&Outcome { active: Some(2), ..Outcome::default() });
         assert_eq!(d.profiles.as_ref().unwrap().active, Some(2));
         assert_eq!(d.profiles.as_ref().unwrap().rev, 1);
+    }
+
+    /// Why: a failed operation may have changed anything, so the copy for quick writes must go; and
+    /// clients need the revision to tell their own changes from others.
+    #[test]
+    fn a_failed_operation_drops_the_copy_and_replies_carry_the_revision() {
+        struct Silent;
+        impl Transport for Silent {
+            fn send(&mut self, _: &[u8; 64]) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn recv(&mut self, _: Duration) -> std::io::Result<Option<Vec<u8>>> {
+                Ok(None)
+            }
+        }
+        let mut d = dev_with_profiles(Some(0));
+        d.image = Some(Config::default());
+        let r = d.run_op(&Op::RumbleTest { left: 0, right: 0, ms: 1 }, &mut Silent, &mut |_, _, _| {}).unwrap();
+        assert_eq!(r["rev"], 4);
+        assert!(d.image.is_some(), "a rumble test changes nothing");
+        d.run_op(&Op::ProfileList, &mut Silent, &mut |_, _, _| {}).unwrap_err();
+        assert!(d.image.is_none());
     }
 
     fn dev_with_profiles(active: Option<u8>) -> Dev {

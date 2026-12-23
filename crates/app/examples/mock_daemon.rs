@@ -40,6 +40,8 @@ fn bad(msg: impl Into<String>) -> Fail {
 pub struct Mock {
     pub config: Config,
     pub led: LedEffect,
+    /// Counts the writes, like the daemon; also in every reply.
+    pub rev: u64,
     /// Step counts per (slot, index) of uploaded macros.
     pub macro_steps: HashMap<(usize, usize), Value>,
     /// Calibration session: target and start (unix seconds).
@@ -89,7 +91,7 @@ impl Default for Mock {
 
 impl Mock {
     pub fn new() -> Mock {
-        Mock { config: fixture(), led: LedEffect::Hotwheel, macro_steps: HashMap::new(), calibration: None }
+        Mock { config: fixture(), led: LedEffect::Hotwheel, macro_steps: HashMap::new(), calibration: None, rev: 1 }
     }
 
     fn slot_index(s: &str) -> Result<usize, Fail> {
@@ -135,7 +137,8 @@ impl Mock {
     pub fn profiles_summary(&self) -> Value {
         json!({
             "active": (self.config.cur_slot < 3).then_some(self.config.cur_slot),
-            "rev": 0,
+            "rev": self.rev,
+            "led": self.led,
             "names": self.config.slots.iter().map(|s| if s.marker.is_enabled() { s.name.text() } else { None }).collect::<Vec<_>>(),
         })
     }
@@ -162,7 +165,7 @@ impl Mock {
         let new = new.rebased_on(&self.config);
         let d = plan::diff(&self.config.to_bytes(), &new.to_bytes());
         let (kind, writes) = match &d {
-            Diff::Unchanged => ("none", vec![]),
+            Diff::Unchanged => ("empty", vec![]),
             Diff::Partial(w) => ("partial", w.iter().map(|r| json!({"offset": r.offset, "len": r.len})).collect()),
             Diff::Full => ("full", vec![json!({"offset": 0, "len": 1592})]),
         };
@@ -183,6 +186,19 @@ impl Mock {
     }
 
     pub fn handle(&mut self, args: &[String], progress: &mut dyn FnMut(Value)) -> Result<Value, Fail> {
+        let mut r = self.answer(args, progress);
+        // Every write but an empty one; a failed one may have changed something.
+        self.rev += u64::from(match &r {
+            Ok(v) => v.get("verified").is_some() && v["plan"] != "empty",
+            Err((code, _)) => *code == "device_error",
+        });
+        if let Ok(Value::Object(m)) = &mut r {
+            m.insert("rev".into(), json!(self.rev));
+        }
+        r
+    }
+
+    fn answer(&mut self, args: &[String], progress: &mut dyn FnMut(Value)) -> Result<Value, Fail> {
         let mut args: Vec<String> = args.to_vec();
         // Optional trailing `--device <id>`.
         if args.len() >= 2 && args[args.len() - 2] == "--device" {
@@ -211,7 +227,7 @@ impl Mock {
             ["profile", "list"] => Ok(self.list()),
             ["profile", "active"] => {
                 let raw = self.config.cur_slot;
-                Ok(json!({"slot": (raw < 3).then_some(raw), "raw": raw}))
+                Ok(json!({"slot": (raw < 3).then_some(raw), "raw": raw, "led": self.led}))
             }
             ["profile", "get", "all"] => Ok(serde_json::to_value(&self.config).expect("config")),
             ["profile", "get", s] => {
