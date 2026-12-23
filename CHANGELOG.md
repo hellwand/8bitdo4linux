@@ -13,6 +13,9 @@ All notable changes to this project are documented in this file. The format foll
   saved as a file; importing a file opens it in the editor (#24).
 - While recording a macro, every press, release and pause appears in the list as it happens, with the
   running time of the newest step (#80).
+- Buttons: the macros of the profile are in the list of functions of every button that can start one.
+  Choosing one takes it from the button it was on; choosing a normal function keeps the macro, without
+  a start button. The macro editor can save macros without a start button too (#84).
 - `macro delete <slot> <index>` in the CLI and the daemon.
 - The live input (`input`) also reports the pressed buttons and the time of each change.
 - Builds that are not a release show it: `0.1.5-dev (fc4d272)` instead of the plain version in the app,

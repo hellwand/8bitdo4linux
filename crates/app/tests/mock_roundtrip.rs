@@ -93,7 +93,10 @@ fn settings_patches_of_every_page_apply_and_read_back() {
     let s = Server::start();
     let mut outs = c::parse_profile_get(&s.ok(c::profile_get(0))).unwrap().map.outputs;
     outs[0] = Output::TurboAuto;
-    let w = c::parse_write_result(&s.ok(c::settings_set(0, &model::outputs_patch(&outs)))).unwrap();
+    let w = c::parse_write_result(
+        &s.ok(c::settings_set(0, &model::buttons_patch(&outs, &model::bindings(&model::default_slot(0))))),
+    )
+    .unwrap();
     assert_eq!(w.plan, "partial");
     assert!(w.verified);
     assert!(!w.writes.is_empty());

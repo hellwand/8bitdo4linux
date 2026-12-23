@@ -102,11 +102,12 @@ pub fn duration_text(steps: &[MacroStep]) -> String {
     format!("{:.2} s", f64::from(ms) / 1000.0)
 }
 
-/// Other macros of the profile that the same button starts, by name.
+/// Other macros of the profile that the same button starts, by name. Any number of macros can be
+/// without a start button (`Disabled`).
 pub fn trigger_taken(slot: &eightbitdo_proto::profile::Slot, trigger: Output, own: Option<usize>) -> Option<String> {
     model::used_macros(slot)
         .into_iter()
-        .find(|(i, r)| Some(*i) != own && r.key_map == trigger)
+        .find(|(i, r)| Some(*i) != own && r.key_map == trigger && trigger != Output::Disabled)
         .map(|(i, r)| model::macro_title(i, r))
 }
 

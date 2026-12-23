@@ -145,10 +145,12 @@ macros are not kept). The controller picture (front, back and top view; artwork 
 generator in `crates/app/data/art`) lights the profile LEDs as the controller does (profile 2: LEDs 1 and 2).
 
 The macro editor (Macros page) records a macro from the controller or builds it step by step: each
-step holds buttons, triggers and stick directions for a time. Recording shows
-the steps as they happen and keeps the length of every press; sticks are recorded in eight directions and triggers as pressed or not. A profile holds four
-macros of up to 200 steps. Reading and saving macros needs the controller's switch at 2.4G, also with the
-cable. Do not use a macro while it is being saved: if buttons stay pressed, press the profile button on the controller.
+step holds buttons, triggers and stick directions for a time. Recording shows the steps as they happen
+and keeps the length of every press; sticks are recorded in eight directions and triggers as pressed or
+not. A profile holds four macros of up to 200 steps. The Buttons page offers them like any other function
+of a button; a macro without a start button is kept (the vendor app removes it when it saves the
+profile). Reading and saving macros needs the controller's switch at 2.4G, also with the cable. Do not use
+a macro while it is being saved: if buttons stay pressed, press the profile button on the controller.
 Macros can be saved as and loaded from the vendor app's `.ini` files.
 
 To try it without hardware or root, run the mock daemon, which keeps a profile set in memory:

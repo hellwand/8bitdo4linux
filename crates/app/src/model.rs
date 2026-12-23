@@ -1,8 +1,8 @@
 //! Labels, value conversions and settings patches of the editing pages. GTK-free.
 
 use eightbitdo_proto::profile::{
-    BUTTON_COUNT, Button, ENABLE_FLAG, LedEffect, MotionMethod, MotionTarget, NOT_ENABLE_FLAG, Name, Output, Slot,
-    feature,
+    BUTTON_COUNT, Button, ENABLE_FLAG, LedEffect, MacroBindings, MacroRecord, MotionMethod, MotionTarget,
+    NOT_ENABLE_FLAG, Name, Output, Slot, feature,
 };
 use serde_json::{Value, json};
 
@@ -224,21 +224,42 @@ pub fn default_output(b: Button) -> Output {
     }
 }
 
-/// The macro that pressing `b` plays; it replaces what the button is mapped to. Macros are bound to
-/// the button itself, not to its mapping.
-pub fn macro_on(s: &Slot, b: Button) -> Option<String> {
-    let code = match b {
+/// The code of the button itself, whatever it is mapped to: what starts a macro.
+pub fn own_code(b: Button) -> Output {
+    match b {
         Button::P1 => Output::P1,
         Button::P2 => Output::P2,
         Button::P3 => Output::P3,
         Button::P4 => Output::P4,
         b => default_output(b),
-    };
-    used_macros(s).into_iter().find(|(_, r)| r.key_map == code).map(|(i, r)| macro_title(i, r))
+    }
+}
+
+/// The macro bindings the Buttons page edits. An unused record starts nothing: a button left in one
+/// (a macro deleted elsewhere while its button was edited) would be dead.
+pub fn bindings(s: &Slot) -> MacroBindings {
+    let mut m = s.macros;
+    m.records.iter_mut().filter(|r| !is_used(r)).for_each(|r| r.key_map = Output::Disabled);
+    m
+}
+
+/// The macro that pressing `b` plays; it replaces what the button is mapped to.
+pub fn macro_on(m: &MacroBindings, b: Button) -> Option<usize> {
+    used_records(m).into_iter().find(|(_, r)| r.key_map == own_code(b)).map(|(i, _)| i)
+}
+
+/// Makes `b` start macro `index`, or none. A button starts one macro and a macro has one start
+/// button: what was bound before stays as a macro without a start button.
+pub fn bind_macro(m: &mut MacroBindings, b: Button, index: Option<usize>) {
+    let code = own_code(b);
+    m.records.iter_mut().filter(|r| r.key_map == code).for_each(|r| r.key_map = Output::Disabled);
+    if let Some(i) = index {
+        m.records[i].key_map = code;
+    }
 }
 
 /// Name of a macro, or "Macro N".
-pub fn macro_title(index: usize, r: &eightbitdo_proto::profile::MacroRecord) -> String {
+pub fn macro_title(index: usize, r: &MacroRecord) -> String {
     r.name.text().filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Macro {}", index + 1))
 }
 
@@ -265,7 +286,7 @@ pub fn slot_title(index: usize, name: Option<&str>, valid: bool) -> String {
 /// The profile a slot starts from when nothing is stored there: factory mapping, stick and trigger
 /// ranges, strength, motion off, the app's default lighting colours. Named "Profile N".
 pub fn default_slot(index: usize) -> Slot {
-    use eightbitdo_proto::profile::{Colour, Config, LED_COUNT, MacroRecord, Marker, MotionMethod, MotionTarget};
+    use eightbitdo_proto::profile::{Colour, Config, LED_COUNT, Marker, MotionMethod, MotionTarget};
     let mut s = Config::default().slots[0].clone();
     s.marker = Marker::ENABLED;
     s.name = Name::new(&format!("Profile {}", index + 1)).expect("short");
@@ -440,8 +461,13 @@ fn enabled() -> u32 {
     ENABLE_FLAG
 }
 
-pub fn outputs_patch(outputs: &[Output; BUTTON_COUNT]) -> Value {
-    json!({"map": {"marker": enabled(), "outputs": outputs}})
+/// The Buttons page: the mapping and what starts the macros, in one patch and so in one write.
+pub fn buttons_patch(outputs: &[Output; BUTTON_COUNT], macros: &MacroBindings) -> Value {
+    let mut p = json!({"map": {"marker": enabled(), "outputs": outputs}});
+    if macros.marker.is_enabled() {
+        p["macros"] = json!(macros);
+    }
+    p
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -620,11 +646,19 @@ pub fn copy_without_macros(src: &Slot) -> Slot {
 }
 
 /// Macros of a slot that are in use.
-pub fn used_macros(s: &Slot) -> Vec<(usize, &eightbitdo_proto::profile::MacroRecord)> {
-    if !s.macros.marker.is_enabled() {
+pub fn used_macros(s: &Slot) -> Vec<(usize, &MacroRecord)> {
+    used_records(&s.macros)
+}
+
+pub fn used_records(m: &MacroBindings) -> Vec<(usize, &MacroRecord)> {
+    if !m.marker.is_enabled() {
         return Vec::new();
     }
-    s.macros.records.iter().enumerate().filter(|(_, r)| r.max_steps > 0 && r.max_steps != 0xFFFF).collect()
+    m.records.iter().enumerate().filter(|(_, r)| is_used(r)).collect()
+}
+
+fn is_used(r: &MacroRecord) -> bool {
+    r.max_steps > 0 && r.max_steps != 0xFFFF
 }
 
 #[cfg(test)]
@@ -735,7 +769,7 @@ mod tests {
         let mut outs = slot0().map.outputs;
         outs[0] = Output::Disabled;
         let patches = [
-            outputs_patch(&outs),
+            buttons_patch(&outs, &bindings(&default_slot(0))),
             sticks_patch(StickRanges { left_start: 1, left_end: 2, right_start: 3, right_end: 4 }),
             triggers_patch(StickRanges { left_start: 1, left_end: 2, right_start: 3, right_end: 4 }),
             special_patch(9),
@@ -921,6 +955,57 @@ mod tests {
         want.map.outputs[0] = Output::P1;
         want.special.features ^= feature::SWAP_STICKS;
         assert_eq!(serde_json::from_value::<Slot>(merged).unwrap(), want);
+    }
+
+    /// A profile with "Jump" (macro 0) on P1 and "Run" (macro 1) without a start button.
+    fn with_macros() -> Slot {
+        let mut s = default_slot(0);
+        for (i, name, key) in [(0, "Jump", Output::P1), (1, "Run", Output::Disabled)] {
+            let r = &mut s.macros.records[i];
+            (r.name, r.max_steps, r.key_map) = (Name::new(name).unwrap(), 3, key);
+        }
+        s.macros.total_cnt = 2;
+        s
+    }
+
+    /// Why: a button that starts two macros plays only one of them, and a macro has room for one
+    /// button. The macro that loses its button must stay, with its steps.
+    #[test]
+    fn a_button_starts_one_macro_and_a_macro_has_one_button() {
+        let mut m = bindings(&with_macros());
+        bind_macro(&mut m, Button::X, Some(0));
+        assert_eq!((macro_on(&m, Button::X), macro_on(&m, Button::P1)), (Some(0), None), "moved");
+        bind_macro(&mut m, Button::X, Some(1));
+        assert_eq!(macro_on(&m, Button::X), Some(1), "replaced");
+        bind_macro(&mut m, Button::X, None);
+        assert_eq!(macro_on(&m, Button::X), None, "taken off");
+        assert_eq!(used_records(&m).len(), 2, "both macros are kept");
+        assert_eq!(m.total_cnt, 2, "the firmware only looks at this many records");
+        // Two macros without a button are not in each other's way.
+        assert!(Button::ALL.iter().all(|b| macro_on(&m, *b).is_none()));
+    }
+
+    /// Why: Apply sends all start buttons. The ones changed by somebody else must survive it, and a
+    /// macro deleted there must not leave its new button dead.
+    #[test]
+    fn a_moved_macro_moves_onto_a_profile_changed_elsewhere() {
+        let v = |s: &Slot| serde_json::to_value(s).unwrap();
+        let base = with_macros();
+        let mut mine = base.clone();
+        bind_macro(&mut mine.macros, Button::X, Some(0));
+        let mut theirs = base.clone();
+        bind_macro(&mut theirs.macros, Button::Y, Some(1));
+        let mut merged = v(&theirs);
+        merge_edits(&v(&base), &v(&mine), &mut merged);
+        let m = bindings(&serde_json::from_value(merged).unwrap());
+        assert_eq!((macro_on(&m, Button::X), macro_on(&m, Button::Y)), (Some(0), Some(1)));
+
+        let mut theirs = base.clone();
+        theirs.macros.records[0] = default_slot(0).macros.records[0];
+        let mut merged = v(&theirs);
+        merge_edits(&v(&base), &v(&mine), &mut merged);
+        let m = bindings(&serde_json::from_value(merged).unwrap());
+        assert_eq!(m.records[0].key_map, Output::Disabled);
     }
 
     /// Why: both sliders stop at each other, or Apply could only complain afterwards.

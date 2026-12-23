@@ -12,7 +12,7 @@ use crate::vibration_test::VibrationTest;
 use adw::prelude::*;
 use eightbitdo_proto::macros::MacroFile;
 use eightbitdo_proto::profile::{
-    BUTTON_COUNT, Button, LedEffect, MotionMethod, MotionTarget, Name, Output, Rumble, feature,
+    BUTTON_COUNT, Button, LedEffect, MacroBindings, MotionMethod, MotionTarget, Name, Output, Rumble, feature,
 };
 use gtk::{gio, glib};
 use serde_json::Value;
@@ -60,6 +60,10 @@ pub fn combo_row(title: &str, subtitle: &str, items: &[&str]) -> adw::ComboRow {
     row
 }
 
+/// Heads the macros in the list of functions of a button. It is an entry that cannot be chosen: a
+/// combo row has no sections before libadwaita 1.6.
+const MACROS_HEADING: &str = "Macros";
+
 /// The entries of an open dropdown. The stock ones cut their text short in narrow rows; these are
 /// as wide as the longest text.
 fn full_text_list(row: &adw::ComboRow, longest: usize) -> gtk::SignalListItemFactory {
@@ -94,7 +98,12 @@ fn full_text_list(row: &adw::ComboRow, longest: usize) -> gtk::SignalListItemFac
     f.connect_bind(move |_, li| {
         let Some(li) = li.downcast_ref::<gtk::ListItem>() else { return };
         if let (Some((label, _)), Some(t)) = (parts(li), text(li)) {
+            let heading = t == MACROS_HEADING;
             label.set_label(&t);
+            label.set_css_classes(if heading { &["caption-heading", "dim-label"] } else { &[] });
+            li.set_activatable(!heading);
+            li.set_selectable(!heading);
+            li.set_focusable(!heading);
         }
         if let Some(r) = r.upgrade() {
             mark(li, &r);
@@ -110,7 +119,10 @@ fn full_text_list(row: &adw::ComboRow, longest: usize) -> gtk::SignalListItemFac
 pub struct ChoiceCombo {
     pub row: adw::ComboRow,
     strings: gtk::StringList,
-    fixed: usize,
+    /// The entries built once; the macros follow them, behind their heading.
+    functions: usize,
+    /// All entries but the extra one.
+    fixed: Cell<usize>,
     handler: RefCell<Option<glib::SignalHandlerId>>,
 }
 
@@ -119,21 +131,48 @@ impl ChoiceCombo {
         let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
         let row = combo_row(title, "", &refs);
         let strings = row.model().and_downcast::<gtk::StringList>().expect("string list");
-        Rc::new(ChoiceCombo { row, strings, fixed: labels.len(), handler: RefCell::new(None) })
+        let n = labels.len();
+        Rc::new(ChoiceCombo { row, strings, functions: n, fixed: Cell::new(n), handler: RefCell::new(None) })
     }
 
     /// `f(index)` runs once per choice made by the user (never for [`Self::show`]).
     pub fn connect_changed(self: &Rc<Self>, f: impl Fn(usize) + 'static) {
         let me = Rc::downgrade(self);
-        let fixed = self.fixed;
         let id = self.row.connect_selected_notify(move |r| {
             let i = r.selected() as usize;
             // The extra "unknown value" entry is not a choice.
-            if me.upgrade().is_some() && i < fixed {
+            if me.upgrade().is_some_and(|c| i < c.fixed.get()) {
                 f(i);
             }
         });
         *self.handler.borrow_mut() = Some(id);
+    }
+
+    /// Index of the first macro; the heading sits before it.
+    fn first_macro(&self) -> usize {
+        self.functions + 1
+    }
+
+    /// Offers `names` below the functions. Call [`Self::show`] afterwards.
+    fn set_macros(&self, names: &[String]) {
+        let mut new: Vec<&str> = names.iter().map(String::as_str).collect();
+        if !new.is_empty() {
+            new.insert(0, MACROS_HEADING);
+        }
+        let old: Vec<_> = (self.functions..self.fixed.get()).filter_map(|i| self.strings.string(i as u32)).collect();
+        if old == new {
+            return;
+        }
+        let guard = self.handler.borrow();
+        if let Some(id) = guard.as_ref() {
+            self.row.block_signal(id);
+        }
+        let n = self.functions as u32;
+        self.strings.splice(n, self.strings.n_items() - n, &new);
+        self.fixed.set(self.functions + new.len());
+        if let Some(id) = guard.as_ref() {
+            self.row.unblock_signal(id);
+        }
     }
 
     /// Shows a choice (`Some(index)`) or an unknown value (`None`, labelled `extra`).
@@ -142,14 +181,15 @@ impl ChoiceCombo {
         if let Some(id) = guard.as_ref() {
             self.row.block_signal(id);
         }
-        while self.strings.n_items() as usize > self.fixed {
-            self.strings.remove(self.fixed as u32);
+        let fixed = self.fixed.get();
+        while self.strings.n_items() as usize > fixed {
+            self.strings.remove(fixed as u32);
         }
         let idx = match index {
             Some(i) => i,
             None => {
                 self.strings.append(extra);
-                self.fixed
+                fixed
             }
         };
         self.row.set_selected(idx as u32);
@@ -392,9 +432,37 @@ const WIDE_SP: f64 = 820.0;
 
 struct ButtonsState {
     outputs: RefCell<[Output; BUTTON_COUNT]>,
-    /// The macro each button plays; it replaces the output.
-    macros: RefCell<[Option<String>; BUTTON_COUNT]>,
+    /// The macros and what starts them; a macro replaces the output of its button.
+    macros: RefCell<MacroBindings>,
     selected: Cell<Option<Button>>,
+}
+
+/// What macro `index` is called in the list of functions: in quotes, a macro can be named "A". Short,
+/// the rows of the paddles have little room beside their title.
+fn macro_entry(m: &MacroBindings, index: usize) -> String {
+    format!("\"{}\"", model::macro_title(index, &m.records[index]))
+}
+
+/// Makes `b` play macro `index`, or none, and says what is not to be seen in the row of `b`.
+fn choose_macro(ctl: &Ctl, st: &ButtonsState, b: Button, index: Option<usize>) {
+    let mut m = st.macros.borrow_mut();
+    let name = |i: usize| model::macro_title(i, &m.records[i]);
+    let replaced = model::macro_on(&m, b);
+    if let Some(i) = index
+        && let Some(from) = Button::ALL.into_iter().find(|b| model::macro_on(&m, *b) == Some(i))
+    {
+        ctl.toast(&format!(
+            "\"{}\" starts with {} now. {} is back to: {}",
+            name(i),
+            model::button_short(b),
+            model::button_short(from),
+            model::output_label(st.outputs.borrow()[from.index()])
+        ));
+    }
+    if let Some(i) = replaced {
+        ctl.toast(&format!("\"{}\" has no start button now. The macro is kept.", name(i)));
+    }
+    model::bind_macro(&mut m, b, index);
 }
 
 /// The picture shows `b` (and the Front/Back/Top switcher follows) without touching the selection:
@@ -411,8 +479,11 @@ fn show_in_art(art: &Art, toggles: &[gtk::ToggleButton], b: Button) {
 
 /// The picture's accessible description: which button is selected and what it acts as.
 fn describe(art: &Art, b: Option<Button>, st: &ButtonsState) {
-    let text = match b.and_then(|b| Some((b, st.macros.borrow()[b.index()].clone()?))) {
-        Some((b, name)) => format!("Selected: {}, plays macro {name}", model::button_short(b)),
+    let m = st.macros.borrow();
+    let text = match b.and_then(|b| Some((b, model::macro_on(&m, b)?))) {
+        Some((b, i)) => {
+            format!("Selected: {}, plays macro {}", model::button_short(b), model::macro_title(i, &m.records[i]))
+        }
         None => model::selection_description(b.map(|b| (b, st.outputs.borrow()[b.index()]))),
     };
     art.area.update_property(&[gtk::accessible::Property::Description(&text)]);
@@ -422,7 +493,7 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
     let page = EditPage::new(ctl, "buttons");
     let st = Rc::new(ButtonsState {
         outputs: RefCell::new(std::array::from_fn(|i| model::default_output(Button::ALL[i]))),
-        macros: RefCell::default(),
+        macros: RefCell::new(model::default_slot(0).macros),
         selected: Cell::new(None),
     });
 
@@ -587,20 +658,29 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
         Rc::new(move || {
             let outs = *st.outputs.borrow();
             let mut changed = HashSet::new();
+            let macros = *st.macros.borrow();
+            let used: Vec<usize> = model::used_records(&macros).into_iter().map(|(i, _)| i).collect();
+            let names: Vec<String> = used.iter().map(|i| macro_entry(&macros, *i)).collect();
             for (i, b) in Button::ALL.iter().enumerate() {
                 let cur = outs[i];
-                let macro_name = st.macros.borrow()[i].clone();
-                choices[i].row.set_sensitive(macro_name.is_none());
-                if let Some(n) = macro_name {
-                    choices[i].show(None, &format!("Macro: {n}"));
-                    choices[i].row.set_tooltip_text(Some("Change or delete the macro on the Macros page."));
-                    dots[i].set_visible(false);
-                    continue;
+                let offered = model::TRIGGER_CHOICES.contains(&model::own_code(*b));
+                choices[i].set_macros(if offered { &names } else { &[] });
+                let plays = model::macro_on(&macros, *b);
+                match plays {
+                    Some(m) => choices[i].show(
+                        used.iter().position(|u| *u == m && offered).map(|p| choices[i].first_macro() + p),
+                        &macro_entry(&macros, m),
+                    ),
+                    None => {
+                        choices[i].show(model::OUTPUT_CHOICES.iter().position(|c| *c == cur), &model::output_label(cur))
+                    }
                 }
-                let differs = cur != model::default_output(*b);
-                choices[i].show(model::OUTPUT_CHOICES.iter().position(|c| *c == cur), &model::output_label(cur));
-                let tip =
-                    differs.then(|| format!("Factory setting: {}", model::output_label(model::default_output(*b))));
+                let differs = plays.is_some() || cur != model::default_output(*b);
+                let tip = differs.then(|| {
+                    let plays = plays.map(|m| format!("Plays the macro {}. ", macro_entry(&macros, m)));
+                    let factory = model::output_label(model::default_output(*b));
+                    format!("{}Factory setting: {factory}", plays.unwrap_or_default())
+                });
                 choices[i].row.set_tooltip_text(tip.as_deref());
                 dots[i].set_visible(differs);
                 if differs {
@@ -700,25 +780,27 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
         });
         bin.add_controller(keys);
     }
-    let (st_m, refresh) = (st.clone(), refresh_all.clone());
-    ctl.listeners.borrow_mut().push(Box::new(move |ctl| {
-        let prof = ctl.profile.borrow();
-        let on = |i| prof.as_ref().and_then(|p| model::macro_on(p, Button::ALL[i]));
-        *st_m.macros.borrow_mut() = std::array::from_fn(on);
-        refresh();
-    }));
     for (i, c) in choices.iter().enumerate() {
         let b = Button::ALL[i];
         let (st1, page1, refresh1) = (st.clone(), page.clone(), refresh_all.clone());
+        let (ctl1, first_macro) = (Rc::downgrade(ctl), c.first_macro());
         c.connect_changed(move |i| {
+            let Some(ctl) = ctl1.upgrade() else { return };
             if let Some(o) = model::OUTPUT_CHOICES.get(i) {
                 st1.outputs.borrow_mut()[b.index()] = *o;
+                choose_macro(&ctl, &st1, b, None);
                 page1.mark();
-                refresh1();
+            } else if let Some(n) = i.checked_sub(first_macro) {
+                let index = model::used_records(&st1.macros.borrow())[n].0;
+                choose_macro(&ctl, &st1, b, Some(index));
+                page1.mark();
             }
+            refresh1();
         });
-        let (st, page, refresh) = (st.clone(), page.clone(), refresh_all.clone());
+        let (st, page, refresh, ctl) = (st.clone(), page.clone(), refresh_all.clone(), Rc::downgrade(ctl));
         dots[i].connect_clicked(move |_| {
+            let Some(ctl) = ctl.upgrade() else { return };
+            choose_macro(&ctl, &st, b, None);
             st.outputs.borrow_mut()[b.index()] = model::default_output(b);
             page.mark();
             refresh();
@@ -730,12 +812,13 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
             move |ctl| {
                 if let Some(p) = ctl.profile.borrow().as_ref() {
                     *st1.outputs.borrow_mut() = p.map.outputs;
+                    *st1.macros.borrow_mut() = model::bindings(p);
                 }
                 refresh();
             },
             move |_| {
                 let outs = *st2.outputs.borrow();
-                Ok(vec![commands::settings_set(CURRENT_SLOT, &model::outputs_patch(&outs))])
+                Ok(vec![commands::settings_set(CURRENT_SLOT, &model::buttons_patch(&outs, &st2.macros.borrow()))])
             },
         );
     }
@@ -2289,9 +2372,12 @@ fn macros(ctl: &Rc<Ctl>) -> gtk::Widget {
             let row = plain_row(
                 &name,
                 &format!(
-                    "{} \u{b7} starts with {} \u{b7} repeats {}\u{d7}",
+                    "{} \u{b7} {} \u{b7} repeats {}\u{d7}",
                     if r.max_steps == 1 { "1 step".to_owned() } else { format!("{} steps", r.max_steps) },
-                    model::output_label(r.key_map),
+                    match r.key_map {
+                        Output::Disabled => "no start button".to_owned(),
+                        o => format!("starts with {}", model::output_label(o)),
+                    },
                     r.cycles_num.max(1)
                 ),
             );

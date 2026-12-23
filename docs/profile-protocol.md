@@ -209,6 +209,11 @@ calibration lives on the second chip and is not touched. Result:
    Step field `trigger`: the high byte is RT, the low byte does nothing, LT has none; the key bits
    0x4000 (LT) and 0x8000 (RT) press them. The vendor app writes LT high and RT low. A macro is bound
    to the button itself and replaces its mapping. After the last step everything is released. [V]
+   A record with steps but key 0 is a macro without a start button. The firmware (1.10) looks at the
+   first `total_cnt` records and starts one if `pressed & key != 0`, so key 0 never plays and leaves
+   the mapping of every button alone; nothing but `04 01` and the resets erases the steps. [V code,
+   not tried on the controller] `total_cnt` counts such a record. The vendor app has no such state: it
+   ignores the record when reading and clears it when it saves the profile. [V code]
 4. Feature bits other than 0x1, 0x8, 0x80 are unconfirmed; Turbo/Swap output values are untested. [H]
 5. Whether the LED effect is per slot or global; `20 01` reply semantics (byte 18 vs byte 6). [?]
 6. Partial writes outside the app's 12 writer shapes (e.g. a whole mapping record) are not used on purpose; the device was only tested with the app's shapes.

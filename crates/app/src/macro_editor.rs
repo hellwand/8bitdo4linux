@@ -125,14 +125,16 @@ pub fn open(ctl: &Rc<Ctl>, draft: Draft) -> Option<adw::Window> {
         let paddles = [Output::P1, Output::P2, Output::P3, Output::P4];
         paddles.iter().chain(model::TRIGGER_CHOICES).copied().find(free).unwrap_or(Output::P1)
     });
-    let mut choices = model::TRIGGER_CHOICES.to_vec();
+    let mut choices = vec![Output::Disabled];
+    choices.extend(model::TRIGGER_CHOICES);
     if !choices.contains(&first) {
         choices.push(first); // set by the vendor app or the CLI: keep it
     }
-    let labels = model::output_labels(&choices);
+    let mut labels = model::output_labels(&choices);
+    labels[0] = "No button".to_owned();
     let trigger = combo_row(
         "Starts with",
-        "The button that plays the macro.",
+        "The button that plays the macro. The Buttons page can change it later.",
         &labels.iter().map(String::as_str).collect::<Vec<_>>(),
     );
     trigger.set_selected(choices.iter().position(|o| *o == first).unwrap_or(0) as u32);
