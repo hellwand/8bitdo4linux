@@ -129,7 +129,8 @@ takes longer than half a second shows a thin progress line on its upper edge.
 
 A controller opens with its profiles. Opening one makes it the active profile and shows its pages. That
 needs no flash write and lasts until power-off, unless something is saved meanwhile: every save, also
-the one of the Lighting page, stores the active profile with it. "Set up" fills an empty slot with the
+the one of the Lighting page, stores the active profile with it. The list of profiles says so, and "Keep
+active" there saves only that choice. "Set up" fills an empty slot with the
 factory defaults. If the controller switches to another profile meanwhile, the app says so and keeps
 editing the one you opened.
 

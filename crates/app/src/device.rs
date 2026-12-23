@@ -80,6 +80,11 @@ pub struct Known {
     rev: Cell<Option<u64>>,
     /// The controller shows settings it has not saved yet (see [`commands::unsaved`]).
     unsaved: Cell<Option<bool>>,
+    /// The slot that is active again after the controller was switched off, while the app has only
+    /// tried another one. `None`: nothing speaks against the active one.
+    stays: Cell<Option<Option<usize>>>,
+    /// The last reading failed: what is known may be wrong.
+    unread: Cell<bool>,
     /// Somebody else changed the controller: what is shown has to be read again (see `refresh`).
     stale: Cell<bool>,
 }
@@ -93,6 +98,21 @@ impl Known {
     /// The stored settings the controller runs with.
     pub fn active_profile(&self) -> Option<Slot> {
         self.slots.borrow().get(self.active()?)?.clone().ok()?
+    }
+
+    /// Is the active profile gone when the controller is switched off?
+    pub fn temporary(&self) -> bool {
+        self.stays.get().is_some_and(|s| s != self.active())
+    }
+
+    /// Is it known what a slot holds, so that a profile can be put there?
+    pub fn can_put(&self) -> bool {
+        self.list.borrow().is_some() && !self.unread.get()
+    }
+
+    /// After a failed reading: another page tries it once more.
+    pub fn read_again(&self) {
+        self.stale.set(self.stale.get() || self.unread.get());
     }
 
     /// What a slot holds; `None` if that has to be read (again).
@@ -129,6 +149,8 @@ impl Known {
         self.led.take();
         self.rev.set(None);
         self.unsaved.set(None);
+        self.stays.set(None);
+        self.unread.set(false);
         self.stale.set(false);
     }
 }
@@ -216,6 +238,8 @@ pub struct EditPage {
     unchanged: RefCell<Option<Vec<Args>>>,
     /// What the page was filled from, before the edits.
     base: RefCell<Shown>,
+    /// A look whether anything still differs is on the way.
+    rechecking: Cell<bool>,
     /// Counts the edits: a write that ends knows whether the page moved on meanwhile.
     edits: Cell<u32>,
     /// Macros of the library chosen for a button. They are no part of the profile before Apply, which
@@ -256,6 +280,7 @@ impl EditPage {
             instant: Cell::new(false),
             unchanged: RefCell::new(None),
             base: RefCell::default(),
+            rechecking: Cell::new(false),
             edits: Cell::new(0),
             added: RefCell::default(),
             write_failed: Cell::new(false),
@@ -337,20 +362,26 @@ impl EditPage {
     /// Drops the "unsaved" state again if the edit put everything back to what is stored. Later, when
     /// all handlers of the edit have run: the page is only then consistent.
     fn recheck_soon(self: &Rc<Self>) {
+        if self.rechecking.replace(true) {
+            return;
+        }
         let w = Rc::downgrade(self);
         glib::idle_add_local_once(move || {
             let Some(p) = w.upgrade() else { return };
             let Some(c) = p.ctl.upgrade() else { return };
-            // After a failed write nobody knows what the controller holds.
-            if !p.dirty.get() || p.write_failed.get() || c.busy.get() {
-                return;
-            }
-            p.rebase(&c);
-            if p.unchanged.borrow().is_some() && p.build_commands(&c).ok() == *p.unchanged.borrow() {
-                p.dirty.set(false);
-                c.update_chrome();
-                c.refresh();
-            }
+            c.when_idle(move |c| {
+                p.rechecking.set(false);
+                // After a failed write nobody knows what the controller holds.
+                if !p.dirty.get() || p.write_failed.get() {
+                    return;
+                }
+                p.rebase(c);
+                if p.unchanged.borrow().is_some() && p.build_commands(c).ok() == *p.unchanged.borrow() {
+                    p.dirty.set(false);
+                    c.update_chrome();
+                    c.refresh();
+                }
+            });
         });
     }
 
@@ -521,6 +552,8 @@ pub struct Ctl {
     /// The profile summary of a state event that came while requests were running.
     missed: RefCell<Option<Value>>,
     load_error: RefCell<Option<String>>,
+    /// What cannot be used while the controller cannot be read.
+    pub needs_read: RefCell<Vec<gtk::Widget>>,
     current: RefCell<&'static str>,
     // chrome
     banner: adw::Banner,
@@ -588,7 +621,7 @@ impl Ctl {
 
     /// Whether a profile can be written into a slot now.
     pub fn can_put(&self) -> bool {
-        self.connected.get() && !self.busy.get() && self.known.list.borrow().is_some()
+        self.connected.get() && !self.busy.get() && self.known.can_put()
     }
 
     pub fn device_arg(&self) -> Option<String> {
@@ -671,6 +704,9 @@ impl Ctl {
         if before == Some(true) && !known.forgets() {
             // All that was pending, maybe also from a profile that was open before this one.
             self.show_saved("Saved to the controller.".to_owned());
+            if known.stays.take().is_some() {
+                self.known_changed();
+            }
         }
     }
 
@@ -771,6 +807,9 @@ impl Ctl {
                             if let (true, Some(saved)) = (ctl.live(), v.get("saved").and_then(Value::as_bool)) {
                                 ctl.known.unsaved.set(Some(!saved));
                             }
+                            if commands::committed(v) {
+                                ctl.known.stays.set(None);
+                            }
                         }
                         if let Some(t) = then.take() {
                             t(&ctl, results);
@@ -787,15 +826,18 @@ impl Ctl {
     }
 
     /// Shows a daemon message in the banner above the pages.
-    fn show_load_error(&self, msg: &str) {
+    fn show_load_error(self: &Rc<Self>, msg: &str) {
         // Edits still have to be moved onto what the controller holds (see `apply_page`); without
         // any, `refresh` would only repeat the failed reading.
         self.known.stale.set(self.any_dirty());
         *self.load_error.borrow_mut() = Some(msg.to_owned());
-        self.stack.set_sensitive(false);
+        self.needs_read.borrow().iter().for_each(|w| w.set_sensitive(false));
         // It was maybe read for the write of a page that saves by itself: that one needs Apply and
         // Revert now.
         self.dirty_pages().iter().filter(|p| p.instant.get()).for_each(|p| p.write_failed.set(true));
+        if matches!(self.target, Target::Controller) {
+            self.notify_listeners(); // a profile on this computer that is open cannot be put on it
+        }
         self.update_chrome();
     }
 
@@ -900,16 +942,19 @@ impl Ctl {
             false,
             move |ctl, res| {
                 let mut it = res.into_iter();
-                let (list, slots) = match it.next() {
-                    Some(Ok(v)) => match commands::parse_all(&v) {
-                        Ok(l) => l,
-                        Err(m) => return ctl.show_load_error(&m),
-                    },
-                    Some(Err(e)) => return ctl.show_load_error(&load_error_text(&e)),
+                let read = match it.next() {
+                    Some(Ok(v)) => commands::parse_all(&v),
+                    Some(Err(e)) => Err(load_error_text(&e)),
                     None => return,
+                };
+                ctl.known.unread.set(read.is_err());
+                let (list, slots) = match read {
+                    Ok(l) => l,
+                    Err(m) => return ctl.show_load_error(&m),
                 };
                 *ctl.known.led.borrow_mut() = it.next().and_then(Result::ok).and_then(|v| commands::parse_led(&v).ok());
                 *ctl.known.list.borrow_mut() = Some(list);
+                ctl.known.stays.set(None); // somebody else may have saved
                 *ctl.known.slots.borrow_mut() = slots;
                 if ctl.show_known() {
                     then(ctl);
@@ -938,7 +983,7 @@ impl Ctl {
             }
         }
         self.load_error.take();
-        self.stack.set_sensitive(true);
+        self.needs_read.borrow().iter().for_each(|w| w.set_sensitive(true));
         self.after_load();
         if let Target::Slot(n) = self.target
             && first
@@ -1019,6 +1064,7 @@ impl Ctl {
         if let Some(a) = summary.get("active")
             && self.known.set_active(a.as_u64().map(|n| n as usize).filter(|n| *n < 3))
         {
+            self.known.stays.set(None);
             self.known_changed();
         }
         if check_news && self.is_news(summary) {
@@ -1162,6 +1208,7 @@ impl Ctl {
         if self.busy.get() {
             return;
         }
+        let before = self.known.active();
         self.known.set_active(slot);
         self.known_changed();
         // The flash write takes seconds, and what is clicked meanwhile would be dropped.
@@ -1176,10 +1223,11 @@ impl Ctl {
                 let what = ctl.active_name().unwrap_or_default();
                 match res.first() {
                     Some(Ok(v)) if !commands::unconfirmed(v) => {
-                        if persist {
-                            ctl.toast(&format!("{what} is active."));
+                        if !persist {
+                            return ctl.known.stays.set(ctl.known.stays.get().or(Some(before)));
                         }
-                        return;
+                        ctl.toast(&format!("{what} is active."));
+                        return ctl.known_changed();
                     }
                     Some(Ok(_)) => ctl.toast(&format!("{what} activated, but the controller did not confirm it.")),
                     Some(Err(e)) => ctl.toast_error(e),
@@ -1244,30 +1292,35 @@ impl Ctl {
         *self.current.borrow()
     }
 
+    /// Runs `f` with the visible page if it has edits. While a request runs that waits: Apply and Revert
+    /// show, so the click counts.
+    fn with_edits(self: &Rc<Self>, f: impl FnOnce(&Rc<Ctl>, Rc<EditPage>) + 'static) {
+        let key = *self.current.borrow();
+        self.when_idle(move |c| {
+            let page = c.edit_pages.borrow().iter().find(|p| p.key == key && p.dirty.get()).cloned();
+            if let Some(page) = page {
+                f(c, page);
+            }
+        });
+    }
+
     /// Drops the visible page's edits (the Revert button).
     pub fn revert(self: &Rc<Self>) {
-        if self.busy.get() {
-            return; // Apply is on the way
-        }
-        let key = *self.current.borrow();
-        let pages: Vec<_> = self.edit_pages.borrow().iter().filter(|p| p.key == key).cloned().collect();
-        for p in pages {
-            p.reload(self);
-        }
-        self.update_chrome();
-        self.refresh();
+        self.with_edits(|c, page| {
+            page.reload(c);
+            c.update_chrome();
+            c.refresh();
+        });
     }
 
     /// Whether Apply and Revert (buttons, Ctrl+S, Ctrl+Z) can act now.
     pub fn can_edit_action(&self) -> bool {
-        crate::menu::edit_actions_enabled(self.cur_dirty.get(), self.busy.get())
+        crate::menu::edit_actions_enabled(self.cur_dirty.get(), self.slow.get())
     }
 
     /// Writes the visible page's edits (the Apply button).
     pub fn apply(self: &Rc<Self>) {
-        let key = *self.current.borrow();
-        let Some(page) = self.edit_pages.borrow().iter().find(|p| p.key == key).cloned() else { return };
-        self.apply_page(page, Self::after_write);
+        self.with_edits(|c, page| c.apply_page(page, Self::after_write));
     }
 
     /// Shows what was written; also with edits on other pages: they are kept.
@@ -1659,6 +1712,7 @@ impl DeviceView {
             leaving: Cell::new(0),
             missed: RefCell::new(None),
             load_error: RefCell::new(None),
+            needs_read: RefCell::default(),
             current: RefCell::new(sections[0].key),
             banner,
             content_area,
@@ -1671,6 +1725,10 @@ impl DeviceView {
 
         for (key, w) in pages::build(&ctl) {
             stack.add_named(&w, Some(key));
+        }
+        // What is on this computer is also on the controller's page, which says itself what needs it.
+        if !is_device {
+            ctl.needs_read.borrow_mut().push(stack.clone().upcast());
         }
         let side_title = adw::WindowTitle::new("", "");
         let device = dev.filter(|_| is_device).map(|dev| {
@@ -1871,7 +1929,7 @@ impl DeviceView {
                 if let Some(b) = &put {
                     // Grey while a request runs only if that lasts, like the page.
                     b.set_sensitive(c.can_put() || c.busy.get() && !c.slow.get() && c.connected.get());
-                    b.set_tooltip_text(Some(pages::put_tooltip(c.connected.get())));
+                    b.set_tooltip_text(Some(pages::put_tooltip(Some(&c))));
                 }
             }));
             let (c, page) = (Rc::downgrade(&ctl), nav_page.downgrade());

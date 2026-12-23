@@ -61,6 +61,8 @@ All notable changes to this project are documented in this file. The format foll
   makes it the active profile (without writing to the flash) and shows its pages: Buttons, Sticks &
   Triggers, Vibration, Macros, Lighting and Motion. Its name is always above them. Overview, Firmware
   and Maintenance are under "Controller".
+- The list of profiles says when a profile is active only until the controller is switched off, as after
+  opening it, and "Keep active" saves that choice (#103).
 - If the controller switches to another profile while you edit, the page stays as it is, says so, and
   saves to the profile you opened (#82).
 - Leaving a profile with unsaved changes asks once for all pages, and Apply saves all of them. Creating
@@ -110,6 +112,11 @@ All notable changes to this project are documented in this file. The format foll
   button now and stays as clear when the window is not in use (#82).
 - Buttons: after pointing at another row, the picture goes back to the selected button (#84).
 - Labels and values were cut off or cramped in the macro editor, on Sticks & Triggers and on Vibration.
+- Motion: a stored activation button or stick that the page does not offer was shown as another one, and
+  saved as that with any other change. Switching motion control on and off again left an unsaved change (#103).
+- Apply and Revert did nothing if clicked while the controller was still busy with something else. They
+  are carried out right after it now (#103).
+- Profiles on this computer could not be opened while a connected controller could not be read (#103).
 - Macro files of the vendor app: the triggers did not play (RT) or played the wrong one (LT).
 - Profiles: creating, renaming, copying or deleting a profile was reported as done even if reading
   it back did not confirm it.

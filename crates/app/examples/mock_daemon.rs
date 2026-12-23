@@ -25,6 +25,7 @@
 //! For tests only: `["mock","break","n"]` lets n more macro commands through, then one fails; an upload
 //! then leaves the macro incomplete. `["mock","input","<input event JSON>"]` streams that instead of the synthetic input,
 //! `["mock","rumble"]` returns the strengths of all `rumble hold` so far, and which had `--full`,
+//! `["mock","delay","ms"]` makes the next command take that long,
 //! `["mock","tear"]` makes the next `settings set` reach the controller but fail without a commit.
 
 use eightbitdo_proto::macros::{MAX_STEPS, MacroUpload};
@@ -66,6 +67,8 @@ pub struct Mock {
     /// Set by `mock tear`; `torn` like in the daemon.
     pub tear: bool,
     pub torn: bool,
+    /// Set by `mock delay`.
+    pub delay: Duration,
     /// Set by `mock break`.
     pub break_after: Option<u64>,
     /// So many writes are still to get lost.
@@ -133,6 +136,7 @@ impl Mock {
             commits: 0,
             tear: false,
             torn: false,
+            delay: Duration::ZERO,
             break_after: None,
             lost_writes: std::env::var("MOCK_UNVERIFIED").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
         }
@@ -246,6 +250,7 @@ impl Mock {
         let last = args.iter().rfind(|a| a.starts_with("--") && *a != "--device").map(String::as_str);
         let live = matches!(last, Some("--live" | "--no-commit")) && std::env::var_os("MOCK_NO_LIVE").is_none();
         let plain: Vec<String> = args.iter().filter(|a| !live || Some(a.as_str()) != last).cloned().collect();
+        std::thread::sleep(std::mem::take(&mut self.delay));
         let mut r = self.answer(&plain, progress);
         // Every save commits everything; settings with `--live` or `--no-commit` do not.
         let write = args.first().is_some_and(|a| a == "settings") && args.get(1).is_some_and(|a| a == "set");
@@ -619,6 +624,10 @@ impl Mock {
             }
             ["mock", "break", n] => {
                 self.break_after = Some(n.parse().map_err(|_| bad("a number"))?);
+                Ok(json!({}))
+            }
+            ["mock", "delay", ms] => {
+                self.delay = Duration::from_millis(ms.parse().map_err(|_| bad("a number"))?);
                 Ok(json!({}))
             }
             ["mock", "tear"] => {

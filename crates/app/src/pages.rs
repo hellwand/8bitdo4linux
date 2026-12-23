@@ -1538,16 +1538,53 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
 // ---------------------------------------------------------------------------------------------
 // Motion
 
-/// The target chosen in the "Steers" combo, whose list depends on the switch ([`model::target_choices`]).
-fn motion_target(row: &adw::ComboRow, on: bool) -> MotionTarget {
-    model::target_choices(on).get(row.selected() as usize).map_or(MotionTarget::Off, |c| c.0)
+const OFF: &str = "Off";
+const NO_BUTTON: &str = "No button";
+
+/// A list of the Motion page. A stored value that is not offered is one more entry, so that it is shown
+/// as it is and stays.
+struct MotionCombo<T> {
+    row: adw::ComboRow,
+    offered: Vec<(T, String)>,
+    shown: RefCell<Vec<T>>,
+    /// Switching motion control on has chosen this instead of "Off" or no button. Switching it off
+    /// again takes that back.
+    instead_of: Cell<Option<(T, T)>>,
 }
 
-/// Rebuilds the "Steers" list for the switch state and selects `t` (the first entry if it is not offered).
-fn show_motion_target(row: &adw::ComboRow, on: bool, t: MotionTarget) {
-    let names: Vec<&str> = model::target_choices(on).iter().map(|(_, n)| *n).collect();
-    row.set_model(Some(&gtk::StringList::new(&names)));
-    set_combo_by_value(row, model::target_choices(on), t);
+impl<T: PartialEq + Copy + 'static> MotionCombo<T> {
+    fn new(title: &str, subtitle: &str, offered: Vec<(T, String)>) -> MotionCombo<T> {
+        let row = combo_row(title, subtitle, &offered.iter().map(|c| c.1.as_str()).collect::<Vec<_>>());
+        MotionCombo { row, offered, shown: RefCell::default(), instead_of: Cell::new(None) }
+    }
+
+    fn show(&self, v: T, label: String) {
+        let mut all = self.offered.clone();
+        if !all.iter().any(|c| c.0 == v) {
+            all.push((v, label));
+        }
+        *self.shown.borrow_mut() = all.iter().map(|c| c.0).collect();
+        let names: Vec<&str> = all.iter().map(|c| c.1.as_str()).collect();
+        self.row.set_model(Some(&gtk::StringList::new(&names)));
+        self.row.set_selected(all.iter().position(|c| c.0 == v).unwrap_or(0) as u32);
+        self.instead_of.set(None);
+    }
+
+    fn value(&self) -> Option<T> {
+        self.shown.borrow().get(self.row.selected() as usize).copied()
+    }
+
+    /// The switch was used. `none` is no choice for motion control that is switched on, unless it is
+    /// `stored` that way.
+    fn switched(&self, on: bool, stored: bool, none: T, label: &str) {
+        let v = self.value();
+        if on && !stored && v == Some(none) {
+            self.show(self.offered[0].0, String::new());
+            self.instead_of.set(Some((self.offered[0].0, none)));
+        } else if let Some((_, old)) = self.instead_of.get().filter(|i| !on && v == Some(i.0)) {
+            self.show(old, label.to_owned());
+        }
+    }
 }
 
 fn motion(ctl: &Rc<Ctl>) -> gtk::Widget {
@@ -1557,29 +1594,27 @@ fn motion(ctl: &Rc<Ctl>) -> gtk::Widget {
 
     let g = group("Motion control", "Each profile has its own motion settings.");
     let on = switch_row("Use motion control", "Steer a stick by tilting the controller.");
-    let target = combo_row(
-        "Steers",
-        "The stick that follows the tilt.",
-        &model::target_choices(false).iter().map(|(_, n)| *n).collect::<Vec<_>>(),
-    );
+    let offered = model::TARGET_CHOICES.iter().map(|(t, n)| (*t, (*n).to_owned())).collect();
+    let target = Rc::new(MotionCombo::new("Steers", "The stick that follows the tilt.", offered));
     let method = combo_row(
         "Activation mode",
         "Hold the button or press it to toggle.",
         &model::METHOD_CHOICES.iter().map(|(_, n)| *n).collect::<Vec<_>>(),
     );
-    let trig_labels = model::output_labels(model::TRIGGER_CHOICES);
-    let button = combo_row("Activation button", "", &trig_labels.iter().map(String::as_str).collect::<Vec<_>>());
+    let offered = model::TRIGGER_CHOICES.iter().map(|o| (*o, model::output_label(*o))).collect();
+    let button = Rc::new(MotionCombo::new("Activation button", "", offered));
     let factory = model::default_slot(0).motion;
     let sens =
         ScaleRow::new(&page, "Sensitivity", "From 1 (least) to 10 (most).", 1.0, 10.0, plain_num, factory.sensitivity);
     let dead =
         ScaleRow::new(&page, "Dead zone", "Ignores small tilts. 0 to 100.", 0.0, 100.0, plain_num, factory.dead_zone);
-    // "Steers" is covered by the switch (its factory value, Off, is only offered while the switch
-    // is off) and the activation button's factory value (none) is not in its list: both stay unmarked.
+    // "Steers" and the activation button are covered by the switch, their factory values (off and none)
+    // are no choices: both stay unmarked.
     track_switch(&on, factory.enabled());
     track_combo(&method, model::METHOD_CHOICES.iter().position(|c| c.0 == factory.method).unwrap_or(0) as u32);
     g.add(&on);
-    for r in [target.upcast_ref::<adw::ActionRow>(), method.upcast_ref(), button.upcast_ref(), &sens.row, &dead.row] {
+    let combos: [&adw::ActionRow; 3] = [target.row.upcast_ref(), method.upcast_ref(), button.row.upcast_ref()];
+    for r in combos.into_iter().chain([&sens.row, &dead.row]) {
         g.add(r);
         on.bind_property("active", r, "sensitive").sync_create().build();
     }
@@ -1589,23 +1624,26 @@ fn motion(ctl: &Rc<Ctl>) -> gtk::Widget {
         move || p.mark()
     };
     {
-        let (m, t) = (mark(&page), target.clone());
-        // "Off" is offered only while the switch is off; turning it on keeps the target or picks
-        // the first real one.
+        let (p, t, b, c) = (page.clone(), target.clone(), button.clone(), Rc::downgrade(ctl));
         on.connect_active_notify(move |on| {
-            let (now, was) = (on.is_active(), motion_target(&t, !on.is_active()));
-            show_motion_target(&t, now, was);
-            m();
+            if p.loading() {
+                return;
+            }
+            let ctl = c.upgrade();
+            let stored = ctl.is_some_and(|c| c.profile.borrow().as_ref().is_some_and(|p| p.motion.enabled()));
+            t.switched(on.is_active(), stored, MotionTarget::Off, OFF);
+            b.switched(on.is_active(), stored, Output::Disabled, NO_BUTTON);
+            p.mark();
         });
         let m = mark(&page);
         method.connect_selected_notify(move |_| m());
         let m = mark(&page);
-        button.connect_selected_notify(move |_| m());
-        let (m, art, on2) = (mark(&page), art, on.clone());
-        target.connect_selected_notify(move |t| {
-            let sticks: &[Button] = match motion_target(t, on2.is_active()) {
-                MotionTarget::RightStick => &[Button::R3],
-                MotionTarget::LeftStick => &[Button::L3],
+        button.row.connect_selected_notify(move |_| m());
+        let (m, art, t) = (mark(&page), art, Rc::downgrade(&target));
+        target.row.connect_selected_notify(move |_| {
+            let sticks: &[Button] = match t.upgrade().and_then(|t| t.value()) {
+                Some(MotionTarget::RightStick) => &[Button::R3],
+                Some(MotionTarget::LeftStick) => &[Button::L3],
                 _ => &[],
             };
             art.set_highlight(sticks);
@@ -1621,28 +1659,25 @@ fn motion(ctl: &Rc<Ctl>) -> gtk::Widget {
             let Some(p) = ctl.profile.borrow().clone() else { return };
             let m = &p.motion;
             w1.0.set_active(m.enabled());
-            show_motion_target(&w1.1, m.enabled(), m.target);
-            w1.1.notify("selected");
+            let label = if m.target == MotionTarget::Off { OFF.to_owned() } else { "Unknown".to_owned() };
+            w1.1.show(m.target, label);
+            w1.1.row.notify("selected");
             set_combo_by_value(&w1.2, model::METHOD_CHOICES, m.method);
-            w1.3.set_selected(model::TRIGGER_CHOICES.iter().position(|c| *c == m.button).unwrap_or(0) as u32);
+            let none = m.button == Output::Disabled;
+            w1.3.show(m.button, if none { NO_BUTTON.to_owned() } else { model::output_label(m.button) });
             w1.4.set(f64::from(m.sensitivity.clamp(1, 10)));
             w1.5.set(f64::from(m.dead_zone.min(100)));
         },
         move |_| {
             let w = &w2;
-            let target = motion_target(&w.1, w.0.is_active());
             let method = model::METHOD_CHOICES.get(w.2.selected() as usize).map_or(MotionMethod::None, |c| c.0);
-            let button = model::TRIGGER_CHOICES.get(w.3.selected() as usize).copied().unwrap_or(Output::Disabled);
-            if w.0.is_active() && target == MotionTarget::Off {
-                return Err("Choose which stick motion control steers.".into());
-            }
             Ok(vec![commands::settings_set(
                 CURRENT_SLOT,
                 &model::motion_patch(MotionSettings {
                     on: w.0.is_active(),
-                    target,
+                    target: w.1.value().unwrap_or(MotionTarget::Off),
                     method,
-                    button,
+                    button: w.3.value().unwrap_or(Output::Disabled),
                     sensitivity: w.4.get(),
                     dead_zone: w.5.get(),
                 }),
@@ -1687,7 +1722,9 @@ fn maintenance(ctl: &Rc<Ctl>) -> gtk::Widget {
             reset_dialog(&c);
         }
     });
-    columns(&[g.upcast_ref()], &[g2.upcast_ref()])
+    let page = columns(&[g.upcast_ref()], &[g2.upcast_ref()]);
+    ctl.needs_read.borrow_mut().push(page.clone());
+    page
 }
 
 fn reset_dialog(ctl: &Rc<Ctl>) {
@@ -2000,11 +2037,7 @@ fn profiles(ctl: &Rc<Ctl>) -> gtk::Widget {
             let row = plain_row(&format!("Profile {}", i + 1), "");
             let check = check_mark();
             row.add_prefix(&check);
-            let activate = gtk::Button::builder()
-                .label("Activate")
-                .valign(gtk::Align::Center)
-                .tooltip_text("Make this the active profile on the controller")
-                .build();
+            let activate = gtk::Button::builder().valign(gtk::Align::Center).build();
             let create = gtk::Button::builder()
                 .label("Set up")
                 .valign(gtk::Align::Center)
@@ -2033,7 +2066,7 @@ fn profiles(ctl: &Rc<Ctl>) -> gtk::Widget {
                 ];
                 // Its button is not shown in a narrow window.
                 if btn.get_visible() && !btn.is_mapped() {
-                    first.insert(0, entry("Activate", make_active.clone()));
+                    first.insert(0, entry(btn.label().unwrap_or_default(), make_active.clone()));
                 }
                 vec![(None, first), (None, vec![entry("Delete\u{2026}", delete.clone())])]
             });
@@ -2050,6 +2083,7 @@ fn profiles(ctl: &Rc<Ctl>) -> gtk::Widget {
     // Hidden until the controller's list arrived: the rows' default state (every check, Set up and
     // Activate at once) is no state of any controller.
     g.set_visible(false);
+    ctl.needs_read.borrow_mut().push(g.clone().upcast());
     // Held here, the library lives as long as the page.
     let (g2, lib2) = (g.clone(), lib.clone());
     ctl.listeners.borrow_mut().push(Box::new(move |ctl| {
@@ -2071,9 +2105,12 @@ fn profiles(ctl: &Rc<Ctl>) -> gtk::Widget {
             let name = s.and_then(|s| s.name.clone()).filter(|n| !n.is_empty());
             r.row.set_title(&model::slot_title(i, name.as_deref(), valid));
             let active = usize::from(l.cur_slot) == i;
+            let temporary = active && ctl.known.temporary();
             let macros = s.map_or(0, |s| s.macros);
             let mut parts = Vec::new();
-            if active {
+            if temporary {
+                parts.push("Active until the controller is switched off".to_owned());
+            } else if active {
                 parts.push("Active on the controller".to_owned());
             }
             if valid {
@@ -2091,7 +2128,14 @@ fn profiles(ctl: &Rc<Ctl>) -> gtk::Widget {
             r.check.update_state(&[gtk::accessible::State::Hidden(!active)]);
             r.row.set_activatable(valid);
             r.create.set_visible(!valid);
-            r.activate.set_visible(valid && !active);
+            r.activate.set_visible(valid && (!active || temporary));
+            let (label, tip) = if temporary {
+                ("Keep active", "Keep this the active profile when the controller is switched off")
+            } else {
+                ("Activate", "Make this the active profile on the controller")
+            };
+            r.activate.set_label(label);
+            r.activate.set_tooltip_text(Some(tip));
             r.more.set_visible(valid);
             fade(&r.arrow, valid);
         }
@@ -2111,6 +2155,8 @@ pub struct Library {
     pub macros: Rc<MacroLibrary>,
     bin: adw::BreakpointBin,
     rows: RefCell<Vec<adw::ActionRow>>,
+    /// Their buttons "Put on controller".
+    puts: RefCell<Vec<gtk::MenuButton>>,
     window: adw::ApplicationWindow,
     toasts: adw::ToastOverlay,
     open: Open,
@@ -2143,8 +2189,12 @@ fn slot_names(ctl: &Ctl) -> Vec<String> {
     (0..3).map(|i| model::slot_name(i, name(i))).collect()
 }
 
-pub fn put_tooltip(connected: bool) -> &'static str {
-    if connected { "Write this profile into a slot of the controller" } else { "Connect a controller" }
+pub fn put_tooltip(ctl: Option<&Ctl>) -> &'static str {
+    match ctl.filter(|c| c.connected.get()) {
+        None => "Connect a controller",
+        Some(c) if !c.known.can_put() => "The controller has to be read first",
+        Some(_) => "Write this profile into a slot of the controller",
+    }
 }
 
 fn put_menu_button() -> gtk::MenuButton {
@@ -2207,11 +2257,20 @@ impl Library {
             macros: MacroLibrary::new(bin, window, toasts, ctl),
             bin: bin.clone(),
             rows: RefCell::new(Vec::new()),
+            puts: RefCell::default(),
             window: window.clone(),
             toasts: toasts.clone(),
             open: open.clone(),
             ctl: ctl.map(Rc::downgrade),
         });
+        if let Some(c) = ctl {
+            let l = Rc::downgrade(&lib);
+            c.chrome_listeners.borrow_mut().push(Box::new(move || {
+                if let Some(l) = l.upgrade() {
+                    l.show_can_put();
+                }
+            }));
+        }
         let l = Rc::downgrade(&lib);
         import.connect_clicked(move |_| {
             if let Some(l) = l.upgrade() {
@@ -2232,10 +2291,19 @@ impl Library {
         self.toasts.add_toast(adw::Toast::builder().title(msg).use_markup(false).timeout(4).build());
     }
 
+    fn show_can_put(&self) {
+        let ctl = self.ctl.as_ref().and_then(Weak::upgrade);
+        for b in self.puts.borrow().iter() {
+            b.set_sensitive(ctl.as_ref().is_some_and(|c| c.known.can_put()));
+            b.set_tooltip_text(Some(put_tooltip(ctl.as_deref())));
+        }
+    }
+
     fn refresh(self: &Rc<Self>) {
         for r in self.rows.borrow_mut().drain(..) {
             self.group.remove(&r);
         }
+        self.puts.borrow_mut().clear();
         let (entries, bad) = library::list(&library::dir());
         let mut rows = Vec::new();
         if entries.is_empty() {
@@ -2258,8 +2326,7 @@ impl Library {
                 .build();
             row.add_prefix(&icon);
             let put = put_menu_button();
-            put.set_sensitive(self.ctl.is_some());
-            put.set_tooltip_text(Some(put_tooltip(self.ctl.is_some())));
+            self.puts.borrow_mut().push(put.clone());
             let to_slot = {
                 let (ctl, e) = (self.ctl.clone(), e.clone());
                 move || -> Vec<Entry> {
@@ -2267,7 +2334,8 @@ impl Library {
                     let entries = slot_titles(&c).into_iter().enumerate().map(|(slot, title)| {
                         let (c, e) = (Rc::downgrade(&c), e.clone());
                         entry(title, move || {
-                            if let Some(c) = c.upgrade() {
+                            // Without knowing what the slot holds nobody could be asked about it.
+                            if let Some(c) = c.upgrade().filter(|c| c.known.can_put()) {
                                 put_on(&c, &e, slot, |c| c.load());
                             }
                         })
@@ -2314,6 +2382,7 @@ impl Library {
             self.group.add(r);
         }
         *self.rows.borrow_mut() = rows;
+        self.show_can_put();
     }
 
     fn save_slot(self: &Rc<Self>, ctl: &Rc<Ctl>, slot: usize) {

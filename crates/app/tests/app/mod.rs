@@ -213,6 +213,13 @@ impl App {
         all.swap_remove(row.selected() as usize)
     }
 
+    /// Clicks a button of another window.
+    pub fn click_in(&self, window: &gtk::Widget, label: &str) {
+        let b = find_in::<gtk::Button>(window, |b| b.label().is_some_and(|l| l == label));
+        b.unwrap_or_else(|| panic!("no button {label}")).emit_clicked();
+        pump(500);
+    }
+
     /// The window of the macro editor.
     pub fn editor(&self) -> gtk::Widget {
         let is = |w: &gtk::Widget| {

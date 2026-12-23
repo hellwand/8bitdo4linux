@@ -605,6 +605,7 @@ impl Ui {
             // The profile's page took the events meanwhile.
             let below = self.page.borrow().as_ref().map(|p| (p.view.ctl.clone(), p.profiles.clone()));
             if let Some((c, summary)) = below {
+                c.known.read_again();
                 c.known_changed();
                 c.profiles_changed(summary.as_ref());
             }
