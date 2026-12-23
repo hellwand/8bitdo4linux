@@ -322,8 +322,10 @@ impl RpcError {
     }
 }
 
-/// Longest wait for one reply line (full writes and macro erase take seconds).
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+/// Longest wait for one reply line. Longer than the daemon waits for an operation (300 s, it may
+/// queue behind others): the daemon must be the one to give up, or a write reported as failed
+/// could still happen.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(310);
 
 /// One request on its own connection (the watch connection stays untouched). Progress events
 /// carrying `id` are passed to `on_progress` (assumption: the daemon sends them on the

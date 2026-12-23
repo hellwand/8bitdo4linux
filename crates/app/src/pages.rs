@@ -3,7 +3,7 @@
 use crate::art::{Art, Pick, View};
 use crate::client::RpcError;
 use crate::commands;
-use crate::device::{CURRENT_SLOT, Ctl, EditPage, GLOBAL_SLOT, plain_row};
+use crate::device::{CURRENT_SLOT, Ctl, EditPage, plain_row};
 use crate::model::{self, MotionSettings, StickRanges};
 use adw::prelude::*;
 use eightbitdo_proto::macros::MacroFile;
@@ -1165,7 +1165,7 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
                 dbb1.set(l.dynamic.1, false);
                 hb1.set(l.hotwheel.0, false);
                 hbb1.set(l.hotwheel.1, false);
-                sp1.set(f64::from(l.speed.clamp(1, 15)));
+                sp1.set(f64::from(l.speed));
                 rg1.set_colours(l.single);
             }
             e1.notify("selected");
@@ -1216,7 +1216,7 @@ fn motion(ctl: &Rc<Ctl>) -> gtk::Widget {
     // The picture marks the stick that follows the tilt.
     let (card, art) = art_card(ctl);
 
-    let g = group("Motion control", "Applies to every profile.");
+    let g = group("Motion control", "Each profile has its own motion settings.");
     let on = switch_row("Use motion control", "Steer a stick by tilting the controller.");
     let target = combo_row(
         "Steers",
@@ -1279,7 +1279,7 @@ fn motion(ctl: &Rc<Ctl>) -> gtk::Widget {
     let w2 = w;
     page.set_hooks(
         move |ctl| {
-            let Some(p) = ctl.global.borrow().clone() else { return };
+            let Some(p) = ctl.profile.borrow().clone() else { return };
             let m = &p.motion;
             w1.0.set_active(m.enabled());
             show_motion_target(&w1.1, m.enabled(), m.target);
@@ -1298,7 +1298,7 @@ fn motion(ctl: &Rc<Ctl>) -> gtk::Widget {
                 return Err("Choose which stick motion control steers.".into());
             }
             Ok(vec![commands::settings_set(
-                GLOBAL_SLOT,
+                CURRENT_SLOT,
                 &model::motion_patch(MotionSettings {
                     on: w.0.is_active(),
                     target,

@@ -35,7 +35,7 @@ pub const SECTIONS: &[Section] = &[
     Section { key: "vibration", title: "Vibration", icon: "audio-volume-high-symbolic", per_profile: true },
     Section { key: "macros", title: "Macros", icon: "media-playlist-repeat-symbolic", per_profile: true },
     Section { key: "lighting", title: "Lighting", icon: "display-brightness-symbolic", per_profile: true },
-    Section { key: "motion", title: "Motion", icon: "object-rotate-right-symbolic", per_profile: false },
+    Section { key: "motion", title: "Motion", icon: "object-rotate-right-symbolic", per_profile: true },
     Section { key: "firmware", title: "Firmware", icon: "software-update-available-symbolic", per_profile: false },
     Section { key: "maintenance", title: "Maintenance", icon: "applications-utilities-symbolic", per_profile: false },
 ];
@@ -51,8 +51,7 @@ fn section_title(key: &str) -> &'static str {
 /// What an action leaves behind; decides which unsaved edits it would drop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Leave {
-    /// Another profile to edit: the pages of the edited profile. Lighting and Motion are global on
-    /// the controller and keep their edits.
+    /// Another profile to edit: the pages of the edited profile.
     Slot,
     /// Back to the device list or closing the window: every page.
     Device,
@@ -584,7 +583,7 @@ impl Ctl {
         })
     }
 
-    /// The slot that carries the global records (motion, lighting colours): the active one.
+    /// The slot whose values the live view explains: the active one.
     pub fn global_slot(&self) -> usize {
         self.list.borrow().as_ref().map_or(0, |l| usize::from(l.cur_slot)).min(2)
     }
@@ -966,11 +965,7 @@ impl Ctl {
                 ctl.update_chrome();
                 return;
             }
-            let unverified = res
-                .iter()
-                .filter_map(|r| r.as_ref().ok())
-                .filter_map(|v| commands::parse_write_result(v).ok())
-                .any(|w| !w.verified);
+            let unverified = res.iter().filter_map(|r| r.as_ref().ok()).any(commands::unconfirmed);
             page.dirty.set(false);
             ctl.update_chrome();
             if unverified {
@@ -983,20 +978,17 @@ impl Ctl {
     }
 }
 
-/// Command templates built by the pages use slot `usize::MAX` as a placeholder for the selected
-/// slot and `usize::MAX - 1` for the slot of the global records (Lighting, Motion).
+/// Command templates built by the pages use this as a placeholder for the selected slot.
 pub const CURRENT_SLOT: usize = usize::MAX;
-pub const GLOBAL_SLOT: usize = usize::MAX - 1;
 
 impl Ctl {
-    /// Resolves the slot placeholders. A `settings set` for a slot without a profile cannot be
+    /// Resolves the slot placeholder. A `settings set` for a slot without a profile cannot be
     /// sent (the daemon refuses it), so it becomes a `profile set` of the factory default with the
     /// patch merged in: the first Apply on an empty slot creates the profile.
     fn fill_slot(&self, mut c: Args) -> Args {
-        let slot =
-            if c.get(2).is_some_and(|a| *a == GLOBAL_SLOT.to_string()) { self.global_slot() } else { self.slot.get() };
+        let slot = self.slot.get();
         for a in c.iter_mut() {
-            if *a == CURRENT_SLOT.to_string() || *a == GLOBAL_SLOT.to_string() {
+            if *a == CURRENT_SLOT.to_string() {
                 *a = slot.to_string();
             }
         }
@@ -1609,15 +1601,13 @@ mod tests {
         assert!(!shows_apply(false, true, true), "nothing left to save");
     }
 
-    /// Motion is global on the controller: switching the edited profile does not touch it, so only
-    /// the per-profile pages count as lost (Lighting is one: its colors live in the profile, #66);
-    /// leaving the device loses all.
+    /// Every settings page edits the selected profile (Lighting and Motion too: their records are
+    /// per profile), so another profile drops the unsaved edits of all of them.
     #[test]
-    fn switching_the_profile_loses_only_the_profile_pages() {
+    fn switching_the_profile_loses_the_edits_of_every_settings_page() {
         let pages = [("buttons", true), ("sticks", false), ("lighting", true), ("motion", true)];
-        assert_eq!(lost_pages(&pages, Leave::Slot), vec!["buttons", "lighting"]);
+        assert_eq!(lost_pages(&pages, Leave::Slot), vec!["buttons", "lighting", "motion"]);
         assert_eq!(lost_pages(&pages, Leave::Device), vec!["buttons", "lighting", "motion"]);
-        assert!(lost_pages(&[("motion", true)], Leave::Slot).is_empty(), "no dialog needed");
         assert!(lost_pages(&[("buttons", false)], Leave::Device).is_empty());
     }
 

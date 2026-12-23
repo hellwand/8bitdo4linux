@@ -1,13 +1,14 @@
 //! The Unix socket: JSON lines, see docs/socket-protocol.md.
 
+use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::channel;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nix::sys::socket::{getsockopt, sockopt::PeerCredentials};
 use serde::Deserialize;
@@ -22,6 +23,8 @@ use crate::worker::{Handle, Job, OpJob};
 
 const MAX_LINE: u64 = 64 * 1024;
 const MAX_CONNECTIONS: usize = 64;
+/// So that one user cannot use up all connections.
+const MAX_PER_USER: usize = 32;
 const REFRESH_WAIT: Duration = Duration::from_secs(15);
 /// Longest wait for a device operation (it may queue behind others; a macro upload takes a while).
 const OP_WAIT: Duration = Duration::from_secs(300);
@@ -40,21 +43,40 @@ pub fn serve(path: &Path, ctx: Arc<Ctx>) -> io::Result<()> {
     let listener = UnixListener::bind(path)?;
     // World-connectable: the decision is made per connection from SO_PEERCRED.
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666))?;
-    let open = Arc::new(AtomicUsize::new(0));
+    // Open connections by user.
+    let open: Arc<Mutex<HashMap<u32, usize>>> = Arc::default();
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
-        if open.load(Ordering::Relaxed) >= MAX_CONNECTIONS {
+        let Ok(uid) = getsockopt(&stream, PeerCredentials).map(|c| c.uid()) else { continue };
+        if !admit(&mut open.lock().expect("connection count"), uid) {
             let _ = reject(&stream, "busy", "too many connections");
             continue;
         }
-        open.fetch_add(1, Ordering::Relaxed);
         let (ctx, open) = (ctx.clone(), open.clone());
         std::thread::spawn(move || {
             let _ = connection(stream, &ctx);
-            open.fetch_sub(1, Ordering::Relaxed);
+            leave(&mut open.lock().expect("connection count"), uid);
         });
     }
     Ok(())
+}
+
+/// Counts a new connection of `uid`, or refuses it.
+fn admit(open: &mut HashMap<u32, usize>, uid: u32) -> bool {
+    if open.values().sum::<usize>() >= MAX_CONNECTIONS || open.get(&uid).is_some_and(|n| *n >= MAX_PER_USER) {
+        return false;
+    }
+    *open.entry(uid).or_default() += 1;
+    true
+}
+
+fn leave(open: &mut HashMap<u32, usize>, uid: u32) {
+    if let Some(n) = open.get_mut(&uid) {
+        *n -= 1;
+        if *n == 0 {
+            open.remove(&uid);
+        }
+    }
 }
 
 fn reject(mut s: &UnixStream, code: &str, msg: &str) -> io::Result<()> {
@@ -116,13 +138,14 @@ fn connection(stream: UnixStream, ctx: &Arc<Ctx>) -> io::Result<()> {
             continue;
         }
         let mut start_input = None;
+        let mut start_watch = false;
         let reply = match serde_json::from_str::<Request>(&line) {
             Err(e) => json!({"ok": false, "error": format!("bad request: {e}"), "code": "bad_request"}),
             Ok(req) => {
                 let r = if req.args.first().map(String::as_str) == Some("watch") {
                     if !watching {
                         watching = true;
-                        spawn_watcher(ctx.clone(), writer.clone(), subs.closed.clone());
+                        start_watch = true;
                     }
                     Ok(json!({"subscribed": true}))
                 } else if req.args.first().map(String::as_str) == Some("input") {
@@ -140,18 +163,17 @@ fn connection(stream: UnixStream, ctx: &Arc<Ctx>) -> io::Result<()> {
                         }
                     })
                 } else {
-                    let w = writer.clone();
                     let id = req.id;
-                    let progress = Box::new(move |phase: &str, done: usize, total: usize| {
+                    let progress = |phase: &str, done: usize, total: usize| {
                         // total 0 = a stage without a count (calibration `centering`)
                         let ev = if total == 0 {
                             json!({"event": "progress", "id": id, "stage": phase})
                         } else {
                             json!({"event": "progress", "id": id, "phase": phase, "done": done, "total": total})
                         };
-                        let _ = w.line(&ev);
-                    });
-                    dispatch(&req.args, ctx, progress)
+                        let _ = writer.line(&ev);
+                    };
+                    dispatch(&req.args, ctx, &progress)
                 };
                 match r {
                     Ok(v) => json!({"id": req.id, "ok": true, "result": v}),
@@ -160,6 +182,10 @@ fn connection(stream: UnixStream, ctx: &Arc<Ctx>) -> io::Result<()> {
             }
         };
         writer.line(&reply)?;
+        // After the reply: clients skip events until it arrives.
+        if start_watch {
+            spawn_watcher(ctx.clone(), writer.clone(), subs.closed.clone());
+        }
         if let Some(id) = start_input {
             subs.input = Some(spawn_input(ctx.clone(), writer.clone(), id));
         }
@@ -227,7 +253,9 @@ fn split_device(args: &[String]) -> (&[String], Option<String>) {
     }
 }
 
-fn dispatch(args: &[String], ctx: &Ctx, progress: ops::BoxedSink) -> Result<Value, Failure> {
+/// Runs one request. `progress` is called on this thread, never on the worker's: a client that
+/// does not read would otherwise block the worker, and with it every other client.
+fn dispatch(args: &[String], ctx: &Ctx, progress: &dyn Fn(&str, usize, usize)) -> Result<Value, Failure> {
     let cmd = args.first().map(String::as_str).ok_or(("bad_args", "empty args".to_string()))?;
     let no_extra =
         |n: usize| if args.len() > n { Err(("bad_args", format!("{cmd}: unexpected arguments"))) } else { Ok(()) };
@@ -253,8 +281,25 @@ fn dispatch(args: &[String], ctx: &Ctx, progress: ops::BoxedSink) -> Result<Valu
                 None => Err(("unknown_command", format!("unknown command: {other}"))),
                 Some(op) => {
                     let (done, rx) = channel();
-                    ctx.worker.submit(Job::Op(Box::new(OpJob { device, op, progress, done })));
-                    match rx.recv_timeout(OP_WAIT) {
+                    let (steps, step) = channel::<(String, usize, usize)>();
+                    let sink = Box::new(move |phase: &str, done: usize, total: usize| {
+                        let _ = steps.send((phase.to_owned(), done, total));
+                    });
+                    let abandoned = Arc::new(AtomicBool::new(false));
+                    let job = OpJob { device, op, progress: sink, done, abandoned: abandoned.clone() };
+                    ctx.worker.submit(Job::Op(Box::new(job)));
+                    let deadline = Instant::now() + OP_WAIT;
+                    loop {
+                        match step.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                            Ok((phase, done, total)) => progress(&phase, done, total),
+                            Err(RecvTimeoutError::Disconnected) => break, // the job is over, with its result sent
+                            Err(RecvTimeoutError::Timeout) => {
+                                abandoned.store(true, Ordering::Relaxed);
+                                break;
+                            }
+                        }
+                    }
+                    match rx.try_recv() {
                         Ok(r) => r.map_err(|e| (e.code, e.msg)),
                         Err(_) => Err(("device_busy", "the device operation did not finish in time".to_string())),
                     }
@@ -286,17 +331,60 @@ mod tests {
         assert_eq!((rest.len(), dev), (3, None));
     }
 
+    fn test_ctx() -> (Arc<Ctx>, std::sync::mpsc::Receiver<Job>) {
+        let gid = nix::unistd::getgid();
+        let group = nix::unistd::Group::from_gid(gid).unwrap().unwrap().name;
+        let (worker, jobs) = crate::worker::Handle::for_test();
+        (Arc::new(Ctx { hub: Arc::new(hub_with(&["A"])), worker, access: Access::new(Some(group)) }), jobs)
+    }
+
+    /// The worker serves every client; one that never reads must only hang its own connection.
+    #[test]
+    fn a_client_that_does_not_read_cannot_block_the_worker() {
+        let (ctx, jobs) = test_ctx();
+        let (mut client, server) = UnixStream::pair().unwrap();
+        std::thread::spawn(move || connection(server, &ctx));
+        client.write_all(b"{\"id\":1,\"args\":[\"profile\",\"list\"]}\n").unwrap();
+        let Job::Op(mut job) = jobs.recv_timeout(Duration::from_secs(5)).unwrap() else { panic!("not an operation") };
+        let (finished, rx) = channel();
+        std::thread::spawn(move || {
+            (0..20_000).for_each(|i| (job.progress)("read", i, 20_000)); // far more than a socket buffer
+            finished.send(()).unwrap();
+        });
+        rx.recv_timeout(Duration::from_secs(5)).expect("the worker is blocked by the client");
+        drop(client);
+    }
+
+    /// Progress first, then the result, and nothing lost in between.
+    #[test]
+    fn progress_and_result_arrive_in_order() {
+        let (ctx, jobs) = test_ctx();
+        let (mut client, server) = UnixStream::pair().unwrap();
+        std::thread::spawn(move || connection(server, &ctx));
+        client.write_all(b"{\"id\":1,\"args\":[\"profile\",\"list\"]}\n").unwrap();
+        let Job::Op(mut job) = jobs.recv_timeout(Duration::from_secs(5)).unwrap() else { panic!("not an operation") };
+        (job.progress)("read", 1, 2);
+        job.done.send(Ok(json!("fine"))).unwrap();
+        drop(job);
+        let lines: Vec<Value> =
+            BufReader::new(client).lines().take(2).map(|l| serde_json::from_str(&l.unwrap()).unwrap()).collect();
+        assert_eq!((&lines[0]["done"], &lines[1]["result"]), (&json!(1), &json!("fine")));
+    }
+
+    #[test]
+    fn one_user_cannot_use_up_all_connections() {
+        let mut open = HashMap::new();
+        assert_eq!((0..100).filter(|_| admit(&mut open, 1000)).count(), MAX_PER_USER);
+        assert!(admit(&mut open, 1001), "another user still gets in");
+        leave(&mut open, 1000);
+        assert!(admit(&mut open, 1000) && !admit(&mut open, 1000));
+    }
+
     /// A leaked watcher keeps the worker polling the controller for nobody.
     #[test]
     fn a_connection_that_ends_with_an_error_ends_its_watcher() {
-        let gid = nix::unistd::getgid();
-        let group = nix::unistd::Group::from_gid(gid).unwrap().unwrap().name;
-        let hub = Arc::new(hub_with(&["A"]));
-        let ctx = Arc::new(Ctx {
-            hub: hub.clone(),
-            worker: crate::worker::Handle::for_test(),
-            access: Access::new(Some(group)),
-        });
+        let (ctx, _jobs) = test_ctx();
+        let hub = ctx.hub.clone();
         let (mut client, server) = UnixStream::pair().unwrap();
         let conn = std::thread::spawn(move || connection(server, &ctx));
         client.write_all(b"{\"id\":1,\"args\":[\"watch\"]}\n").unwrap();

@@ -15,6 +15,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -82,7 +83,10 @@ pub struct OpJob {
     pub device: Option<String>,
     pub op: Op,
     pub progress: ops::BoxedSink,
+    /// Gets the result before `progress` is dropped.
     pub done: Sender<Result<serde_json::Value, OpError>>,
+    /// The client was told that the operation failed: do not start it any more.
+    pub abandoned: Arc<AtomicBool>,
 }
 
 /// Handle for other threads to submit jobs.
@@ -92,10 +96,11 @@ pub struct Handle {
 }
 
 impl Handle {
-    /// Without a worker behind it.
+    /// Without a worker: the jobs go to the receiver.
     #[cfg(test)]
-    pub fn for_test() -> Handle {
-        Handle { tx: channel().0, wake: UnixStream::pair().unwrap().1 }
+    pub fn for_test() -> (Handle, Receiver<Job>) {
+        let (tx, rx) = channel();
+        (Handle { tx, wake: UnixStream::pair().unwrap().1 }, rx)
     }
 
     pub fn submit(&self, job: Job) {
@@ -471,6 +476,9 @@ impl Worker {
     }
 
     fn run_job(&mut self, mut job: OpJob) {
+        if job.abandoned.load(Ordering::Relaxed) {
+            return;
+        }
         let r = self.run_job_inner(&mut job);
         let _ = job.done.send(r);
     }
@@ -928,6 +936,16 @@ mod tests {
         d.next = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
         w.devs.insert("X".into(), d);
         assert!(w.next_deadline().unwrap() > Instant::now() + Duration::from_secs(1));
+    }
+
+    /// Its client was told "did not finish in time": doing it later would surprise everybody.
+    #[test]
+    fn an_abandoned_operation_is_not_started() {
+        let mut w = test_worker();
+        let (done, rx) = channel();
+        let abandoned = Arc::new(AtomicBool::new(true));
+        w.run_job(OpJob { device: None, op: Op::ProfileList, progress: Box::new(|_, _, _| {}), done, abandoned });
+        assert!(rx.try_recv().is_err(), "it ran (and failed without a device)");
     }
 
     /// Only a new Dev gets its input nodes held; undrained nodes hang the dongle.

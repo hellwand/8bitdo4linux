@@ -6,7 +6,14 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Changed
+
+- Motion is a page of the selected profile now. The page said "Applies to every profile", but each
+  profile has its own motion settings, and only those of the active one were shown and changed.
+
 ### Fixed
+
+- Motion: with the factory default active, Apply created or changed Profile 3.
 
 - Daemon: used a full CPU core while a calibration was open.
 - Daemon: kept asking the controller for its active profile for up to 10 seconds after the last app
@@ -16,6 +23,14 @@ All notable changes to this project are documented in this file. The format foll
 - App: crashed when the controller disconnected with its page open and animations were turned off.
 - App: a profile switched on the controller while the app was still reading left the old profile's
   settings on the pages, under the new profile's name.
+- Daemon: a client that did not read its replies could block the daemon for all other clients, and
+  one user could use up all connections.
+- Daemon: an operation that a client had been told had failed could still run later.
+- `watch` could miss the state it starts with; `watch` and `input` ended with an error message when
+  their output was closed (`| head`).
+- `macro upload` into a slot without a profile reported success; it is refused now.
+- Lighting: a new effect that the controller did not take was reported as saved.
+- Lighting: the wheel for the selected lights kept the old color after another profile was opened.
 - Lighting: the factory colors were marked as changed, and resetting a color made it darker than the
   factory setting.
 - Sticks & Triggers: resetting the dead zone could put it above the outer limit, and Apply failed.

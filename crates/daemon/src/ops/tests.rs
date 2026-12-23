@@ -299,6 +299,18 @@ fn macro_upload_is_verified_and_reads_back_identically() {
     assert_eq!(run_op(&Op::MacroRead(0, 3), &mut f).unwrap_err().code, "bad_args");
 }
 
+/// An empty slot is flash garbage around its marker: a binding there would belong to no profile.
+#[test]
+fn a_macro_needs_a_profile() {
+    let mut f = Fake::new(IMG_02);
+    run_op(&Op::ProfileDelete(0), &mut f).unwrap();
+    f.sent.clear();
+    let file = MacroFile::parse_ini(JUMP_INI).unwrap();
+    let up = MacroUpload { slot: 0, index: 0, name: "jump".into(), trigger: Output::P1, file };
+    assert_eq!(run_op(&Op::MacroUpload(Box::new(up)), &mut f).unwrap_err().code, "bad_args");
+    assert!(!f.sent.iter().any(|r| r[2] == 0x01 && r[3] == 0), "nothing written");
+}
+
 #[test]
 fn rumble_sends_the_motors_then_always_the_stop() {
     let mut f = Fake::new(IMG_17);

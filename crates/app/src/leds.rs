@@ -169,6 +169,7 @@ impl Rings {
     pub fn set_colours(&self, c: [(u8, u8, u8); COUNT]) {
         *self.colours.borrow_mut() = c;
         self.area.queue_draw();
+        self.notify_select(); // the selected light may have another colour now
     }
 
     /// Paints the selection; true if anything changed.
@@ -183,6 +184,7 @@ impl Rings {
         let before = self.colours();
         copy_ring(&mut self.colours.borrow_mut(), left_to_right);
         self.area.queue_draw();
+        self.notify_select();
         before != self.colours()
     }
 

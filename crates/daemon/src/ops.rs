@@ -695,6 +695,9 @@ fn read_macro_steps(
 
 fn upload_macro(t: &mut dyn Transport, up: &MacroUpload, sink: &mut Sink) -> Result<Outcome, OpError> {
     let current = read_config(t, "read", sink)?;
+    if current.slots.get(usize::from(up.slot)).is_some_and(|s| !s.marker.is_enabled()) {
+        return Err(OpError::bad_args(format!("slot {} holds no profile; create it with profile set", up.slot)));
+    }
     let p = macros::upload_plan(&current, up).map_err(|e| OpError::bad_args(e.to_string()))?;
     execute(t, &p.profile.steps, "write profile", sink)?;
     execute(t, &p.data.steps, "write macro", sink)?;

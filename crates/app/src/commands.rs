@@ -202,6 +202,11 @@ pub fn parse_profile_get(v: &Value) -> Result<Slot, String> {
     Slot::deserialize(p).map_err(|e| format!("unexpected reply to profile get: {e}"))
 }
 
+/// Did the daemon read something else back than it wrote? All writing commands report `verified`.
+pub fn unconfirmed(v: &Value) -> bool {
+    v.get("verified") == Some(&Value::Bool(false))
+}
+
 pub fn parse_write_result(v: &Value) -> Result<WriteResult, String> {
     WriteResult::deserialize(v).map_err(|e| format!("unexpected write reply: {e}"))
 }
@@ -376,6 +381,10 @@ mod tests {
 
     #[test]
     fn write_and_macro_replies_parse() {
+        // Why: the reply to an LED effect has no `plan`; its failed read-back was shown as saved.
+        assert!(unconfirmed(&json!({"effect":"Dynamic","verified":false})));
+        assert!(!unconfirmed(&json!({"effect":"Dynamic","verified":true})));
+        assert!(!unconfirmed(&json!({"effect":"Dynamic"})), "an older daemon that does not say");
         let w =
             parse_write_result(&json!({"plan":"partial","writes":[{"offset":228,"len":4}],"verified":true})).unwrap();
         assert_eq!(w.plan, "partial");

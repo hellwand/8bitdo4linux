@@ -512,7 +512,7 @@ impl Lighting {
         Lighting {
             dynamic: (s.dynamic.colour.rgb(), s.dynamic.background.rgb()),
             hotwheel: (s.hotwheel.colour.rgb(), s.hotwheel.background.rgb()),
-            speed: s.hotwheel.speed,
+            speed: s.hotwheel.speed.clamp(1, 15),
             single: s.single.colours.map(|c| c.rgb()),
         }
     }
@@ -895,6 +895,15 @@ mod tests {
         let mut fast = l;
         fast.speed = 99;
         assert_eq!(lighting_patch(&fast)["hotwheel"]["speed"], 15, "speed stays in the firmware's range");
+    }
+
+    /// The slider shows 1 to 15; a stored value outside must not count as an edit.
+    #[test]
+    fn an_odd_stored_speed_is_no_edit() {
+        let mut s = default_slot(0);
+        s.hotwheel.speed = 0;
+        assert_eq!(lighting_change(&s, &Lighting::of(&s)), None);
+        assert_eq!(Lighting::of(&s).speed, 1);
     }
 
     #[test]

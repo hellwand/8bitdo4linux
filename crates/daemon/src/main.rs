@@ -13,6 +13,7 @@ mod state;
 mod uhid;
 mod worker;
 
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -125,7 +126,12 @@ fn watch(socket: &std::path::Path, args: &[&str]) -> Result<(), String> {
     let mut c = client::Client::connect(socket).map_err(|e| e.to_string())?;
     c.call(args).map_err(|e| e.to_string())??;
     while let Some(v) = c.read_line().map_err(|e| e.to_string())? {
-        println!("{v}");
+        match writeln!(std::io::stdout(), "{v}") {
+            Ok(()) => {}
+            // The reader has seen enough (`| head`).
+            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => return Ok(()),
+            Err(e) => return Err(e.to_string()),
+        }
     }
     Err("daemon closed the connection".into())
 }

@@ -122,9 +122,9 @@ controller picture), sticks and triggers, vibration, lighting, motion control an
 the vendor app's `.ini` files). It can also calibrate sticks and triggers, test vibration and reset
 the controller. Settings pages are edited locally and written with **Apply** (or dropped with
 **Revert**); a dot in the sidebar marks unsaved changes. A slot that was never written is edited
-from the factory defaults and created ("Profile N") by its first Apply. Motion and the lighting
-effect belong to the controller; the lighting colors belong to each profile. The Lighting page saves
-each change right away, like the vendor app. The profile library on the Profiles page keeps profiles in
+from the factory defaults and created ("Profile N") by its first Apply. The lighting
+effect belongs to the controller, everything else to each profile. The Lighting page saves each change
+right away, like the vendor app. The profile library on the Profiles page keeps profiles in
 `~/.local/share/8bitdo4linux/profiles` (one JSON file each, the format of `profile get --json`;
 macros are not kept). The controller picture (front, back and top view; artwork and
 generator in `crates/app/data/art`) lights the profile LEDs as the controller does (profile 2: LEDs 1 and 2).
