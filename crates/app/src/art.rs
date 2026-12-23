@@ -324,16 +324,6 @@ fn svg_bytes(view: View, dark: bool) -> &'static [u8] {
     }
 }
 
-/// The rings around the sticks as a still picture of a two-colour lighting effect.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct StickLights {
-    /// The part that moves: drawn at the top of each ring.
-    pub moving: (u8, u8, u8),
-    pub background: (u8, u8, u8),
-    /// 0..1
-    pub brightness: f64,
-}
-
 type OnSelect = Rc<dyn Fn(Option<Button>, Pick)>;
 
 /// View, dark, lit LED, pixel width, pixel height.
@@ -353,7 +343,6 @@ struct ArtState {
     /// Rasterised art: (view, dark, pixel width, pixel height) and the picture.
     /// Active profile 0..2: LEDs 1 to N are lit in the front view; `None` lights none.
     active_profile: Option<usize>,
-    lights: Option<StickLights>,
     cache: Option<(RasterKey, Option<Pixbuf>)>,
 }
 
@@ -389,7 +378,6 @@ impl Art {
             on_select: None,
             on_hover: None,
             active_profile: None,
-            lights: None,
             cache: None,
         }));
         let art = Art { area, st };
@@ -483,7 +471,7 @@ impl Art {
     }
 
     /// (scale, x offset, y offset) from view units to widget pixels.
-    fn transform(&self) -> (f64, f64, f64) {
+    pub(crate) fn transform(&self) -> (f64, f64, f64) {
         let (w, h) = (f64::from(self.area.width()), f64::from(self.area.height()));
         let s = self.st.borrow();
         let (vw, vh) = s.art.view(s.view).size;
@@ -584,12 +572,6 @@ impl Art {
         self.area.queue_draw();
     }
 
-    /// The light of the stick rings in the front view; `None` leaves them dark.
-    pub fn set_lights(&self, lights: Option<StickLights>) {
-        self.st.borrow_mut().lights = lights;
-        self.area.queue_draw();
-    }
-
     /// Draws `b` as hovered (a row of the list is under the pointer); `None` clears it.
     pub fn set_hover(&self, b: Option<Button>) {
         if self.st.borrow().hover != b {
@@ -664,27 +646,6 @@ fn raster(view: View, dark: bool, led: Option<usize>, w: i32, h: i32) -> Option<
     }
 }
 
-fn draw_lights(cr: &cairo::Context, front: &ViewArt, l: StickLights) {
-    use crate::leds::segment_start;
-    // Four of the twelve lights of a ring, around its top.
-    let (from, to) = (segment_start(4), segment_start(8));
-    // The circle around a stick, not the one of its key.
-    for h in front.hotspots.iter().filter(|h| !h.visual && matches!(h.button, Button::L3 | Button::R3)) {
-        let Shape::Circle { cx, cy, r } = h.shape else { continue };
-        for (width, alpha) in [(20.0, 0.25), (10.0, 1.0)] {
-            for ((red, green, blue), a, b) in [(l.background, to, from + std::f64::consts::TAU), (l.moving, from, to)] {
-                cr.new_sub_path();
-                cr.arc(cx, cy, r, a, b);
-                cr.set_line_width(width);
-                // The eye sees half the light as much more than half as bright.
-                let alpha = alpha * l.brightness.powf(0.45);
-                cr.set_source_rgba(f64::from(red) / 255.0, f64::from(green) / 255.0, f64::from(blue) / 255.0, alpha);
-                let _ = cr.stroke();
-            }
-        }
-    }
-}
-
 fn draw(area: &gtk::DrawingArea, cr: &cairo::Context, w: i32, h: i32, st: &mut ArtState) {
     let dark = adw::StyleManager::default().is_dark();
     let accent = if dark { ACCENT_DARK } else { ACCENT_LIGHT };
@@ -719,10 +680,6 @@ fn draw(area: &gtk::DrawingArea, cr: &cairo::Context, w: i32, h: i32, st: &mut A
             cr.set_source_rgba(accent.0, accent.1, accent.2, 0.30);
             let _ = cr.fill();
         }
-    }
-
-    if let (View::Front, Some(l)) = (st.view, st.lights) {
-        draw_lights(cr, &st.art.front, l);
     }
 
     let v = st.art.view(st.view);

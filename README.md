@@ -12,8 +12,8 @@ Configure 8BitDo controllers on Linux, without the vendor's Windows software. Fi
   and put one on the controller when you need it; import and export them as files.
 - **Macros:** record them from the controller or build them step by step, put them on any button, and
   keep any number of them on the computer.
-- **Lighting:** the stick ring effect, its colors on color wheels, brightness, Fire Ring speed, and
-  each of the 24 lights for the Custom effect.
+- **Lighting:** the stick ring effect, its colors on color wheels, brightness, Fire Ring speed (the
+  picture of the controller shows it turning), and each of the 24 lights for the Custom effect.
 - **Controller settings:** motion control, a vibration test per motor from the controller, guided stick and trigger
   calibration and a reset to defaults (page Maintenance in the app).
 - **Desktop app** (GTK4/libadwaita), a **command line** and a documented **socket** for your own tools.

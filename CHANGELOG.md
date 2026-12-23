@@ -11,6 +11,8 @@ All notable changes to this project are documented in this file. The format foll
 - Without a controller, the app opens with a picture of the controller and one line on what to do, instead of
   two empty lists. "Profiles and macros" opens the profiles and macros on this computer on a page of their
   own. It is also there while the daemon does not run (#104).
+- Lighting: the picture of the controller shows Fire Ring turning, with your colors, brightness and speed,
+  as measured on a controller. With reduced animations in the desktop settings it stands still (#102).
 
 ## [0.2.0] - 2026-12-23
 

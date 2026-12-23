@@ -1,7 +1,7 @@
 //! The pages of a controller (profiles, maintenance) and of a profile: buttons, sticks and triggers,
 //! vibration, macros, lighting, motion.
 
-use crate::art::{Art, Pick, StickLights, View};
+use crate::art::{Art, Pick, View};
 use crate::client::RpcError;
 use crate::commands;
 use crate::device::{CURRENT_SLOT, Ctl, EditPage, Open, Target, plain_row};
@@ -10,6 +10,7 @@ use crate::macro_editor::{self, Draft};
 use crate::macro_library::{MacroLibrary, choose_ini};
 use crate::macro_steps;
 use crate::model::{self, MotionSettings, StickRanges};
+use crate::ring_lights::{RingLights, StickLights};
 use crate::vibration_test::VibrationTest;
 use adw::prelude::*;
 use eightbitdo_proto::macros::{MAX_STEPS, MacroFile, MacroUpload};
@@ -1303,6 +1304,9 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     g.add(&effect);
     let (picture, art) = art_card(ctl);
     picture.set_orientation(gtk::Orientation::Vertical);
+    picture.remove(&art.area);
+    let (art, lights) = RingLights::over(&art);
+    picture.append(&art);
     let caption = gtk::Label::builder()
         .wrap(true)
         .justify(gtk::Justification::Center)
@@ -1439,7 +1443,7 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
 
     {
         let (page, effect2) = (page.clone(), effect.clone());
-        let (dr, hr, sr, pic) = (dyn_g.clone(), hot_g.clone(), speed_g.clone(), art.area.clone());
+        let (dr, hr, sr, pic) = (dyn_g.clone(), hot_g.clone(), speed_g.clone(), art);
         let (sg, cu, tl) = (sel_g.clone(), custom.clone(), tools.clone());
         let update = move || {
             let e = model::LED_CHOICES.get(effect2.selected() as usize).map(|(e, _, _)| *e);
@@ -1467,16 +1471,26 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
         update();
     }
     {
-        let (effect2, dy, hot, a) =
-            (effect.clone(), [dyn_btn.clone(), dyn_bg_btn.clone()], [hot_btn.clone(), hot_bg_btn.clone()], adj.clone());
+        let (effect2, dy, hot, a, sp) = (
+            effect.clone(),
+            [dyn_btn.clone(), dyn_bg_btn.clone()],
+            [hot_btn.clone(), hot_bg_btn.clone()],
+            adj.clone(),
+            speed.clone(),
+        );
         let show: Rc<dyn Fn()> = Rc::new(move || {
-            let pair = match model::LED_CHOICES.get(effect2.selected() as usize) {
-                Some((LedEffect::Dynamic, ..)) => Some(&dy),
-                Some((LedEffect::Hotwheel, ..)) => Some(&hot),
+            let shown = match model::LED_CHOICES.get(effect2.selected() as usize) {
+                Some((LedEffect::Dynamic, ..)) => Some((&dy, None)),
+                Some((LedEffect::Hotwheel, ..)) => Some((&hot, Some(sp.get()))),
                 _ => None,
             };
             let brightness = a.value() / a.upper();
-            art.set_lights(pair.map(|[m, b]| StickLights { moving: m.rgb(), background: b.rgb(), brightness }));
+            lights.set(shown.map(|([m, b], speed)| StickLights {
+                moving: m.rgb(),
+                background: b.rgb(),
+                brightness,
+                speed,
+            }));
         });
         for b in [&dyn_btn, &dyn_bg_btn, &hot_btn, &hot_bg_btn] {
             let s = show.clone();
@@ -1484,6 +1498,8 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
         }
         let s = show.clone();
         adj.connect_value_changed(move |_| s());
+        let s = show.clone();
+        speed.scale.connect_value_changed(move |_| s());
         effect.connect_selected_notify(move |_| show());
     }
 
