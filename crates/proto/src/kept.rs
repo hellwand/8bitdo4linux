@@ -6,7 +6,7 @@ use crate::commands::MACRO_BLOCK;
 use crate::macros::{MAX_STEPS, MacroFile, MacroStep, MacroUpload};
 use crate::profile::{GamepadMode, MACROS_PER_SLOT, MacroRecord, Marker, Name, SLOT_COUNT, Slot};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// The `args` of a request to the daemon.
 pub type Args = Vec<String>;
@@ -141,7 +141,19 @@ impl Reading {
             if !Marker::deserialize(&v["marker"]).is_ok_and(Marker::is_enabled) {
                 continue;
             }
-            let slot = Slot::deserialize(v).map_err(bad)?;
+            let mut v = v.clone();
+            // Never written (0xFF) they are no numbers, which JSON does not have. Switched off they do not matter.
+            if !Marker::deserialize(&v["rumble"]["marker"]).is_ok_and(Marker::is_enabled) {
+                for level in ["/rumble/left", "/rumble/right"] {
+                    if let Some(level) = v.pointer_mut(level).filter(|l| l.is_null()) {
+                        *level = json!(0.0);
+                    }
+                }
+            }
+            let slot = Slot::deserialize(&v).map_err(|e| {
+                let name = v["name"].as_str().unwrap_or_default();
+                format!("The profile {name:?} cannot be read. Delete it or write it again first. ({e})")
+            })?;
             let mut missing = Vec::new();
             for (i, r) in slot.macros.used().into_iter().chain(slot.macros.incomplete()) {
                 if mode == GamepadMode::Windows && r.is_used() && usize::from(r.max_steps) <= MAX_STEPS {

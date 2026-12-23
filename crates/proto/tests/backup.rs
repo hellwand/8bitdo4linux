@@ -167,6 +167,22 @@ fn records_that_are_switched_off_can_hold_anything() {
     assert_eq!(Backup::parse(b.to_text().as_bytes()), Ok(b));
 }
 
+/// The same for vibration levels: 0xFF there is no number, and JSON has none for it.
+#[test]
+fn vibration_levels_that_were_never_written_do_not_block_a_backup() {
+    let mut c = Config::from_slice(IMG_17).unwrap();
+    c.slots[0].rumble = Config::default().slots[0].rumble;
+    let read = |c: &Config| Reading::start(&serde_json::to_value(c).unwrap(), None).map(|r| r.finish(&[]).unwrap());
+    let b = backup(GamepadMode::Windows, read(&c).unwrap().slots);
+    b.check().unwrap();
+    assert_eq!(Backup::parse(b.to_text().as_bytes()), Ok(b.clone()));
+    assert_eq!(Restore::new(&b, &b).unwrap().changed, [false; 3]);
+    // In use they are an error that says where, and what helps.
+    (c.slots[0].rumble.marker, c.slots[0].name) = (Marker::ENABLED, Name::new("GTA").unwrap());
+    let e = read(&c).unwrap_err();
+    assert!(e.contains("\"GTA\"") && e.contains("Delete it"), "{e}");
+}
+
 fn short(r: &Restore) -> Vec<String> {
     r.commands()
         .iter()
