@@ -1,13 +1,15 @@
 //! GTK regression test: the Lighting page saves by itself while you work on it. A save must not take
 //! the focus or lock the page (that ended every drag), and a change made during a save must reach
-//! the controller too.
+//! the controller too. All of it wears the flash once, and the page says when it is saved.
 //!
 //! Needs a display and the mock daemon; run it like `ui_unplug`.
 
 use adw::prelude::*;
 use eightbitdo4linux_app::{client, commands, device::DeviceView};
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::process::Command;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 fn pump(ms: u64) {
@@ -33,6 +35,20 @@ fn find_scale(w: &gtk::Widget) -> Option<gtk::Scale> {
         c = w.next_sibling();
     }
     None
+}
+
+fn has_text(w: &gtk::Widget, text: &str) -> bool {
+    if w.downcast_ref::<gtk::Label>().is_some_and(|l| l.is_mapped() && l.text().contains(text)) {
+        return true;
+    }
+    let mut c = w.first_child();
+    while let Some(w) = c {
+        if has_text(&w, text) {
+            return true;
+        }
+        c = w.next_sibling();
+    }
+    false
 }
 
 #[test]
@@ -64,12 +80,30 @@ fn saving_neither_takes_the_focus_nor_drops_later_changes() {
     scale.grab_focus();
     let focused = || gtk::prelude::GtkWindowExt::focus(&win).is_some_and(|f| f == *scale.upcast_ref::<gtk::Widget>());
     assert!(focused(), "the test needs the focus on the slider");
-    let (mut saves, mut was_busy, mut kept) = (0, false, true);
+    // Counted by the app's own signal: two writes can follow each other within one pass of the loop.
+    let (saves, was) = (Rc::new(Cell::new(0)), Cell::new(false));
+    let (n, c) = (saves.clone(), Rc::downgrade(&view.ctl));
+    view.ctl.chrome_listeners.borrow_mut().push(Box::new(move || {
+        let busy = c.upgrade().is_some_and(|c| c.busy.get());
+        n.set(n.get() + u32::from(busy && !was.replace(busy)));
+        was.set(busy);
+    }));
+    let (mut changed, mut back, mut kept) = (false, false, true);
     // The window passes on every changed summary of the state, also those about the app's own saves.
     let summary = || {
         let s = client::request(&path, 1, &["status".into()], &mut |_| {}).unwrap();
         s["devices"][0]["profiles"].clone()
     };
+    // As the window does with every state event.
+    let tell = |view: &DeviceView| {
+        let s = client::request(&path, 1, &["status".into()], &mut |_| {}).unwrap();
+        view.update(&serde_json::from_value(s["devices"][0].clone()).unwrap(), false);
+    };
+    let commits = || {
+        let s = client::request(&path, 1, &["status".into()], &mut |_| {}).unwrap();
+        s["devices"][0]["mock_commits"].as_u64().unwrap()
+    };
+    let mut texts: Vec<&str> = Vec::new();
     let (mut seen, mut asked) = (summary(), Instant::now());
     scale.set_value(40.0);
     let end = Instant::now() + Duration::from_secs(6);
@@ -79,26 +113,37 @@ fn saving_neither_takes_the_focus_nor_drops_later_changes() {
             asked = Instant::now();
             let now = summary();
             if now != seen {
+                tell(&view);
                 view.profiles_changed(Some(&now));
                 seen = now;
             }
         }
-        let busy = view.ctl.busy.get();
-        if busy && !was_busy {
-            saves += 1;
-            if saves == 1 {
-                scale.set_value(200.0); // while the first save runs
+        if view.ctl.busy.get() && !changed {
+            changed = true;
+            scale.set_value(200.0); // while the first save runs
+        }
+        // Moved and put back: nothing to write, and no reason to read everything and lock the page.
+        if !back && end - Instant::now() < Duration::from_secs(1) {
+            back = true;
+            scale.set_value(100.0);
+            scale.set_value(200.0);
+        }
+        kept &= focused() && scale.is_sensitive();
+        for t in ["not saved yet", "Saved to the controller."] {
+            if texts.last() != Some(&t) && has_text(win.upcast_ref(), t) {
+                texts.push(t);
             }
         }
-        was_busy = busy;
-        kept &= focused() && scale.is_sensitive();
     }
+    let commits = commits();
     let stored = get(0);
     assert_ne!(seen["rev"], json!(1), "the test needs events about the saves");
     mock.kill().unwrap();
     mock.wait().unwrap();
     assert!(kept, "the slider lost the focus or was locked");
-    assert_eq!(saves, 2, "one save per change and no reading in between");
+    assert_eq!(saves.get(), 2, "one write per change and no reading in between");
+    assert_eq!(commits, 1, "one flash commit for both");
+    assert_eq!(texts, ["not saved yet", "Saved to the controller."], "says honestly when it is saved");
     let shown = serde_json::from_value(stored.clone()).unwrap();
     assert_ne!(stored, before);
     assert_eq!(eightbitdo4linux_app::model::Lighting::of(&shown).brightness(), 200, "the later change arrived");

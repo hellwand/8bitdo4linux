@@ -58,6 +58,21 @@ fn jump() -> MacroFile {
     MacroFile::parse_ini(include_bytes!("../../proto/tests/fixtures/jump.ini")).unwrap()
 }
 
+/// Trying out settings is no flash commit each; any save takes them along.
+#[test]
+fn live_settings_are_committed_with_the_next_save() {
+    let s = Server::start();
+    let device = || s.ok(vec!["status".into()])["devices"][0].clone();
+    let set = |speed: u8| c::settings_set(0, &json!({"hotwheel": {"speed": speed}}));
+    for n in [2, 3] {
+        assert_eq!(s.ok(c::live(set(n)))["saved"], false);
+    }
+    assert_eq!((c::unsaved(&device()["profiles"]), &device()["mock_commits"]), (Some(true), &json!(0)));
+    let r = s.ok(set(3));
+    assert_eq!((&r["plan"], &r["saved"]), (&json!("empty"), &json!(true)));
+    assert_eq!((c::unsaved(&device()["profiles"]), &device()["mock_commits"]), (Some(false), &json!(1)));
+}
+
 #[test]
 fn list_get_active_and_led() {
     let s = Server::start();

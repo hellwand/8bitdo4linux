@@ -18,7 +18,8 @@
 //! calibration wizard), MOCK_SWITCH_EVERY=s switches the active profile to the next saved one every s seconds while a
 //! client watches, like the controller's profile button (the daemon notices it by polling),
 //! MOCK_TAPS=ms rests the sticks and triggers and, after a second, taps A with this period (for
-//! recording macros), MOCK_VERSION=v reports another daemon version than the app's.
+//! recording macros), MOCK_VERSION=v reports another daemon version than the app's, MOCK_NO_LIVE=1 knows no
+//! `settings set --live` (a daemon up to 0.1.5). The state's `mock_commits` counts the flash commits.
 //! For tests only: `["mock","input","<input event JSON>"]` streams that instead of the synthetic input,
 //! `["mock","rumble"]` returns the strengths of all `rumble hold` so far.
 
@@ -53,7 +54,14 @@ pub struct Mock {
     /// Set by `mock input`.
     pub input: Option<Value>,
     pub holds: Vec<[u8; 2]>,
+    /// Settings not committed yet (`--live`, `--no-commit`), and when to do it.
+    pub unsaved: bool,
+    pub commit_at: Option<Instant>,
+    pub commits: u64,
 }
+
+/// Shorter than the daemon's, for the tests.
+const COMMIT_DELAY: Duration = Duration::from_secs(2);
 
 const DEVICE_ID: &str = "A1B2C3D4E5";
 const SECOND_ID: &str = "F6E5D4C3B2";
@@ -106,6 +114,9 @@ impl Mock {
             rev: 1,
             input: None,
             holds: vec![],
+            unsaved: false,
+            commit_at: None,
+            commits: 0,
         }
     }
 
@@ -131,6 +142,16 @@ impl Mock {
         if self.calibration.as_ref().is_some_and(|(_, since)| Self::now() >= since + limit) {
             self.calibration = None;
         }
+        if self.commit_at.is_some_and(|t| t <= Instant::now()) {
+            self.flash();
+        }
+    }
+
+    /// Commits everything to the flash.
+    pub fn flash(&mut self) {
+        self.commits += 1;
+        self.unsaved = false;
+        self.commit_at = None;
     }
 
     /// The controller's profile button: the next saved slot becomes active (wrapping).
@@ -150,12 +171,16 @@ impl Mock {
     }
 
     pub fn profiles_summary(&self) -> Value {
-        json!({
+        let mut v = json!({
             "active": (self.config.cur_slot < 3).then_some(self.config.cur_slot),
             "rev": self.rev,
             "led": self.led,
             "names": self.config.slots.iter().map(|s| if s.marker.is_enabled() { s.name.text() } else { None }).collect::<Vec<_>>(),
-        })
+        });
+        if std::env::var_os("MOCK_NO_LIVE").is_none() {
+            v["unsaved"] = json!(self.unsaved);
+        }
+        v
     }
 
     fn list(&self) -> Value {
@@ -201,7 +226,28 @@ impl Mock {
     }
 
     pub fn handle(&mut self, args: &[String], progress: &mut dyn FnMut(Value)) -> Result<Value, Fail> {
-        let mut r = self.answer(args, progress);
+        let last = args.iter().rfind(|a| a.starts_with("--") && *a != "--device").map(String::as_str);
+        let live = matches!(last, Some("--live" | "--no-commit")) && std::env::var_os("MOCK_NO_LIVE").is_none();
+        let plain: Vec<String> = args.iter().filter(|a| !live || Some(a.as_str()) != last).cloned().collect();
+        let mut r = self.answer(&plain, progress);
+        // Every save commits everything; settings with `--live` or `--no-commit` do not.
+        let write = args.first().is_some_and(|a| a == "settings") && args.get(1).is_some_and(|a| a == "set");
+        if let Ok(v) = &mut r
+            && v.get("verified").is_some()
+        {
+            let changed = v["plan"] != "empty";
+            if live {
+                self.unsaved |= changed;
+                if self.unsaved && last == Some("--live") {
+                    self.commit_at = Some(Instant::now() + COMMIT_DELAY);
+                }
+            } else if (changed || self.unsaved) && v["persisted"] != false {
+                self.flash();
+            }
+            if write {
+                v["saved"] = json!(!self.unsaved);
+            }
+        }
         // Every write but an empty one; a failed one may have changed something.
         self.rev += u64::from(match &r {
             Ok(v) => v.get("verified").is_some() && v["plan"] != "empty",
@@ -320,6 +366,10 @@ impl Mock {
                 let mut new = self.config.clone();
                 new.slots[i] = slot;
                 self.commit(new, progress)
+            }
+            ["settings", "commit"] => {
+                self.flash();
+                Ok(json!({"saved": true}))
             }
             ["settings", "led", "get"] => Ok(json!({"effect": self.led})),
             ["settings", "led", name] => {
@@ -596,7 +646,7 @@ fn state(sh: &Shared) -> Value {
         "connection": "dongle", "battery_percent": 100u64.saturating_sub(t / 5).max(1),
         "charging": null, "firmware": "1.10", "colour": 1, "hidraw": "/dev/hidraw13",
         "profiles": sh.mock.profiles_summary(),
-        "calibration": sh.mock.calibration_json()
+        "calibration": sh.mock.calibration_json(), "mock_commits": sh.mock.commits
     })];
     if std::env::var_os("MOCK_SECOND_DEVICE").is_some()
         || (t / 15) % 2 == 1 && std::env::var_os("MOCK_STABLE").is_none()

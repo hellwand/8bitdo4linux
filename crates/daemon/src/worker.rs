@@ -61,6 +61,11 @@ const OP_QUIET: Duration = Duration::from_secs(2);
 /// and the pause after a failed one.
 const ACTIVE_POLL: Duration = Duration::from_secs(3);
 const ACTIVE_POLL_BACKOFF: Duration = Duration::from_secs(60);
+/// `settings set --live`: the commit follows this long after the last change, so that trying out
+/// colours is one flash erase and not one per change.
+const COMMIT_DELAY: Duration = Duration::from_secs(5);
+/// The next try after a write or commit without an answer.
+const COMMIT_BACKOFF: Duration = Duration::from_secs(60);
 /// A calibration session ends without saving if no `calibrate save` arrives within this time.
 const CALIBRATION_TIMEOUT: Duration = Duration::from_secs(120);
 /// `rumble hold` runs the motors this long unless it is repeated: a client that crashes or loses its
@@ -80,6 +85,8 @@ pub enum Job {
     Refresh(Sender<()>),
     /// A device operation; the result goes back through `done`.
     Op(Box<OpJob>),
+    /// The daemon ends: commit what is not saved, signal the sender and do nothing more.
+    Shutdown(Sender<()>),
 }
 
 pub struct OpJob {
@@ -163,6 +170,10 @@ struct Dev {
     calibration: Option<Calibration>,
     /// The motors run because of a `rumble hold`: stop them at this instant.
     rumble_until: Option<Instant>,
+    /// The controller's working copy may differ from its flash (see [`Op::SettingsTry`]).
+    unsaved: bool,
+    /// When to commit it; `None` with `unsaved`: only together with something else.
+    commit_at: Option<Instant>,
 }
 
 impl Dev {
@@ -194,6 +205,8 @@ impl Dev {
             next_poll: ready_at,
             calibration: None,
             rumble_until: None,
+            unsaved: false,
+            commit_at: None,
         }
     }
 
@@ -260,7 +273,7 @@ impl Dev {
             let names = c.slots.iter().map(|s| s.marker.is_enabled().then(|| s.name.text()).flatten()).collect();
             let active = (c.cur_slot < 3).then_some(c.cur_slot as u8);
             let led = self.profiles.as_ref().and_then(|p| p.led);
-            self.profiles = Some(ProfilesSummary { active, names, rev, led });
+            self.profiles = Some(ProfilesSummary { active, names, rev, led, unsaved: false });
         } else if let Some(raw) = out.active
             && let Some(p) = self.profiles.as_mut()
         {
@@ -281,7 +294,18 @@ impl Dev {
         let next_poll = self.next_poll;
         let res = self.exec(|d| {
             let known = d.image.take();
-            let out = ops::run(op, known.as_ref(), t, sink);
+            let mut out = ops::run(op, known.as_ref(), t, sink);
+            // A write is planned against the working copy. If that holds the values already, nothing
+            // was written, but they are not in the flash. (A reset does not tell whether it wrote.)
+            if d.unsaved
+                && op.commits()
+                && matches!(&out, Ok(o) if !o.changed || *op == Op::Reset)
+                && *op != Op::SettingsCommit
+                && let Err(e) = ops::run(&Op::SettingsCommit, None, t, sink)
+            {
+                out = Err(e);
+            }
+            d.track_commit(op, &out, Instant::now());
             d.image = match &out {
                 Ok(o) if o.config.is_some() => o.config.clone(),
                 // The effect is not part of the configuration, and the active slot is always read.
@@ -303,6 +327,11 @@ impl Dev {
                 if let (Some(rev), Some(m)) = (rev, o.result.as_object_mut()) {
                     m.insert("rev".into(), rev.into());
                 }
+                if let (Op::SettingsSet(..) | Op::SettingsTry { .. } | Op::SettingsCommit, Some(m)) =
+                    (op, o.result.as_object_mut())
+                {
+                    m.insert("saved".into(), (!d.unsaved).into());
+                }
                 o.result
             })
         });
@@ -320,6 +349,45 @@ impl Dev {
             && let Err(e) = t.send(&rumble_report(0, 0))
         {
             eprintln!("8bitdo4linux: {}: stopping the motors failed: {e}", self.id);
+        }
+    }
+
+    /// Keeps `unsaved` and `commit_at` in step with an operation. Every commit stores the whole
+    /// working copy, whatever wrote it.
+    fn track_commit(&mut self, op: &Op, out: &Result<Outcome, OpError>, now: Instant) {
+        let live = matches!(op, Op::SettingsTry { .. });
+        match out {
+            Ok(o) if o.uncommitted => self.unsaved = true,
+            // Without the commit if the read-back failed.
+            Ok(o) if o.result["persisted"] == false => {}
+            Ok(o) if op.commits() || live && o.changed => self.unsaved = false,
+            // It may have got as far as the working copy.
+            Err(e) if e.code == "device_error" && (op.commits() || live) => {
+                self.unsaved = true;
+                self.commit_at = Some(now + COMMIT_BACKOFF);
+            }
+            _ => {}
+        }
+        if !self.unsaved {
+            self.commit_at = None;
+        } else if out.is_ok() && matches!(op, Op::SettingsTry { hold: false, .. }) {
+            self.commit_at = Some(now + COMMIT_DELAY);
+        }
+    }
+
+    /// Is the commit of unsaved settings due?
+    fn commit_due(&self, now: Instant) -> bool {
+        self.calibration.is_none() && self.ready_at <= now && self.commit_at.is_some_and(|t| t <= now)
+    }
+
+    fn commit(&mut self) {
+        let r = match hidraw::open(&self.node) {
+            Ok(file) => self.run_op(&Op::SettingsCommit, &mut HidrawTransport(file), &mut |_, _, _| {}),
+            Err(e) => Err(OpError::device(format!("open {}: {e}", self.node.display()))),
+        };
+        if let Err(e) = r {
+            eprintln!("8bitdo4linux: {}: saving the settings failed: {}", self.id, e.msg);
+            self.commit_at = Some(Instant::now() + COMMIT_BACKOFF);
         }
     }
 
@@ -375,7 +443,7 @@ impl Dev {
             firmware: self.last.as_ref().map(|r| r.firmware.clone()),
             colour: self.last.as_ref().map(|r| r.colour),
             hidraw: self.node.display().to_string(),
-            profiles: self.profiles.clone(),
+            profiles: self.profiles.clone().map(|p| ProfilesSummary { unsaved: self.unsaved, ..p }),
             calibration: self.calibration.map(|c| CalibrationState { target: c.target.name(), since: c.since }),
         }
     }
@@ -393,6 +461,8 @@ pub struct Worker {
     rescan_at: Option<Instant>,
     next_full_rescan: Instant,
     waiting: Vec<Sender<()>>,
+    /// A client was watching in the last pass.
+    watched: bool,
 }
 
 pub fn spawn(hub: Arc<Hub>, opts: Options) -> std::io::Result<Handle> {
@@ -413,6 +483,7 @@ pub fn spawn(hub: Arc<Hub>, opts: Options) -> std::io::Result<Handle> {
         rescan_at: Some(Instant::now()),
         next_full_rescan: Instant::now() + FULL_RESCAN,
         waiting: Vec::new(),
+        watched: false,
     };
     std::thread::Builder::new().name("worker".into()).spawn(move || w.run())?;
     Ok(Handle { tx, wake: wake_w })
@@ -444,6 +515,7 @@ impl Worker {
             self.rescan_if_due();
             self.expire_calibrations();
             self.stop_rumble_due();
+            self.commit_due();
             self.sample_due();
             self.poll_due();
             self.finish_refreshes();
@@ -467,6 +539,12 @@ impl Worker {
                     .map(|d| d.next_poll.max(d.ready_at)),
             )
             .chain(self.devs.values().filter_map(|d| d.rumble_until))
+            .chain(
+                self.devs
+                    .values()
+                    .filter(|d| d.calibration.is_none())
+                    .filter_map(|d| d.commit_at.map(|t| t.max(d.ready_at))),
+            )
             .chain(self.rescan_at)
             .chain(std::iter::once(self.next_full_rescan))
             .min()
@@ -518,6 +596,15 @@ impl Worker {
                     self.waiting.push(done);
                 }
                 Job::Op(job) => self.run_job(*job),
+                Job::Shutdown(done) => {
+                    self.devs.values_mut().filter(|d| d.unsaved).for_each(Dev::commit);
+                    self.publish();
+                    let _ = done.send(());
+                    // Nothing may be written after that commit; the process ends now.
+                    loop {
+                        std::thread::park();
+                    }
+                }
             }
         }
     }
@@ -646,6 +733,9 @@ impl Worker {
                 if d.calibration.is_some() {
                     eprintln!("8bitdo4linux: {id}: calibration session ended (device gone), nothing saved");
                 }
+                if d.unsaved {
+                    eprintln!("8bitdo4linux: {id}: its last settings were not saved; switched off, it forgets them");
+                }
                 if let Some(next) = blamed_settle(d.last_query, d.linked_at, now, settle_for(settle, id)) {
                     eprintln!(
                         "8bitdo4linux: {id} dropped right after a query; waiting {}s after the next link",
@@ -686,6 +776,21 @@ impl Worker {
             // Two samples on one link: the settle time worked, forget any backoff.
             if d.samples >= 2 {
                 self.settle.remove(&d.id);
+            }
+        }
+    }
+
+    /// Saves unsaved settings when it is time, or when the last watching client went away.
+    fn commit_due(&mut self) {
+        let now = Instant::now();
+        let watched = self.hub.watched();
+        let left = std::mem::replace(&mut self.watched, watched) && !watched;
+        for d in self.devs.values_mut() {
+            if left && d.unsaved {
+                d.commit_at = Some(now);
+            }
+            if d.commit_due(now) {
+                d.commit();
             }
         }
     }
@@ -804,6 +909,7 @@ fn update_uhid(d: &mut Dev, percent: u8) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ops::tests::{Fake, IMG_02, commits};
     use eightbitdo_proto::profile::LedEffect;
 
     /// A drop right after our query must lengthen the wait, or the controller would be switched
@@ -970,9 +1076,99 @@ mod tests {
         assert_eq!(rev_after(Op::LedSet(LedEffect::Off)), 5);
     }
 
+    fn speed(speed: u8, hold: bool) -> Op {
+        Op::SettingsTry { slot: 0, patch: serde_json::json!({"hotwheel": {"speed": speed}}), hold }
+    }
+
+    /// Why: trying out colours used to be one flash erase per change. Now it is one for all of them,
+    /// and until then the state must not claim that they are saved.
+    #[test]
+    fn live_changes_are_committed_once_after_a_pause() {
+        let mut d = test_dev();
+        let mut f = Fake::new(IMG_02);
+        for n in [3, 4, 5] {
+            let r = d.run_op(&speed(n, false), &mut f, &mut |_, _, _| {}).unwrap();
+            assert_eq!((&r["verified"], &r["saved"]), (&true.into(), &false.into()));
+        }
+        assert!(d.state().profiles.unwrap().unsaved);
+        let now = Instant::now();
+        assert!(!d.commit_due(now + COMMIT_DELAY / 2) && d.commit_due(now + COMMIT_DELAY));
+        assert_eq!(commits(&f), 0);
+        let rev = d.profiles.as_ref().unwrap().rev;
+        d.run_op(&Op::SettingsCommit, &mut f, &mut |_, _, _| {}).unwrap();
+        assert_eq!((commits(&f), f.flash), (1, f.obj));
+        assert!(!d.state().profiles.unwrap().unsaved && !d.commit_due(now + COMMIT_BACKOFF * 2));
+        assert_eq!(d.profiles.as_ref().unwrap().rev, rev, "the content is the same: nobody has to read it again");
+    }
+
+    /// Why: writes are planned against the working copy. "Nothing to write" would be reported as
+    /// saved although the value is gone after power-off.
+    #[test]
+    fn saving_what_is_only_in_the_working_copy_commits_it() {
+        let set = |n: u8| Op::SettingsSet(0, serde_json::json!({"hotwheel": {"speed": n}}));
+        let mut d = test_dev();
+        let mut f = Fake::new(IMG_02);
+        d.run_op(&speed(3, true), &mut f, &mut |_, _, _| {}).unwrap();
+        assert!(d.unsaved && !d.commit_due(Instant::now() + COMMIT_BACKOFF * 2), "--no-commit waits for others");
+        let r = d.run_op(&set(3), &mut f, &mut |_, _, _| {}).unwrap();
+        assert_eq!((&r["plan"], &r["saved"]), (&"empty".into(), &true.into()));
+        assert_eq!((commits(&f), f.flash), (1, f.obj));
+        d.run_op(&set(3), &mut f, &mut |_, _, _| {}).unwrap();
+        assert_eq!(commits(&f), 1, "saved already: the flash is left alone");
+        // Any other save takes it along.
+        d.run_op(&speed(4, false), &mut f, &mut |_, _, _| {}).unwrap();
+        d.run_op(&Op::ProfileDelete(1), &mut f, &mut |_, _, _| {}).unwrap();
+        assert_eq!((d.unsaved, f.flash), (false, f.obj));
+    }
+
+    /// Why: after a commit without an answer nobody knows whether the flash has it. Saving the same
+    /// again must not answer "saved" without a commit, and a failed commit is not given up.
+    #[test]
+    fn a_failed_commit_leaves_the_settings_unsaved() {
+        let mut d = test_dev();
+        let mut f = Fake::new(IMG_02);
+        d.run_op(&speed(3, false), &mut f, &mut |_, _, _| {}).unwrap();
+        f.answers_left = Some(1); // enter config, then silence
+        d.run_op(&Op::SettingsCommit, &mut f, &mut |_, _, _| {}).unwrap_err();
+        let now = Instant::now();
+        assert!(d.unsaved && !d.commit_due(now + COMMIT_DELAY) && d.commit_due(now + COMMIT_BACKOFF));
+        // A switch until power-off neither saves nor clears anything.
+        f.answers_left = None;
+        d.run_op(&Op::ProfileActivate { slot: None, persist: false }, &mut f, &mut |_, _, _| {}).unwrap();
+        assert!(d.unsaved);
+        d.run_op(&Op::ProfileActivate { slot: Some(0), persist: true }, &mut f, &mut |_, _, _| {}).unwrap();
+        assert!(!d.unsaved && d.commit_at.is_none());
+    }
+
+    /// Why: the app is closed right after a change; nobody is left who would save it. Settings of the
+    /// command line, which never watched, are not touched by that.
+    #[test]
+    fn the_last_watcher_leaving_makes_the_commit_due() {
+        let mut w = test_worker();
+        let mut d = test_dev();
+        d.unsaved = true;
+        d.node = PathBuf::from("/nonexistent"); // never a real controller
+        w.devs.insert("X".into(), d);
+        w.commit_due();
+        assert_eq!(w.devs["X"].commit_at, None);
+        w.hub.add_watcher();
+        w.commit_due();
+        w.hub.remove_watcher();
+        let before = Instant::now();
+        w.commit_due(); // tries at once and fails
+        assert!(w.devs["X"].unsaved && w.devs["X"].commit_at.unwrap() >= before + COMMIT_BACKOFF);
+        assert!(w.next_deadline().unwrap() <= Instant::now() + COMMIT_BACKOFF, "the worker wakes up for it");
+    }
+
     fn dev_with_profiles(active: Option<u8>) -> Dev {
         let mut d = test_dev();
-        d.profiles = Some(ProfilesSummary { active, names: vec![Some("GTA".into()), None, None], rev: 4, led: None });
+        d.profiles = Some(ProfilesSummary {
+            active,
+            names: vec![Some("GTA".into()), None, None],
+            rev: 4,
+            led: None,
+            unsaved: false,
+        });
         d.next_poll = Instant::now();
         d
     }
@@ -1068,6 +1264,7 @@ mod tests {
             rescan_at: None,
             next_full_rescan: Instant::now() + FULL_RESCAN,
             waiting: Vec::new(),
+            watched: false,
         }
     }
 

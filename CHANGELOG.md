@@ -17,6 +17,8 @@ All notable changes to this project are documented in this file. The format foll
 - The live input (`input`) also reports the pressed buttons and the time of each change.
 - Builds that are not a release show it: `0.1.5-dev (fc4d272)` instead of the plain version in the app,
   the command line and the daemon, and a striped header bar in the app (#83).
+- `settings set --live` and `--no-commit` try out a setting without a write to the controller's flash;
+  `settings commit` saves it (#79).
 - The app says so when the running daemon is a different build, for example after an update without a
   restart of the service (#83).
 - Vibration: feel each motor at the level its slider shows, before saving it. Hold LT for the left motor,
@@ -26,6 +28,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Changed
 
+- Lighting: colors, brightness and speed reach the controller while you drag, and are saved to its flash
+  memory once, a few seconds after the last change or when you close the app, instead of after every
+  change. The status bar says when they are saved (#79).
+- Stopping the daemon saves such changes first.
 - Saving a setting and opening a controller are faster: the app and the daemon no longer read the whole
   configuration several times. What was saved is still read back and compared (#78).
 

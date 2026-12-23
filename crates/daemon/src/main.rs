@@ -17,12 +17,16 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::mpsc::channel;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
+use nix::sys::signal::{SigSet, Signal};
 use serde_json::Value;
 
 const DEFAULT_SOCKET: &str = "/run/8bitdo4linux/8bitdo4linux.sock";
+/// Longest wait for the worker when the daemon is stopped.
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(30);
 
 #[derive(Parser)]
 #[command(version = eightbitdo_proto::VERSION, about = "8BitDo controller daemon and CLI")]
@@ -111,9 +115,20 @@ fn main() -> ExitCode {
 }
 
 fn daemon(socket: &std::path::Path, group: Option<String>, uhid: bool) -> Result<(), String> {
+    // Before the first thread, which hands it on to all others.
+    let stop = SigSet::from_iter([Signal::SIGTERM, Signal::SIGINT]);
+    stop.thread_block().map_err(|e| e.to_string())?;
     let hub = Arc::new(hub::Hub::new());
     let worker = worker::spawn(hub.clone(), worker::Options { uhid }).map_err(|e| e.to_string())?;
     let ctx = Arc::new(server::Ctx { hub, worker, access: access::Access::new(group) });
+    let c = ctx.clone();
+    std::thread::spawn(move || {
+        let _ = stop.wait();
+        let (done, rx) = channel();
+        c.worker.submit(worker::Job::Shutdown(done));
+        let _ = rx.recv_timeout(SHUTDOWN_WAIT);
+        std::process::exit(0);
+    });
     eprintln!("8bitdo4linux {} listening on {}", eightbitdo_proto::VERSION, socket.display());
     server::serve(socket, ctx).map_err(|e| format!("socket {}: {e}", socket.display()))
 }

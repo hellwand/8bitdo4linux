@@ -213,6 +213,7 @@ fn spawn_watcher(ctx: Arc<Ctx>, w: Arc<Writer>, closed: Arc<AtomicBool>) {
             }
         }
         ctx.hub.remove_watcher();
+        ctx.worker.wake(); // the last one: unsaved settings are committed
     });
 }
 

@@ -89,6 +89,8 @@ Everyone else gets one `access_denied` error line.
 8bitdo4linux profile get 0 [--json]        # one slot (or `all`)
 8bitdo4linux profile set 0 '<Slot JSON>'   # write a slot; `profile delete 0` clears it (if it was the active one, the controller switches to the factory default)
 8bitdo4linux settings set 0 '{"sticks":{"left_start":38}}'   # JSON merge patch on a slot
+8bitdo4linux settings set 0 '{"hotwheel":{"speed":9}}' --live        # use it at once, save it 5 s after the last such change
+8bitdo4linux settings set 0 '{"hotwheel":{"speed":9}}' --no-commit   # use it until power-off; `settings commit` saves it
 8bitdo4linux settings led get|dynamic|hotwheel|custom|off
 8bitdo4linux macro upload 0 1 jump P1 jump.ini   # slot index name trigger file; `macro read 0 1`
 8bitdo4linux macro delete 0 1     # slot index
@@ -123,8 +125,10 @@ controller picture), sticks and triggers, vibration, lighting, motion control an
 the controller. Settings pages are edited locally and written with **Apply** (or dropped with
 **Revert**); a dot in the sidebar marks unsaved changes. A slot that was never written is edited
 from the factory defaults and created ("Profile N") by its first Apply. The lighting
-effect belongs to the controller, everything else to each profile. The Lighting page saves each change
-right away, like the vendor app. On the Vibration page the motors run at the sliders' levels while you hold LT
+effect belongs to the controller, everything else to each profile. The Lighting page needs no
+Apply: the controller uses each change right away, and it is saved to the controller's flash once, a few
+seconds after the last one or when the app is closed. The status bar says when it is saved; a controller
+switched off before that forgets the change. On the Vibration page the motors run at the sliders' levels while you hold LT
 (left), RT (right) or both, without saving, but never stronger than the level saved in the active profile. The profile library on the Profiles page keeps profiles in
 `~/.local/share/8bitdo4linux/profiles` (one JSON file each, the format of `profile get --json`;
 macros are not kept). The controller picture (front, back and top view; artwork and

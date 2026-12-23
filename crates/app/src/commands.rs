@@ -81,6 +81,18 @@ pub fn settings_set(slot: usize, patch: &Value) -> Args {
     vec!["settings".into(), "set".into(), slot.to_string(), patch.to_string()]
 }
 
+/// The same without saving it at once: the controller shows it, the daemon saves it after a pause.
+pub fn live(mut settings_set: Args) -> Args {
+    settings_set.push("--live".into());
+    settings_set
+}
+
+/// `profiles` of the state: does the controller show settings that it has not saved yet? `None` from
+/// a daemon that saves every change at once (up to 0.1.5).
+pub fn unsaved(summary: &Value) -> Option<bool> {
+    summary.get("unsaved").and_then(Value::as_bool)
+}
+
 pub fn led_get() -> Args {
     args(["settings", "led", "get"])
 }

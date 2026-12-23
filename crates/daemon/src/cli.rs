@@ -65,9 +65,17 @@ pub enum SettingsCmd {
     Set {
         slot: String,
         patch: String,
+        /// Show it at once, save it to the controller's flash some seconds after the last change
+        #[arg(long)]
+        live: bool,
+        /// Show it at once and do not save it: gone at power-off unless `settings commit` follows
+        #[arg(long, conflicts_with = "live")]
+        no_commit: bool,
         #[command(flatten)]
         common: Common,
     },
+    /// Save what the controller uses now to its flash (after `set --live` or `--no-commit`)
+    Commit(#[command(flatten)] Common),
     /// LED effect: get | dynamic | hotwheel | custom | off
     Led {
         what: String,
@@ -173,8 +181,23 @@ pub fn profile(socket: &Path, cmd: ProfileCmd) -> Result<(), String> {
 
 pub fn settings(socket: &Path, cmd: SettingsCmd) -> Result<(), String> {
     match cmd {
-        SettingsCmd::Set { slot, patch, common } => {
-            run(socket, vec![s("settings"), s("set"), slot, patch], &common, render_write)
+        SettingsCmd::Set { slot, patch, live, no_commit, common } => {
+            let mut args = vec![s("settings"), s("set"), slot, patch];
+            if live {
+                args.push(s("--live"));
+            } else if no_commit {
+                args.push(s("--no-commit"));
+            }
+            run(socket, args, &common, |v| {
+                render_write(v);
+                if v["saved"] == false {
+                    let when = if live { "saved in a few seconds" } else { "until power-off or `settings commit`" };
+                    println!("not in the controller's flash yet: {when}");
+                }
+            })
+        }
+        SettingsCmd::Commit(c) => {
+            run(socket, vec![s("settings"), s("commit")], &c, |_| println!("saved to the controller's flash"))
         }
         SettingsCmd::Led { what, common } => run(socket, vec![s("settings"), s("led"), what], &common, render_led),
     }

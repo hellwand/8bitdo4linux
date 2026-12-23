@@ -88,17 +88,22 @@ fn guard_body(titles: &[&str]) -> String {
 enum Status {
     Busy,
     Unsaved,
+    /// The controller uses a change but has not saved it yet.
+    Shown,
     Saved,
     Idle,
 }
 
 /// Busy wins because the page is locked and the write's progress is what matters; unsaved edits
-/// win over the "Saved" note, which must never hide the Apply button of a page edited since.
-fn status_state(busy: bool, unsaved: bool, recently_saved: bool) -> Status {
+/// win over the "Saved" note, which must never hide the Apply button of a page edited since. What is
+/// not in the controller's flash is never called saved.
+fn status_state(busy: bool, unsaved: bool, shown: bool, recently_saved: bool) -> Status {
     if busy {
         Status::Busy
     } else if unsaved {
         Status::Unsaved
+    } else if shown {
+        Status::Shown
     } else if recently_saved {
         Status::Saved
     } else {
@@ -152,8 +157,8 @@ pub struct EditPage {
     ctl: Weak<Ctl>,
     reload: RefCell<Option<Hook>>,
     commands: RefCell<Option<CmdHook>>,
-    /// Writes every change by itself shortly after the last one, like the vendor app's lighting
-    /// page; no Apply needed.
+    /// Writes every change by itself, like the vendor app's lighting page; no Apply needed. The
+    /// controller shows it at once, and the daemon saves it after a pause (see [`Ctl::live`]).
     instant: Cell<bool>,
     /// What Apply would send right after loading: the same again means that nothing is changed.
     unchanged: RefCell<Option<Vec<Args>>>,
@@ -166,6 +171,9 @@ pub struct EditPage {
     write_failed: Cell<bool>,
     pending: RefCell<Option<glib::SourceId>>,
 }
+
+/// Milliseconds from a change to its write while trying things out.
+const LIVE_PACE: u64 = 50;
 
 fn shows_apply(dirty: bool, instant: bool, write_failed: bool) -> bool {
     dirty && (!instant || write_failed)
@@ -230,7 +238,11 @@ impl EditPage {
         }
         self.edits.set(self.edits.get().wrapping_add(1));
         if self.instant.get() {
-            self.schedule_write(400);
+            if !self.ctl.upgrade().is_some_and(|c| c.live()) {
+                self.schedule_write(400);
+            } else if self.pending.borrow().is_none() {
+                self.schedule_write(LIVE_PACE); // also in the middle of a drag
+            }
         } else {
             self.recheck_soon();
         }
@@ -275,7 +287,7 @@ impl EditPage {
                 return;
             }
             if c.busy.get() {
-                return p.schedule_write(200);
+                return p.schedule_write(if c.live() { LIVE_PACE } else { 200 });
             }
             c.write_quietly(p.clone());
         });
@@ -393,6 +405,8 @@ pub struct Ctl {
     /// Revision of the controller's content after the app's last request; `None` while it is read
     /// and with a daemon that does not tell it.
     known_rev: Cell<Option<u64>>,
+    /// The controller shows settings it has not saved yet (see [`commands::unsaved`]).
+    unsaved: Cell<Option<bool>>,
     /// Somebody else changed the controller: what is shown has to be read again (see `refresh`).
     stale: Cell<bool>,
     current: RefCell<&'static str>,
@@ -424,7 +438,8 @@ impl Ctl {
     /// Picks the profile slot to edit (0-based) and loads it; asks first when that would drop
     /// unsaved edits of the edited profile (see [`Ctl::guard`]).
     pub fn select_slot(self: &Rc<Self>, n: usize) {
-        if n >= 3 || n == self.slot.get() || self.busy.get() {
+        // The write of a page that saves by itself is waited for (in `guard`).
+        if n >= 3 || n == self.slot.get() || self.busy.get() && self.quiet.get().is_none() {
             return;
         }
         // After an Apply from the dialog the list is read again (the write may have created the
@@ -456,7 +471,7 @@ impl Ctl {
             self.quiet.set(None);
         }
         self.lock_content();
-        self.profile_menu.set_sensitive(!on);
+        self.profile_menu.set_sensitive(!on || self.quiet.get().is_some());
         self.refresh_status();
         self.chrome_listeners.borrow().iter().for_each(|l| l());
     }
@@ -466,6 +481,28 @@ impl Ctl {
     fn lock_content(&self) {
         let free = self.quiet.get() == Some(*self.current.borrow());
         self.content_area.set_sensitive(!self.busy.get() || free);
+    }
+
+    /// Can changes be shown on the controller without saving each of them?
+    fn live(&self) -> bool {
+        self.unsaved.get().is_some()
+    }
+
+    /// Has the controller settings it would forget when switched off?
+    pub fn forgets(&self) -> bool {
+        self.unsaved.get() == Some(true)
+    }
+
+    /// Takes over from the state whether everything is saved; an event older than the last reply
+    /// does not count.
+    fn note_unsaved(self: &Rc<Self>, summary: &Value) {
+        if matches!((self.known_rev.get(), commands::revision(summary)), (Some(k), Some(r)) if r < k) {
+            return;
+        }
+        let before = self.unsaved.replace(commands::unsaved(summary));
+        if before == Some(true) && !self.forgets() {
+            self.show_saved();
+        }
     }
 
     /// Shows "Saved to the controller." in the status bar for a few seconds.
@@ -487,7 +524,9 @@ impl Ctl {
 
     /// Picks what the status bar shows (see [`status_state`]); its height never changes.
     fn refresh_status(&self) {
-        let state = status_state(self.busy.get(), self.cur_dirty.get(), self.recently_saved.get());
+        // The short writes of a page that saves by itself would only make the bar flicker.
+        let busy = self.busy.get() && !(self.live() && self.quiet.get().is_some());
+        let state = status_state(busy, self.cur_dirty.get(), self.forgets(), self.recently_saved.get());
         let key = *self.current.borrow();
         let text = match state {
             Status::Busy => format!("{}\u{2026}", self.busy_text.borrow().trim_end_matches('\u{2026}')),
@@ -499,6 +538,7 @@ impl Ctl {
                     if new_profile { " (new profile, not on the controller yet)" } else { "" }
                 )
             }
+            Status::Shown => "On the controller, but not saved yet".to_owned(),
             Status::Saved => "Saved to the controller.".to_owned(),
             Status::Idle => {
                 let active = self.active_name().map(|n| format!("{n} active"));
@@ -562,6 +602,9 @@ impl Ctl {
                                 ctl.stale.set(true);
                             }
                             ctl.known_rev.set(commands::revision(v).or(ctl.known_rev.get()));
+                            if let (true, Some(saved)) = (ctl.live(), v.get("saved").and_then(Value::as_bool)) {
+                                ctl.unsaved.set(Some(!saved));
+                            }
                         }
                         if let Some(t) = then.take() {
                             t(&ctl, results);
@@ -595,6 +638,12 @@ impl Ctl {
             Ok(c) => c,
             Err(m) => return self.toast(&m),
         };
+        // Moved and put back, easily within one drag: that must not end in reading everything again.
+        if cmds.is_empty() && self.slot_valid() && !page.write_failed.get() {
+            page.dirty.set(false);
+            self.update_chrome();
+            return self.refresh();
+        }
         // An empty slot becomes a profile by the write; the lists have to follow.
         if !self.slot_valid() || cmds.is_empty() {
             return self.apply_page(page, |c, _| c.load(false));
@@ -1158,7 +1207,9 @@ impl Ctl {
             return next(self, &[]);
         }
         let sent = cmds.clone();
-        let cmds = cmds.into_iter().map(|c| self.fill_slot(c)).collect();
+        let live = self.live() && page.instant.get();
+        let cmds = cmds.into_iter().map(|c| self.fill_slot(c));
+        let cmds = cmds.map(|c| if live && c[..2] == ["settings", "set"] { commands::live(c) } else { c }).collect();
         let edits = page.edits.get();
         self.run("Writing to the controller", cmds, true, move |ctl, res| {
             let failed = res.iter().find_map(|r| r.as_ref().err());
@@ -1174,7 +1225,7 @@ impl Ctl {
             ctl.update_chrome();
             if unverified {
                 ctl.toast("Saved, but reading the controller back did not confirm every value.");
-            } else {
+            } else if !ctl.forgets() {
                 ctl.show_saved();
             }
             next(ctl, &sent);
@@ -1472,6 +1523,7 @@ impl DeviceView {
             missed_active: Cell::new(None),
             missed: RefCell::new(None),
             known_rev: Cell::new(None),
+            unsaved: Cell::new(None),
             stale: Cell::new(false),
             current: RefCell::new("overview"),
             banner,
@@ -1650,6 +1702,9 @@ impl DeviceView {
             connection_text(&d.connection).to_owned(),
             d.battery_percent.map_or_else(String::new, |_| format!("Battery {}", Battery::text(d))),
         );
+        if let Some(p) = &d.profiles {
+            self.ctl.note_unsaved(p);
+        }
         self.ctl.refresh_status();
     }
 
@@ -1872,13 +1927,14 @@ mod tests {
 
     /// The bar shows one state at a time. A running write outranks everything (the page is locked),
     /// unsaved edits outrank the "Saved" note (Apply must stay reachable), and the note only
-    /// replaces the idle line.
+    /// replaces the idle line. "Saved" while the controller would still forget it is a lie.
     #[test]
-    fn status_bar_priority_is_busy_unsaved_saved_idle() {
-        assert_eq!(status_state(true, true, true), Status::Busy);
-        assert_eq!(status_state(false, true, true), Status::Unsaved);
-        assert_eq!(status_state(false, false, true), Status::Saved);
-        assert_eq!(status_state(false, false, false), Status::Idle);
+    fn status_bar_priority_is_busy_unsaved_shown_saved_idle() {
+        assert_eq!(status_state(true, true, true, true), Status::Busy);
+        assert_eq!(status_state(false, true, true, true), Status::Unsaved);
+        assert_eq!(status_state(false, false, true, true), Status::Shown);
+        assert_eq!(status_state(false, false, false, true), Status::Saved);
+        assert_eq!(status_state(false, false, false, false), Status::Idle);
     }
 
     /// An unknown battery or connection leaves no dangling separator in the idle line.

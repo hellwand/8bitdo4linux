@@ -52,6 +52,8 @@ pub struct ProfilesSummary {
     /// The LED effect as last read (the star button changes it on the controller); `null` before
     /// the first read.
     pub led: Option<LedEffect>,
+    /// The controller uses settings that are not in its flash yet (`settings set --live`).
+    pub unsaved: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]

@@ -88,6 +88,8 @@ pub struct Outcome {
     pub led: Option<LedEffect>,
     /// The device content was changed.
     pub changed: bool,
+    /// ... but only the controller's working copy: without a commit the change ends at power-off.
+    pub uncommitted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -109,6 +111,15 @@ pub enum Op {
     ProfileSet(usize, Box<Slot>),
     ProfileDelete(usize),
     SettingsSet(usize, Value),
+    /// `SettingsSet` without the flash commit: the controller uses the values at once. The worker
+    /// commits a little later, or with `hold` only when something else makes it.
+    SettingsTry {
+        slot: usize,
+        patch: Value,
+        hold: bool,
+    },
+    /// Commits what the controller holds (see `SettingsTry`).
+    SettingsCommit,
     LedGet,
     LedSet(LedEffect),
     MacroUpload(Box<MacroUpload>),
@@ -149,6 +160,22 @@ impl Op {
                 | Op::MacroRead(..)
                 | Op::RumbleTest { .. }
                 | Op::RumbleHold { .. }
+                | Op::SettingsCommit
+        )
+    }
+
+    /// Does it end with a commit? If there is nothing to write none is sent; see `Dev::run_op`.
+    pub fn commits(&self) -> bool {
+        matches!(
+            self,
+            Op::ProfileSet(..)
+                | Op::ProfileDelete(_)
+                | Op::ProfileActivate { persist: true, .. }
+                | Op::SettingsSet(..)
+                | Op::SettingsCommit
+                | Op::MacroUpload(_)
+                | Op::MacroDelete(..)
+                | Op::Reset
         )
     }
 }
@@ -206,12 +233,25 @@ pub fn parse(args: &[String]) -> Result<Option<Op>, OpError> {
             Op::ProfileDelete(slot_arg(a[2])?)
         }
         ["settings", "set", ..] => {
-            arity(4)?;
+            let hold = match a.last() {
+                Some(&"--live") => Some(false),
+                Some(&"--no-commit") => Some(true),
+                _ => None,
+            };
+            arity(4 + usize::from(hold.is_some()))?;
             let patch: Value = json_arg("merge patch", a[3])?;
             if !patch.is_object() {
                 return Err(OpError::bad_args("merge patch must be a JSON object"));
             }
-            Op::SettingsSet(slot_arg(a[2])?, patch)
+            let slot = slot_arg(a[2])?;
+            match hold {
+                Some(hold) => Op::SettingsTry { slot, patch, hold },
+                None => Op::SettingsSet(slot, patch),
+            }
+        }
+        ["settings", "commit", ..] => {
+            arity(2)?;
+            Op::SettingsCommit
         }
         ["settings", "led", ..] => {
             arity(3)?;
@@ -511,7 +551,7 @@ fn set_slot(
     if deactivate {
         config.cur_slot = 3;
     }
-    Ok(Outcome { result: w.result, config: Some(config), changed, active: w.active, led: None })
+    Ok(Outcome { result: w.result, config: Some(config), changed, active: w.active, ..Outcome::default() })
 }
 
 /// The slot of `c` with the merge patch applied.
@@ -579,12 +619,14 @@ fn read_parts(
 /// the dongle. Only the records the patch names are read before and after the write; `known`, an
 /// earlier read, stands in for the rest. `None`, with nothing written, if those records are not as
 /// in `known` any more (somebody else changed them) or this is no partial write: the caller then
-/// does it the long way.
+/// does it the long way. Without `commit` the flash is left alone: the firmware uses its working
+/// copy, and applies each write to it at once.
 fn settings_set_quick(
     t: &mut dyn Transport,
     known: &Config,
     n: usize,
     patch: &Value,
+    commit: bool,
     sink: &mut Sink,
 ) -> Result<Option<Outcome>, OpError> {
     let Some(ranges) = patched_ranges(n, patch).filter(|_| known.slots[n].marker.is_enabled()) else {
@@ -601,11 +643,16 @@ fn settings_set_quick(
     if writes.iter().any(|w| !ranges.iter().any(|&(o, l)| o <= w.offset && w.offset + w.len <= o + l)) {
         return Ok(None);
     }
-    execute(t, &plan::write_plan(&old, &new).steps, "write", sink)?;
+    let mut p = plan::write_plan(&old, &new);
+    if !commit {
+        // The plan ends with commit, leave.
+        p.steps.remove(p.steps.len() - 2);
+    }
+    execute(t, &p.steps, "write", sink)?;
     let after = read_parts(t, &new, &ranges, "verify", sink)?;
     let writes: Vec<_> = writes.iter().map(|w| json!({"offset": w.offset, "len": w.len})).collect();
     let result = json!({"plan": "partial", "writes": writes, "verified": same_on_device(&after, &new)});
-    Ok(Some(Outcome { result, config: Some(after), changed: true, ..Outcome::default() }))
+    Ok(Some(Outcome { result, config: Some(after), changed: true, uncommitted: !commit, ..Outcome::default() }))
 }
 
 fn delete_slot(s: &mut Slot) {
@@ -665,13 +712,31 @@ pub fn run(op: &Op, known: Option<&Config>, t: &mut dyn Transport, sink: &mut Si
         }
         Op::SettingsSet(n, patch) => {
             if let Some(k) = known
-                && let Some(out) = settings_set_quick(t, k, *n, patch, sink)?
+                && let Some(out) = settings_set_quick(t, k, *n, patch, true, sink)?
             {
                 return Ok(out);
             }
             let old = read_config(t, "read", sink)?;
             let s = patched(&old, *n, patch)?;
             set_slot(t, old, *n, s, false, sink)
+        }
+        Op::SettingsTry { slot, patch, .. } => {
+            if let Some(k) = known
+                && let Some(out) = settings_set_quick(t, k, *slot, patch, false, sink)?
+            {
+                return Ok(out);
+            }
+            let old = read_config(t, "read", sink)?;
+            if let Some(out) = settings_set_quick(t, &old, *slot, patch, false, sink)? {
+                return Ok(out);
+            }
+            // Nothing to write, or more than single records: then with the commit.
+            let s = patched(&old, *slot, patch)?;
+            set_slot(t, old, *slot, s, false, sink)
+        }
+        Op::SettingsCommit => {
+            execute(t, &[commands::enter_config(), commands::commit(), commands::leave_config()], "commit", sink)?;
+            Ok(Outcome { result: json!({}), ..Outcome::default() })
         }
         Op::LedGet => {
             let effect = read_led(t, sink)?;
@@ -794,6 +859,7 @@ fn reset(t: &mut dyn Transport, sink: &mut Sink) -> Result<Outcome, OpError> {
         changed: true,
         active: w.active,
         led: Some(effect),
+        ..Outcome::default()
     })
 }
 
@@ -865,4 +931,4 @@ fn upload_macro(t: &mut dyn Transport, up: &MacroUpload, sink: &mut Sink) -> Res
 
 mod calibrate;
 #[cfg(test)]
-mod tests;
+pub mod tests;

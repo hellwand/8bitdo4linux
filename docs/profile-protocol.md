@@ -81,6 +81,23 @@ zero (the app sends uninitialised 0xCC). Read-request CRCs are computed over the
   write, (2) `07 00`, erase block j, step chunks, commit, `07 01` [H that the second part belongs in
   its own session; the app's exact wrapping was never captured].
 
+## Working copy and flash
+
+What the firmware (controller 1.10) does with a write, from its code [V code]; that the rings follow an
+uncommitted write still has to be seen on a controller:
+
+- `01` copies the data into the working copy in RAM and at once sends the active profile's settings to
+  the second chip, which drives the lights. They include the dynamic, hotwheel and custom LED records.
+  That chip draws every frame from the copy it got. The flash is read only at power-on (and after the
+  erase of all profiles).
+- `06 00 23 01` writes the working copy to flash and does nothing else: the lights do not depend on it.
+- So a record written without a commit is used at once if its profile is active, reads back as written,
+  and is gone after power-off. The profile button on the controller commits the whole working copy too
+  (2.4 GHz and cable).
+- `40 00 <n>` (LED effect) is separate: the second chip erases and writes a flash page of its own each
+  time, also for the effect it already has. No command only shows an effect, so it is sent only when the effect
+  changes. The star button saves its changes the same way.
+
 ## Proposed socket commands
 
 Implemented in the daemon (summary in `docs/socket-protocol.md`, which also lists `profile active`

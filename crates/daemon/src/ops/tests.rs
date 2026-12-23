@@ -9,12 +9,15 @@ use eightbitdo_proto::commands::CalTarget;
 use eightbitdo_proto::macros::{MacroFile, MacroUpload};
 use eightbitdo_proto::profile::{GamepadMode, Output};
 
-const IMG_02: &[u8] = include_bytes!("../../../proto/tests/fixtures/img_02_W_379.bin");
+pub const IMG_02: &[u8] = include_bytes!("../../../proto/tests/fixtures/img_02_W_379.bin");
 const IMG_17: &[u8] = include_bytes!("../../../proto/tests/fixtures/img_17_R_972.bin");
 const JUMP_INI: &[u8] = include_bytes!("../../../proto/tests/fixtures/jump.ini");
 
-struct Fake {
-    obj: [u8; OBJECT_LEN],
+pub struct Fake {
+    /// The working copy: what reads show and games feel.
+    pub obj: [u8; OBJECT_LEN],
+    /// What is left of it after power-off.
+    pub flash: [u8; OBJECT_LEN],
     macros: BTreeMap<(u8, u8), Vec<u8>>,
     led: u8,
     /// Answer of `05 01` (byte 18): 1 = 2.4 GHz/USB position (bank 3).
@@ -22,7 +25,7 @@ struct Fake {
     queue: VecDeque<Vec<u8>>,
     sent: Vec<[u8; 64]>,
     /// Answer this many requests, then go silent.
-    answers_left: Option<usize>,
+    pub answers_left: Option<usize>,
     /// Acknowledge writes but keep nothing (a broken flash).
     drop_writes: bool,
     /// Reports that arrive before the next ack (stale input).
@@ -32,9 +35,10 @@ struct Fake {
 }
 
 impl Fake {
-    fn new(image: &[u8]) -> Self {
+    pub fn new(image: &[u8]) -> Self {
         Fake {
             obj: image.try_into().unwrap(),
+            flash: image.try_into().unwrap(),
             macros: BTreeMap::new(),
             led: 5,
             input_mode: 1,
@@ -65,6 +69,7 @@ impl Fake {
                     self.obj[off..off + len].copy_from_slice(&r[18..18 + len]);
                 }
             }
+            (0x06, _) => self.flash = self.obj,
             (0x60 | 0x61, 0) => a[2] = 0x05, // the chip's status in the length byte; 05 = done
             (0x40, 0) => self.led = r[4],
             (0x41, 0) => a[18] = self.led,
@@ -736,7 +741,7 @@ fn activate_arguments() {
     }
 }
 
-fn commits(f: &Fake) -> usize {
+pub fn commits(f: &Fake) -> usize {
     f.sent.iter().filter(|r| r[2] == 0x06).count()
 }
 
@@ -782,4 +787,42 @@ fn reset_ends_with_no_active_profile() {
     assert_eq!(f.config().cur_slot, 3);
     assert_eq!(out.active, Some(6));
     assert_eq!(out.result["verified"], true);
+}
+
+/// Why: with `--live` a colour is tried out without wearing the flash. The controller's working copy
+/// has it (read back), the flash does not, and nothing outside the record is written.
+#[test]
+fn a_live_setting_reaches_the_working_copy_but_not_the_flash() {
+    let known = Fake::new(IMG_02).config();
+    let args = ["settings", "set", "0", r#"{"hotwheel":{"speed":9}}"#, "--live"].map(String::from);
+    let op = parse(&args).unwrap().unwrap();
+    // Also as the first command, before the daemon has read the configuration.
+    for known in [Some(&known), None] {
+        let mut f = Fake::new(IMG_02);
+        let out = run(&op, known, &mut f, &mut |_, _, _| {}).unwrap();
+        assert_eq!((&out.result["verified"], out.uncommitted), (&json!(true), true));
+        assert_eq!((f.config().slots[0].hotwheel.speed, commits(&f)), (9, 0));
+        assert_eq!(f.flash, IMG_02);
+        assert_eq!(f.sent.last().unwrap()[2..5], [0x07, 0, 1], "config mode is left as usual");
+        let record = RecordKind::Hotwheel.offset(0)..RecordKind::Hotwheel.offset(0) + RecordKind::Hotwheel.size();
+        assert!((0..OBJECT_LEN).all(|i| record.contains(&i) || f.obj[i] == IMG_02[i]));
+        run(&Op::SettingsCommit, None, &mut f, &mut |_, _, _| {}).unwrap();
+        assert_eq!(f.flash, f.obj);
+    }
+}
+
+#[test]
+fn live_settings_arguments() {
+    let p = |a: &[&str]| parse(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    let hold = |a: &[&str]| match p(a) {
+        Ok(Some(Op::SettingsTry { hold, .. })) => Some(hold),
+        _ => None,
+    };
+    assert_eq!(hold(&["settings", "set", "0", "{}", "--live"]), Some(false));
+    assert_eq!(hold(&["settings", "set", "0", "{}", "--no-commit"]), Some(true));
+    assert_eq!(p(&["settings", "set", "0", "{}"]), Ok(Some(Op::SettingsSet(0, json!({})))));
+    assert_eq!(p(&["settings", "commit"]), Ok(Some(Op::SettingsCommit)));
+    for bad in [&["settings", "set", "0", "--live"][..], &["settings", "set", "0", "{}", "--later"]] {
+        assert_eq!(p(bad).unwrap_err().code, "bad_args", "{bad:?}");
+    }
 }

@@ -48,6 +48,8 @@ Slots are 0-based. Complex values travel as one JSON string argument. A trailing
 | `["profile","activate","<0\|1\|2\|none>"]`, optional trailing `"--persist"` | `{"active":1,"persisted":false,"verified":true}` (`active` is `null` for none). Sends `07 00`, a header read of the three slot flags, one `01` write of exactly offset 0x12, length 2 (`cur_slot`), then reads `0D` back (`verified` = it reports the written slot, or 6 for none). `bad_args` if the slot holds no profile (it would only apply defaults). Without `--persist` nothing is committed: the slot holds until power-off (on Bluetooth the firmware saves it at power-off anyway). With `--persist`, after a successful read-back: `05 01` (transport switch position) selects the bank, `14 00 <bank> 00`, then commit `06 00 23 01` (a 4 KiB flash erase/write, about 4 s; `persisted` is false if the read-back failed, nothing is committed then). Updates the state's `profiles.active` and broadcasts |
 | `["profile","get","<slot>\|all"]` | `{"slot":0,"profile":{…}}`, or the whole configuration for `all` |
 | `["profile","set","<slot>","<Slot JSON>"]`, `["profile","delete","<slot>"]`, `["settings","set","<slot>","<merge patch>"]` | `{"plan":"empty\|partial\|full","writes":[{"offset":152,"len":8}],"verified":true}`. `profile delete` of the active slot also switches the controller to "No profile" in the same commit (2-byte write of `cur_slot` = 3, checked with `0D` = 6): the result then has `"active":null`, `profiles.active` becomes `null` and is broadcast |
+| `["settings","set","<slot>","<merge patch>","--live"]`, or `"--no-commit"` last | as above plus `"saved":false`: the controller uses the values, its flash does not have them yet ("Settings without a commit" below). `settings set` without them also reports `saved` |
+| `["settings","commit"]` | `{"saved":true}`: one flash commit of everything the controller holds, also if nothing was unsaved |
 | `["settings","led","get\|dynamic\|hotwheel\|custom\|off"]` | `{"effect":"Hotwheel"}`; setting also returns `"verified"` |
 | `["macro","upload","<MacroUpload JSON>"]` | `{"slot":0,"index":1,"steps":39,"verified":true}` |
 | `["macro","read","<slot>","<index>"]` | `{"slot","index","name","trigger","cycles","interval_ms","steps":[…]}` |
@@ -79,6 +81,28 @@ replaces the factory centres; no command restores them, a bad calibration is fix
 again. A failed `start` (no ack) opens no session, but the controller may already be in calibration
 mode. The same calibration can be started on the controller with LB+RB+View+Menu held for more than
 7 s. `progress` events with a `stage` instead of `phase`/`done`/`total` are stage notices without a count.
+
+### Settings without a commit
+
+A normal write changes the controller's working copy and then commits all of it to flash, which only
+takes a limited number of erase cycles. For trying things out, `settings set` can leave the commit away:
+
+- `--live`: the daemon commits 5 s after the last such write.
+- `--no-commit`: nothing is committed for it alone; it holds until power-off. For tests and scripts.
+
+Meanwhile `profiles.unsaved` of the state is `true`. The commit comes earlier with any other command that
+commits, when the last connection subscribed with `watch` closes, and when the daemon is stopped with
+SIGTERM or SIGINT (these two also for `--no-commit`). A commit without an answer is sent again after 60 s.
+
+- Every commit stores the whole working copy: also a profile switched with `profile activate` without
+  `--persist`, which then stays active after power-off, and values somebody tried and forgot. To discard
+  a value write the old one back.
+- A write whose values the working copy already has commits anyway if something is unsaved
+  (`"plan":"empty"`, `"saved":true`).
+- If the controller is switched off or loses its link first, the change is gone (the old values are
+  back after power-on). The device disappears with `unsaved` still `true`, and the daemon logs it.
+- A patch that needs more than partial writes is committed at once (`"saved":true`).
+- `settings led` is not part of this, see [profile-protocol.md](profile-protocol.md).
 
 Rules for every device command:
 
@@ -129,7 +153,9 @@ Rules for every device command:
 - `charging`: `true`/`false` if known, else `null`.
 - `firmware`: controller firmware as `"major.minor"`, or `null`.
 - `profiles`: `null` until a profile command has read the controller's configuration, then
-  `{"active":0,"names":["GTA",null,null],"rev":2,"led":"Dynamic"}`. `active` is 0..2 or `null`; `led` is
+  `{"active":0,"names":["GTA",null,null],"rev":2,"led":"Dynamic","unsaved":false}`. `unsaved` (missing
+  up to daemon 0.1.5, which commits every write): the controller uses settings that are not in its flash
+  yet; its change does not raise `rev`. `active` is 0..2 or `null`; `led` is
   the LED effect as last read or written (`null` before that); `names` has one entry per
   slot, `null` for a slot without a valid profile; `rev` increases after every write operation (also
   a failed one, which may have changed something, but not a failed read), so a `state` event follows each change even when
