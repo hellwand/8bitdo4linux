@@ -21,6 +21,11 @@ All notable changes to this project are documented in this file. The format foll
   Each color has its own color wheel on the page, with the vendor app's seven pure colors as
   presets: the GTK palette mixes in other channels, which the lights show as pale tints.
 
+- Profile library: keep profiles on the computer, independent of the controller's three slots.
+  Save a slot to the library, put a saved profile into any slot later, rename, delete (to the
+  trash), import and export them as files. Files are JSON as `8bitdo4linux profile get --json`
+  writes them; macros are not kept, as when copying between slots (#68).
+
 ### Fixed
 
 - Lighting colors belong to a profile: the page edits the profile you are editing (with the profile

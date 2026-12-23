@@ -7,6 +7,7 @@ pub mod client;
 pub mod commands;
 pub mod device;
 pub mod leds;
+pub mod library;
 pub mod live;
 pub mod menu;
 pub mod model;

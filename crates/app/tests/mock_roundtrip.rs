@@ -311,3 +311,25 @@ fn input_watch_streams_samples_until_dropped() {
     let (_w, rx) = client::watch_input(&s.path, Some("NOPE")).unwrap();
     assert!(closed(&rx), "no_device ends the stream");
 }
+
+/// The library flow of the Profiles page (#68): a slot saved to the library, its slot overwritten,
+/// and the saved profile put into an empty slot comes back with the same settings and name.
+#[test]
+fn library_profile_survives_and_goes_into_another_slot() {
+    use eightbitdo4linux_app::library;
+    let s = Server::start();
+    let dir = s.path.parent().unwrap().join("library");
+    let racing = c::parse_profile_get(&s.ok(c::profile_get(1))).unwrap();
+    library::save(&dir, &racing, "2026-12-23").unwrap();
+    s.ok(c::profile_delete(1));
+    let entry = library::list(&dir).0.remove(0);
+    assert_eq!(entry.name(), "Racing");
+    s.ok(c::profile_set(2, &library::for_slot(&entry)));
+    let l = c::parse_profile_list(&s.ok(c::profile_list())).unwrap();
+    assert!(l.slots[2].valid && !l.slots[1].valid);
+    assert_eq!(l.slots[2].name.as_deref(), Some("Racing"));
+    let back = c::parse_profile_get(&s.ok(c::profile_get(2))).unwrap();
+    assert_eq!(back.map, racing.map);
+    assert_eq!(back.single, racing.single);
+    assert_eq!(back.macros, model::copy_without_macros(&racing).macros);
+}
