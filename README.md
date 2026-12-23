@@ -153,7 +153,8 @@ upower -e | grep -i hid; upower -i <that path>
 A build from a git checkout is a development build. It shows its commit after the version, for example
 `0.1.5-dev (fc4d272)` or `0.1.5-dev (fc4d272, modified)`, and the app window has a striped header bar.
 The plain version is shown by a build of an unmodified release tag, of a source archive without `.git`,
-or with `EIGHTBITDO4LINUX_RELEASE=1` set (for packagers, and for screenshots).
+or with `EIGHTBITDO4LINUX_RELEASE=1` set (for packagers, and for screenshots). `cargo install --git`
+needs the variable even with `--tag`, because cargo's checkout does not contain the tag.
 
 ## Known limitations
 

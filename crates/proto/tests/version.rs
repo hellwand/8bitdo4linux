@@ -25,10 +25,18 @@ impl Drop for Dir {
     }
 }
 
+/// Git sets these for hooks and `rebase --exec`; with them, these tests would write into the
+/// developer's repository.
+const GIT_ENV: [&str; 4] = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"];
+
 fn git(dir: &Path, args: &[&str]) -> String {
     let id = ["-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false"];
     let hooks = ["-c", "core.hooksPath=/dev/null", "-c", "tag.gpgsign=false"];
-    let out = Command::new("git").current_dir(dir).args(id).args(hooks).args(args).output().expect("git");
+    let mut cmd = Command::new("git");
+    for var in GIT_ENV {
+        cmd.env_remove(var);
+    }
+    let out = cmd.current_dir(dir).args(id).args(hooks).args(args).output().expect("git");
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }

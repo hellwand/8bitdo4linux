@@ -21,10 +21,14 @@ fn main() {
     println!("cargo:rustc-env=EIGHTBITDO4LINUX_VERSION={}", version(root, env!("CARGO_PKG_VERSION"), release));
     println!("cargo:rerun-if-env-changed={RELEASE_ENV}");
     println!("cargo:rerun-if-changed=build.rs");
-    if !release && root.join(".git").exists() {
-        for s in SOURCES {
-            println!("cargo:rerun-if-changed={}", root.join(s).display());
-        }
+    if release {
+        return;
+    }
+    // Without `.git` as well: a checkout that shares the target directory may be built next.
+    for s in SOURCES {
+        println!("cargo:rerun-if-changed={}", root.join(s).display());
+    }
+    if root.join(".git").exists() {
         // A file in a worktree, whose reflog has an absolute path; the directory changes all the time.
         if root.join(".git").is_file() {
             println!("cargo:rerun-if-changed=../../.git");
@@ -33,6 +37,14 @@ fn main() {
         // path does not exist, and cargo then runs this script every time.
         if let Some(log) = git(root, &["rev-parse", "--git-path", "logs/HEAD"]) {
             println!("cargo:rerun-if-changed={}", root.join(log).display());
+        }
+        // A tag set or deleted on the commit that is already built. The directory, as the tag itself
+        // is usually missing, and a missing path would run this script every time.
+        for tags in ["refs/tags", "packed-refs"] {
+            let path = git(root, &["rev-parse", "--git-path", tags]).map(|p| root.join(p));
+            if let Some(path) = path.filter(|p| p.exists()) {
+                println!("cargo:rerun-if-changed={}", path.display());
+            }
         }
     }
 }
