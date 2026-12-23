@@ -182,7 +182,7 @@ fn motors_run_only_while_held_and_in_front() {
     // A profile on this computer: its own levels, also above what the active profile has saved.
     let mut p = model::default_slot(0);
     (p.rumble.left, p.rumble.right) = (1.0, 0.2);
-    library::save(&library::dir(), &p, "2026-12-01").unwrap();
+    library::save(&library::dir(), &p, &Default::default(), "2026-12-01").unwrap();
     let file = Target::File(Box::new(library::list(&library::dir()).0.remove(0)));
     let open = Rc::new(|_, _| {});
     let view = DeviceView::new(&win, path.clone(), Some(&dev), false, file, view.ctl.known.clone(), open);

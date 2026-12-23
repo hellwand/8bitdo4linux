@@ -11,6 +11,7 @@ pub mod leds;
 pub mod library;
 pub mod live;
 pub mod macro_editor;
+pub mod macro_library;
 pub mod macro_steps;
 pub mod menu;
 pub mod model;

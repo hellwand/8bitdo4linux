@@ -341,11 +341,13 @@ fn library_profile_survives_and_goes_into_another_slot() {
     let s = Server::start();
     let dir = s.path.parent().unwrap().join("library");
     let racing = c::parse_profile_get(&s.ok(c::profile_get(1))).unwrap();
-    library::save(&dir, &racing, "2026-12-23").unwrap();
+    library::save(&dir, &racing, &Default::default(), "2026-12-23").unwrap();
     s.ok(c::profile_delete(1));
     let entry = library::list(&dir).0.remove(0);
     assert_eq!(entry.name(), "Racing");
-    s.ok(c::profile_set(2, &library::for_slot(&entry)));
+    for cmd in library::put_commands(&entry, 2, true) {
+        s.ok(cmd);
+    }
     let l = c::parse_profile_list(&s.ok(c::profile_list())).unwrap();
     assert!(l.slots[2].valid && !l.slots[1].valid);
     assert_eq!(l.slots[2].name.as_deref(), Some("Racing"));

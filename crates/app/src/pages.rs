@@ -5,14 +5,16 @@ use crate::art::{Art, Pick, StickLights, View};
 use crate::client::RpcError;
 use crate::commands;
 use crate::device::{CURRENT_SLOT, Ctl, EditPage, Open, Target, plain_row};
-use crate::library;
+use crate::library::{self, Steps};
 use crate::macro_editor::{self, Draft};
+use crate::macro_library::{MacroLibrary, choose_ini};
 use crate::model::{self, MotionSettings, StickRanges};
 use crate::vibration_test::VibrationTest;
 use adw::prelude::*;
-use eightbitdo_proto::macros::MacroFile;
+use eightbitdo_proto::macros::{MAX_STEPS, MacroFile, MacroUpload};
 use eightbitdo_proto::profile::{
-    BUTTON_COUNT, Button, LedEffect, MacroBindings, MotionMethod, MotionTarget, Name, Output, Rumble, feature,
+    BUTTON_COUNT, Button, GamepadMode, LedEffect, MacroBindings, MacroRecord, MotionMethod, MotionTarget, Name, Output,
+    Rumble, Slot, feature,
 };
 use gtk::{gio, glib};
 use serde_json::Value;
@@ -22,18 +24,16 @@ use std::rc::{Rc, Weak};
 
 /// The pages of `ctl` with their section key (the overview and firmware pages are in `device`).
 pub fn build(ctl: &Rc<Ctl>) -> Vec<(&'static str, gtk::Widget)> {
-    let macros = match ctl.target {
-        Target::Controller => return vec![("profiles", profiles(ctl)), ("maintenance", maintenance(ctl))],
-        Target::Slot(_) => macros(ctl),
-        Target::File(_) => no_macros(),
-    };
+    if let Target::Controller = ctl.target {
+        return vec![("profiles", profiles(ctl)), ("maintenance", maintenance(ctl))];
+    }
     vec![
         ("buttons", buttons(ctl)),
         ("sticks", sticks(ctl)),
         ("vibration", vibration(ctl)),
         ("lighting", lighting(ctl)),
         ("motion", motion(ctl)),
-        ("macros", macros),
+        ("macros", macros(ctl)),
     ]
 }
 
@@ -63,6 +63,8 @@ pub fn combo_row(title: &str, subtitle: &str, items: &[&str]) -> adw::ComboRow {
 /// Heads the macros in the list of functions of a button. It is an entry that cannot be chosen: a
 /// combo row has no sections before libadwaita 1.6.
 const MACROS_HEADING: &str = "Macros";
+/// The same for the macros of the library: they are copied into the profile.
+const LIBRARY_HEADING: &str = "Macros on this computer";
 
 /// The entries of an open dropdown. The stock ones cut their text short in narrow rows; these are
 /// as wide as the longest text.
@@ -98,7 +100,7 @@ fn full_text_list(row: &adw::ComboRow, longest: usize) -> gtk::SignalListItemFac
     f.connect_bind(move |_, li| {
         let Some(li) = li.downcast_ref::<gtk::ListItem>() else { return };
         if let (Some((label, _)), Some(t)) = (parts(li), text(li)) {
-            let heading = t == MACROS_HEADING;
+            let heading = t == MACROS_HEADING || t == LIBRARY_HEADING;
             label.set_label(&t);
             label.set_css_classes(if heading { &["caption-heading", "dim-label"] } else { &[] });
             li.set_activatable(!heading);
@@ -153,11 +155,20 @@ impl ChoiceCombo {
         self.functions + 1
     }
 
-    /// Offers `names` below the functions. Call [`Self::show`] afterwards.
-    fn set_macros(&self, names: &[String]) {
-        let mut new: Vec<&str> = names.iter().map(String::as_str).collect();
-        if !new.is_empty() {
-            new.insert(0, MACROS_HEADING);
+    /// Index of the first macro of the library, behind `macros` of the profile.
+    fn first_of_library(&self, macros: usize) -> usize {
+        self.first_macro() + if macros > 0 { macros + 1 } else { 0 }
+    }
+
+    /// Offers the macros of the profile and of the library below the functions. Call [`Self::show`]
+    /// afterwards.
+    fn set_macros(&self, names: &[String], library: &[String]) {
+        let mut new: Vec<&str> = Vec::new();
+        for (heading, names) in [(MACROS_HEADING, names), (LIBRARY_HEADING, library)] {
+            if !names.is_empty() {
+                new.push(heading);
+                new.extend(names.iter().map(String::as_str));
+            }
         }
         let old: Vec<_> = (self.functions..self.fixed.get()).filter_map(|i| self.strings.string(i as u32)).collect();
         if old == new {
@@ -434,7 +445,23 @@ struct ButtonsState {
     outputs: RefCell<[Output; BUTTON_COUNT]>,
     /// The macros and what starts them; a macro replaces the output of its button.
     macros: RefCell<MacroBindings>,
+    /// The macros on this computer.
+    library: RefCell<Vec<library::Macro>>,
     selected: Cell<Option<Button>>,
+}
+
+impl ButtonsState {
+    /// The macros of the library to choose from: not those that the profile already has.
+    fn offered(&self) -> Vec<library::Macro> {
+        let m = self.macros.borrow();
+        let same = |r: &MacroRecord, l: &library::Macro| {
+            r.name.text().as_deref() == Some(&l.name)
+                && usize::from(r.max_steps) == l.file.steps.len()
+                && (r.cycles_num.max(1), r.interval_ms) == (l.file.cycles.max(1), l.file.interval_ms)
+        };
+        let all = self.library.borrow();
+        all.iter().filter(|l| !m.used().iter().any(|(_, r)| same(r, l))).cloned().collect()
+    }
 }
 
 /// What macro `index` is called in the list of functions: in quotes, a macro can be named "A". Short,
@@ -444,25 +471,50 @@ fn macro_entry(m: &MacroBindings, index: usize) -> String {
 }
 
 /// Makes `b` play macro `index`, or none, and says what is not to be seen in the row of `b`.
-fn choose_macro(ctl: &Ctl, st: &ButtonsState, b: Button, index: Option<usize>) {
+fn choose_macro(ctl: &Ctl, page: &EditPage, st: &ButtonsState, b: Button, index: Option<usize>) {
+    page.added.borrow_mut().retain(|(a, _)| *a != b);
     let mut m = st.macros.borrow_mut();
     let name = |i: usize| model::macro_title(i, &m.records[i]);
     let replaced = model::macro_on(&m, b);
     if let Some(i) = index
         && let Some(from) = Button::ALL.into_iter().find(|b| model::macro_on(&m, *b) == Some(i))
     {
-        ctl.toast(&format!(
-            "\"{}\" starts with {} now. {} is back to: {}",
-            name(i),
-            model::button_short(b),
-            model::button_short(from),
-            model::output_label(st.outputs.borrow()[from.index()])
-        ));
+        say_moved(ctl, st, &name(i), from, b);
     }
     if let Some(i) = replaced {
         ctl.toast(&format!("\"{}\" has no start button now. The macro is kept.", name(i)));
     }
     model::bind_macro(&mut m, b, index);
+}
+
+fn say_moved(ctl: &Ctl, st: &ButtonsState, name: &str, from: Button, to: Button) {
+    ctl.toast(&format!(
+        "\"{name}\" starts with {} now. {} is back to: {}",
+        model::button_short(to),
+        model::button_short(from),
+        model::output_label(st.outputs.borrow()[from.index()])
+    ));
+}
+
+/// Makes `b` play a macro of the library; Apply copies it into the profile.
+fn choose_from_library(ctl: &Ctl, page: &EditPage, st: &ButtonsState, b: Button, m: library::Macro) {
+    let (old, mut added): (Vec<_>, Vec<_>) =
+        page.added.take().into_iter().partition(|(a, o)| *a == b || o.path == m.path);
+    added.push((b, m));
+    let names: Vec<&str> = added.iter().map(|(_, m)| m.name.as_str()).collect();
+    if model::places(&st.macros.borrow(), &names).is_none() {
+        ctl.toast(macro_editor::FULL);
+        added.pop();
+        added.extend(old);
+        *page.added.borrow_mut() = added;
+        return;
+    }
+    let (_, m) = added.last().expect("just added");
+    if let Some((from, _)) = old.iter().find(|(a, o)| *a != b && o.path == m.path) {
+        say_moved(ctl, st, &m.name, *from, b);
+    }
+    choose_macro(ctl, page, st, b, None);
+    *page.added.borrow_mut() = added;
 }
 
 /// The picture shows `b` (and the Front/Back/Top switcher follows) without touching the selection:
@@ -478,12 +530,14 @@ fn show_in_art(art: &Art, toggles: &[gtk::ToggleButton], b: Button) {
 }
 
 /// The picture's accessible description: which button is selected and what it acts as.
-fn describe(art: &Art, b: Option<Button>, st: &ButtonsState) {
-    let m = st.macros.borrow();
-    let text = match b.and_then(|b| Some((b, model::macro_on(&m, b)?))) {
-        Some((b, i)) => {
-            format!("Selected: {}, plays macro {}", model::button_short(b), model::macro_title(i, &m.records[i]))
-        }
+fn describe(art: &Art, b: Option<Button>, page: &EditPage, st: &ButtonsState) {
+    let (m, added) = (st.macros.borrow(), page.added.borrow());
+    let plays = |b: Button| {
+        let new = added.iter().find(|(a, _)| *a == b).map(|(_, m)| m.name.clone());
+        new.or_else(|| model::macro_on(&m, b).map(|i| model::macro_title(i, &m.records[i])))
+    };
+    let text = match b.and_then(|b| Some((b, plays(b)?))) {
+        Some((b, name)) => format!("Selected: {}, plays macro {name}", model::button_short(b)),
         None => model::selection_description(b.map(|b| (b, st.outputs.borrow()[b.index()]))),
     };
     art.area.update_property(&[gtk::accessible::Property::Description(&text)]);
@@ -494,6 +548,7 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
     let st = Rc::new(ButtonsState {
         outputs: RefCell::new(std::array::from_fn(|i| model::default_output(Button::ALL[i]))),
         macros: RefCell::new(model::default_slot(0).macros),
+        library: RefCell::default(),
         selected: Cell::new(None),
     });
 
@@ -654,30 +709,43 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
 
     // Refresh everything that shows the mapping.
     let refresh_all: Rc<dyn Fn()> = {
-        let (st, art, choices, dots) = (st.clone(), art.clone(), choices.clone(), dots.clone());
+        let (st, page, art, choices, dots) = (st.clone(), page.clone(), art.clone(), choices.clone(), dots.clone());
         Rc::new(move || {
             let outs = *st.outputs.borrow();
             let mut changed = HashSet::new();
             let macros = *st.macros.borrow();
             let used: Vec<usize> = macros.used().into_iter().map(|(i, _)| i).collect();
             let names: Vec<String> = used.iter().map(|i| macro_entry(&macros, *i)).collect();
+            let library = st.offered();
+            let library_names: Vec<String> = library.iter().map(|m| format!("\"{}\"", m.name)).collect();
+            let added = page.added.borrow();
             for (i, b) in Button::ALL.iter().enumerate() {
                 let cur = outs[i];
                 let offered = model::TRIGGER_CHOICES.contains(&model::own_code(*b));
-                choices[i].set_macros(if offered { &names } else { &[] });
+                if offered {
+                    choices[i].set_macros(&names, &library_names);
+                }
                 let plays = model::macro_on(&macros, *b);
-                match plays {
-                    Some(m) => choices[i].show(
+                let new = added.iter().find(|(a, _)| a == b).map(|(_, m)| m);
+                match (new, plays) {
+                    (Some(m), _) => {
+                        let at = library.iter().position(|l| l.path == m.path);
+                        let first = choices[i].first_of_library(used.len());
+                        choices[i].show(at.map(|p| first + p), &format!("\"{}\"", m.name));
+                    }
+                    (None, Some(m)) => choices[i].show(
                         used.iter().position(|u| *u == m && offered).map(|p| choices[i].first_macro() + p),
                         &macro_entry(&macros, m),
                     ),
-                    None => {
+                    (None, None) => {
                         choices[i].show(model::OUTPUT_CHOICES.iter().position(|c| *c == cur), &model::output_label(cur))
                     }
                 }
-                let differs = plays.is_some() || cur != model::default_output(*b);
+                let differs = new.is_some() || plays.is_some() || cur != model::default_output(*b);
                 let tip = differs.then(|| {
-                    let plays = plays.map(|m| format!("Plays the macro {}. ", macro_entry(&macros, m)));
+                    let new =
+                        new.map(|m| format!("Plays the macro \"{}\", which Apply copies into this profile. ", m.name));
+                    let plays = new.or(plays.map(|m| format!("Plays the macro {}. ", macro_entry(&macros, m))));
                     let factory = model::output_label(model::default_output(*b));
                     format!("{}Factory setting: {factory}", plays.unwrap_or_default())
                 });
@@ -688,12 +756,19 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
                 }
             }
             art.set_changed(changed);
-            describe(&art, st.selected.get(), &st);
+            describe(&art, st.selected.get(), &page, &st);
         })
     };
+    // Changed on another page: read again whenever this one appears.
+    let (st1, refresh) = (st.clone(), refresh_all.clone());
+    bin.connect_map(move |_| {
+        *st1.library.borrow_mut() = library::macros(&library::macro_dir()).0;
+        refresh();
+    });
 
     {
-        let (st, art2, choices_sel, toggles_sel) = (st.clone(), art.clone(), choices.clone(), toggle_set.clone());
+        let (st, page, art2, choices_sel, toggles_sel) =
+            (st.clone(), page.clone(), art.clone(), choices.clone(), toggle_set.clone());
         let st_keys = st.clone();
         // `focus`: the selection came from the picture, so the row is brought into view and its
         // dropdown gets the keyboard focus (the scrolled window follows the focus). A click in the
@@ -703,7 +778,7 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
                 choices_sel[old.index()].row.remove_css_class("button-selected");
             }
             art2.set_selected(b);
-            describe(&art2, b, &st);
+            describe(&art2, b, &page, &st);
             if let Some(b) = b {
                 show_in_art(&art2, &toggles_sel, b);
                 let row = &choices_sel[b.index()].row;
@@ -783,16 +858,20 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
     for (i, c) in choices.iter().enumerate() {
         let b = Button::ALL[i];
         let (st1, page1, refresh1) = (st.clone(), page.clone(), refresh_all.clone());
-        let (ctl1, first_macro) = (Rc::downgrade(ctl), c.first_macro());
+        let (ctl1, combo) = (Rc::downgrade(ctl), Rc::downgrade(c));
         c.connect_changed(move |i| {
-            let Some(ctl) = ctl1.upgrade() else { return };
+            let (Some(ctl), Some(c)) = (ctl1.upgrade(), combo.upgrade()) else { return };
+            let used: Vec<usize> = st1.macros.borrow().used().into_iter().map(|(i, _)| i).collect();
+            let new = i.checked_sub(c.first_of_library(used.len())).and_then(|n| st1.offered().into_iter().nth(n));
             if let Some(o) = model::OUTPUT_CHOICES.get(i) {
                 st1.outputs.borrow_mut()[b.index()] = *o;
-                choose_macro(&ctl, &st1, b, None);
+                choose_macro(&ctl, &page1, &st1, b, None);
                 page1.mark();
-            } else if let Some(n) = i.checked_sub(first_macro) {
-                let index = st1.macros.borrow().used()[n].0;
-                choose_macro(&ctl, &st1, b, Some(index));
+            } else if let Some(m) = new {
+                choose_from_library(&ctl, &page1, &st1, b, m);
+                page1.mark();
+            } else if let Some(index) = i.checked_sub(c.first_macro()).and_then(|n| used.get(n)) {
+                choose_macro(&ctl, &page1, &st1, b, Some(*index));
                 page1.mark();
             }
             refresh1();
@@ -800,7 +879,7 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
         let (st, page, refresh, ctl) = (st.clone(), page.clone(), refresh_all.clone(), Rc::downgrade(ctl));
         dots[i].connect_clicked(move |_| {
             let Some(ctl) = ctl.upgrade() else { return };
-            choose_macro(&ctl, &st, b, None);
+            choose_macro(&ctl, &page, &st, b, None);
             st.outputs.borrow_mut()[b.index()] = model::default_output(b);
             page.mark();
             refresh();
@@ -808,17 +887,36 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
     }
     {
         let (st1, st2, refresh) = (st.clone(), st, refresh_all);
+        let (page1, page2) = (page.clone(), page.clone());
         page.set_hooks(
             move |ctl| {
                 if let Some(p) = ctl.profile.borrow().as_ref() {
                     *st1.outputs.borrow_mut() = p.map.outputs;
-                    *st1.macros.borrow_mut() = model::bindings(p);
+                    let mut m = model::bindings(p);
+                    // The button starts the macro that is to be added, whatever it got elsewhere.
+                    page1.added.borrow().iter().for_each(|(b, _)| model::bind_macro(&mut m, *b, None));
+                    *st1.macros.borrow_mut() = m;
                 }
                 refresh();
             },
-            move |_| {
-                let outs = *st2.outputs.borrow();
-                Ok(vec![commands::settings_set(CURRENT_SLOT, &model::buttons_patch(&outs, &st2.macros.borrow()))])
+            move |ctl| {
+                let (outs, m, added) = (*st2.outputs.borrow(), *st2.macros.borrow(), page2.added.borrow());
+                if !added.is_empty() && matches!(ctl.target, Target::Slot(_)) && !ctl.known.macros_allowed() {
+                    return Err(format!("{MACROS_NEED_24G} Set the switch to 2.4G, or choose something else."));
+                }
+                let names: Vec<&str> = added.iter().map(|(_, m)| m.name.as_str()).collect();
+                let places = model::places(&m, &names).ok_or(macro_editor::FULL)?;
+                let mut cmds = vec![commands::settings_set(CURRENT_SLOT, &model::buttons_patch(&outs, &m))];
+                cmds.extend(added.iter().zip(places).map(|((b, m), i)| {
+                    commands::macro_upload(&MacroUpload {
+                        slot: ctl.slot() as u8,
+                        index: i as u8,
+                        name: m.name.clone(),
+                        trigger: model::own_code(*b),
+                        file: m.file.clone(),
+                    })
+                }));
+                Ok(cmds)
             },
         );
     }
@@ -1616,7 +1714,11 @@ fn reset_dialog(ctl: &Rc<Ctl>) {
 // ---------------------------------------------------------------------------------------------
 // Profiles
 
-fn confirm_dialog(
+/// With the switch of the controller at BT the macros are out of reach (#92).
+const MACROS_NEED_24G: &str =
+    "Macros can only be read and saved while the switch on the controller is at 2.4G, also with the cable.";
+
+pub fn confirm_dialog(
     window: &adw::ApplicationWindow,
     heading: &str,
     body: &str,
@@ -1693,7 +1795,7 @@ pub fn rows_page() -> adw::BreakpointBin {
 
 /// Adds the main button of a row; on a narrow [`rows_page`] the name needs the space, and the
 /// row's More menu offers the action instead.
-fn main_button(bin: &adw::BreakpointBin, row: &adw::ActionRow, button: &impl IsA<gtk::Widget>) {
+pub fn main_button(bin: &adw::BreakpointBin, row: &adw::ActionRow, button: &impl IsA<gtk::Widget>) {
     let holder = adw::Bin::builder().child(button).build();
     bin.bind_property("current-breakpoint", &holder, "visible")
         .transform_to(|_, narrow: Option<adw::Breakpoint>| Some(narrow.is_none()))
@@ -1703,11 +1805,11 @@ fn main_button(bin: &adw::BreakpointBin, row: &adw::ActionRow, button: &impl IsA
 }
 
 /// An entry of a menu and what it does.
-type Entry = (String, Box<dyn Fn()>);
+pub type Entry = (String, Box<dyn Fn()>);
 /// The sections of a menu, with a title or without.
-type Sections = Vec<(Option<&'static str>, Vec<Entry>)>;
+pub type Sections = Vec<(Option<&'static str>, Vec<Entry>)>;
 
-fn entry(label: impl Into<String>, run: impl Fn() + 'static) -> Entry {
+pub fn entry(label: impl Into<String>, run: impl Fn() + 'static) -> Entry {
     (label.into(), Box::new(run))
 }
 
@@ -1731,7 +1833,7 @@ fn set_menu(button: &gtk::MenuButton, sections: impl Fn() -> Sections + 'static)
     });
 }
 
-fn more_button(sections: impl Fn() -> Sections + 'static) -> gtk::MenuButton {
+pub fn more_button(sections: impl Fn() -> Sections + 'static) -> gtk::MenuButton {
     let b = gtk::MenuButton::builder()
         .icon_name("view-more-symbolic")
         .tooltip_text("More")
@@ -1854,11 +1956,12 @@ fn profiles(ctl: &Rc<Ctl>) -> gtk::Widget {
                 parts.push("Active on the controller".to_owned());
             }
             if valid {
-                parts.push(match macros {
-                    0 => "No macros".to_owned(),
-                    1 => "1 macro".to_owned(),
-                    n => format!("{n} macros"),
-                });
+                parts.push(macros_text(macros));
+                match s.map_or(0, |s| s.incomplete) {
+                    0 => {}
+                    1 => parts.push("1 macro is incomplete".to_owned()),
+                    n => parts.push(format!("{n} macros are incomplete")),
+                }
             } else {
                 parts.push("Starts from the factory default when you set it up".to_owned());
             }
@@ -1872,7 +1975,7 @@ fn profiles(ctl: &Rc<Ctl>) -> gtk::Widget {
             fade(&r.arrow, valid);
         }
     }));
-    let groups = columns_of(1100, &[g.upcast_ref(), lib.group.upcast_ref()], &[]);
+    let groups = columns_of(1100, &[g.upcast_ref(), lib.group.upcast_ref(), lib.macros.group.upcast_ref()], &[]);
     bin.set_child(Some(&groups));
     bin.upcast()
 }
@@ -1883,6 +1986,8 @@ fn profiles(ctl: &Rc<Ctl>) -> gtk::Widget {
 /// Their list: on the controller's Profiles page, and on the start page while there is no controller.
 pub struct Library {
     pub group: adw::PreferencesGroup,
+    /// Shown below it.
+    pub macros: Rc<MacroLibrary>,
     bin: adw::BreakpointBin,
     rows: RefCell<Vec<adw::ActionRow>>,
     window: adw::ApplicationWindow,
@@ -1890,6 +1995,14 @@ pub struct Library {
     open: Open,
     /// `None` on the start page: there is no controller to put a profile on.
     ctl: Option<Weak<Ctl>>,
+}
+
+fn macros_text(n: u32) -> String {
+    match n {
+        0 => "No macros".to_owned(),
+        1 => "1 macro".to_owned(),
+        n => format!("{n} macros"),
+    }
 }
 
 fn slot_titles(ctl: &Ctl) -> Vec<String> {
@@ -1955,7 +2068,7 @@ impl Library {
         let group = group(
             "Only on this computer",
             if ctl.is_some() {
-                "Open one to edit it, or put it on the controller to play with it. Macros are not saved here."
+                "Open one to edit it, or put it on the controller to play with it."
             } else {
                 "You can edit these without a controller."
             },
@@ -1969,6 +2082,7 @@ impl Library {
         group.set_header_suffix(Some(&import));
         let lib = Rc::new(Library {
             group,
+            macros: MacroLibrary::new(bin, window, toasts, ctl),
             bin: bin.clone(),
             rows: RefCell::new(Vec::new()),
             window: window.clone(),
@@ -2011,8 +2125,9 @@ impl Library {
             rows.push(plain_row("No profiles yet", how));
         }
         for e in entries {
-            let sub = e.saved.as_deref().map_or_else(String::new, |d| format!("Saved {d}"));
-            let row = plain_row(&e.name(), &sub);
+            let mut sub: Vec<_> = e.saved.iter().map(|d| format!("Saved {d}")).collect();
+            sub.push(macros_text(e.slot.macros.used().len() as u32));
+            let row = plain_row(&e.name(), &sub.join(" \u{b7} "));
             row.set_activatable(true);
             let icon = gtk::Image::builder()
                 .icon_name("computer-symbolic")
@@ -2081,24 +2196,18 @@ impl Library {
 
     fn save_slot(self: &Rc<Self>, ctl: &Rc<Ctl>, slot: usize) {
         let l = self.clone();
-        ctl.run("Reading the profile", vec![commands::profile_get(slot)], true, move |ctl, res| {
-            let s = match res.into_iter().next() {
-                Some(Ok(v)) => commands::parse_profile_get(&v),
-                Some(Err(e)) => return ctl.toast_error(&e),
-                None => return,
-            };
-            let s = match s {
-                Ok(s) => s,
-                Err(m) => return ctl.toast(&m),
-            };
-            match library::save(&library::dir(), &s, &library::today()) {
-                Ok(_) => {
-                    let name = model::slot_name(slot, s.name.text().as_deref());
-                    ctl.toast(&format!("Saved \"{name}\" to this computer."));
-                    l.refresh();
-                }
-                Err(m) => ctl.toast(&m),
-            }
+        read_profiles(ctl, Some(slot), move |ctl, read| {
+            let saved = read.and_then(|all| {
+                let r = all.first().ok_or("This profile is not on the controller any more.")?;
+                library::save(&library::dir(), &r.slot, &r.steps, &library::today())?;
+                let name = model::slot_name(slot, r.slot.name.text().as_deref());
+                Ok(match r.without_macros {
+                    false => format!("Saved \"{name}\" to this computer."),
+                    true => format!("Saved \"{name}\" to this computer, but without its macros. {MACROS_NEED_24G}"),
+                })
+            });
+            ctl.toast(&saved.unwrap_or_else(|m| m));
+            l.refresh();
         });
     }
 
@@ -2134,7 +2243,7 @@ impl Library {
         dialog.save(Some(&self.window), gio::Cancellable::NONE, move |res| {
             let Ok(file) = res else { return };
             let Some(path) = file.path() else { return l.toast("Can only export to a local folder.") };
-            let text = library::to_text(&e.slot, e.saved.as_deref());
+            let text = library::to_text(&e.slot, &e.steps, e.saved.as_deref());
             match std::fs::write(&path, text) {
                 Ok(()) => l.toast("Profile exported."),
                 Err(err) => l.toast(&format!("Could not export: {err}")),
@@ -2144,7 +2253,7 @@ impl Library {
 
     fn rename(self: &Rc<Self>, e: &library::Entry) {
         let (l, e2) = (self.clone(), e.clone());
-        name_dialog(&self.window, &e.name(), move |name| match library::rename(&e2, name) {
+        name_dialog(&self.window, "Rename profile", &e.name(), move |name| match library::rename(&e2, name) {
             Ok(()) => l.refresh(),
             Err(m) => l.toast(&m),
         });
@@ -2170,30 +2279,123 @@ impl Library {
     }
 }
 
+/// A profile as it was read from the controller.
+struct ReadProfile {
+    slot: Slot,
+    steps: Steps,
+    /// It has macros that could not be read (see [`MACROS_NEED_24G`]).
+    without_macros: bool,
+}
+
+/// Reads the profiles of the controller, or the one in slot `only`, with the steps of their macros.
+fn read_profiles(
+    ctl: &Rc<Ctl>,
+    only: Option<usize>,
+    then: impl FnOnce(&Rc<Ctl>, Result<Vec<ReadProfile>, String>) + 'static,
+) {
+    ctl.run("Reading the profile", vec![commands::profile_get_all()], true, move |ctl, res| {
+        let v = match res.into_iter().next() {
+            Some(Ok(v)) => v,
+            Some(Err(e)) => return then(ctl, Err(e.message())),
+            None => return,
+        };
+        let (list, slots) = match commands::parse_all(&v) {
+            Ok(all) => all,
+            Err(m) => return then(ctl, Err(m)),
+        };
+        let readable = list.gamepad_mode == GamepadMode::Windows;
+        let (mut read, mut wanted) = (Vec::new(), Vec::new());
+        for (n, slot) in slots.into_iter().enumerate().filter(|(n, _)| only.is_none_or(|o| o == *n)) {
+            let slot = match slot {
+                Ok(Some(s)) => s,
+                Ok(None) => continue,
+                Err(m) => return then(ctl, Err(m)),
+            };
+            let used = slot.macros.used().into_iter().filter(|(_, r)| usize::from(r.max_steps) <= MAX_STEPS);
+            let used: Vec<(usize, MacroRecord)> = used.map(|(i, r)| (i, *r)).collect();
+            if readable {
+                wanted.extend(used.iter().map(|(i, r)| (read.len(), n, *i, *r)));
+            }
+            read.push(ReadProfile {
+                slot: model::copy_without_macros(&slot),
+                steps: Steps::default(),
+                without_macros: !readable && !used.is_empty(),
+            });
+        }
+        if wanted.is_empty() {
+            return then(ctl, Ok(read));
+        }
+        let rev = commands::revision(&v);
+        let cmds = wanted.iter().map(|(_, n, i, _)| commands::macro_read(*n, *i)).collect();
+        ctl.run("Reading the macros", cmds, true, move |ctl, res| {
+            for ((at, _, i, r), v) in wanted.into_iter().zip(res) {
+                let steps = v.map_err(|e| e.message()).and_then(|v| {
+                    // The steps must belong to the profile that was read before.
+                    if commands::revision(&v) != rev {
+                        return Err("The controller has changed meanwhile. Try again.".to_owned());
+                    }
+                    commands::parse_macro_steps(&v)
+                });
+                let p = &mut read[at];
+                let added = steps.and_then(|steps| {
+                    let file = MacroFile { cycles: r.cycles_num, interval_ms: r.interval_ms, steps };
+                    let name = r.name.text().unwrap_or_default();
+                    let up = MacroUpload { slot: 0, index: i as u8, name, trigger: r.key_map, file };
+                    library::add_macro(&mut p.slot, &mut p.steps, &up)
+                });
+                if let Err(m) = added {
+                    return then(ctl, Err(m));
+                }
+            }
+            then(ctl, Ok(read));
+        });
+    });
+}
+
 /// Writes a profile of this computer into a slot (asks first if the slot holds one), then `done`.
 fn put_on(ctl: &Rc<Ctl>, e: &library::Entry, slot: usize, done: impl Fn(&Rc<Ctl>) + Clone + 'static) {
-    let profile = library::for_slot(e);
+    let macros = ctl.known.macros_allowed();
+    let left_out = !macros && !e.slot.macros.used().is_empty();
+    let cmds = library::put_commands(e, slot, macros);
     let name = e.name();
     let write = {
         let c = ctl.clone();
         move || {
             let (name, done) = (name.clone(), done.clone());
-            c.run("Writing the profile", vec![commands::profile_set(slot, &profile)], true, move |ctl, res| {
-                if report(ctl, &res, &format!("\"{name}\" is now profile {}.", slot + 1)) {
-                    done(ctl);
+            c.run("Writing the profile", cmds.clone(), true, move |ctl, res| {
+                match res.iter().find_map(|r| r.as_ref().err()) {
+                    // The profile is there, and shows which macros are not.
+                    Some(e) if res.len() > 1 => {
+                        ctl.toast_lasting(&format!(
+                            "\"{name}\" is now profile {}, but not all of its macros could be saved. Put it on the controller again. {}",
+                            slot + 1,
+                            e.message()
+                        ));
+                        ctl.load();
+                    }
+                    _ => {
+                        if report(ctl, &res, &format!("\"{name}\" is now profile {}.", slot + 1)) {
+                            done(ctl);
+                        }
+                    }
                 }
             });
         }
     };
+    let without = format!("Its macros stay on this computer. {MACROS_NEED_24G}");
     if ctl.known.list.borrow().as_ref().and_then(|l| l.slots.get(slot)).is_some_and(|s| s.valid) {
         let (c, asked) = (ctl.clone(), ctl.known.slot(slot));
+        let mut body = format!(
+            "Everything this slot holds is replaced by \"{}\", also its macros. Save it to this computer first if you want to keep it.",
+            e.name()
+        );
+        if left_out {
+            body = format!("{body}\n\n{without}");
+        }
         confirm_dialog(
             &ctl.window,
             &format!("Replace \"{}\"?", slot_titles(ctl)[slot]),
-            &format!(
-                "Everything this slot holds is replaced by \"{}\". Its macros stay on the controller but are no longer bound. Save it to this computer first if you want to keep it.",
-                e.name()
-            ),
+            &body,
             "Replace",
             true,
             move || {
@@ -2204,6 +2406,9 @@ fn put_on(ctl: &Rc<Ctl>, e: &library::Entry, slot: usize, done: impl Fn(&Rc<Ctl>
                 }
             },
         );
+    } else if left_out {
+        let heading = format!("Put \"{}\" on the controller without its macros?", e.name());
+        confirm_dialog(&ctl.window, &heading, &without, "Put on controller", false, write);
     } else {
         write();
     }
@@ -2220,11 +2425,11 @@ fn create_profile(ctl: &Rc<Ctl>, slot: usize) {
     });
 }
 
-/// Asks for a profile name, starting with `cur`; `f` gets the new one.
-fn name_dialog(window: &adw::ApplicationWindow, cur: &str, f: impl Fn(&str) + 'static) {
+/// Asks for a name, starting with `cur`; `f` gets the new one.
+pub fn name_dialog(window: &adw::ApplicationWindow, title: &str, cur: &str, f: impl Fn(&str) + 'static) {
     let entry = gtk::Entry::builder().text(cur).max_length(16).activates_default(true).build();
-    entry.update_property(&[gtk::accessible::Property::Label("Profile name")]);
-    let d = adw::MessageDialog::new(Some(window), Some("Rename profile"), Some("Names have up to 16 characters."));
+    entry.update_property(&[gtk::accessible::Property::Label("Name")]);
+    let d = adw::MessageDialog::new(Some(window), Some(title), Some("Names have up to 16 characters."));
     d.set_extra_child(Some(&entry));
     d.add_response("cancel", "Cancel");
     d.add_response("rename", "Rename");
@@ -2238,7 +2443,7 @@ fn name_dialog(window: &adw::ApplicationWindow, cur: &str, f: impl Fn(&str) + 's
 fn rename_dialog(ctl: &Rc<Ctl>, slot: usize) {
     let cur = ctl.known.list.borrow().as_ref().and_then(|l| l.slots.get(slot)).and_then(|s| s.name.clone());
     let c = ctl.clone();
-    name_dialog(&ctl.window, &cur.unwrap_or_default(), move |text| {
+    name_dialog(&ctl.window, "Rename profile", &cur.unwrap_or_default(), move |text| {
         if Name::new(text).is_err() {
             return c.toast("The name is too long: at most 16 characters.");
         }
@@ -2321,6 +2526,8 @@ fn copy_dialog(ctl: &Rc<Ctl>, src: usize) {
 // Macros
 
 fn macros(ctl: &Rc<Ctl>) -> gtk::Widget {
+    let bin = rows_page();
+    let lib = MacroLibrary::new(&bin, &ctl.window, &ctl.toasts, Some(ctl));
     let g = group("Macros in this profile", "A macro replays recorded presses when its button is pressed.");
     let g2 = group("Add a macro", "A profile holds up to four macros.");
     let action = |title: &str, subtitle: &str, label: &str, run: fn(&Rc<Ctl>)| {
@@ -2345,6 +2552,7 @@ fn macros(ctl: &Rc<Ctl>) -> gtk::Widget {
         "Choose File\u{2026}",
         choose_macro_file,
     );
+    let library = lib.group.clone();
     let shown: Rc<RefCell<Vec<adw::ActionRow>>> = Rc::default();
     let empty = plain_row("No macros", "Nothing is bound in this profile yet.");
     empty.add_css_class("dim-label");
@@ -2394,52 +2602,47 @@ fn macros(ctl: &Rc<Ctl>) -> gtk::Widget {
                     r.cycles_num.max(1)
                 ),
             );
-            let buttons = [
-                ("document-edit-symbolic", "Edit the macro", edit_macro as fn(&Rc<Ctl>, usize)),
-                ("document-save-symbolic", "Save the macro as a file", export_macro),
-                ("user-trash-symbolic", "Delete the macro", delete_macro),
-            ];
-            for (icon, tip, run) in buttons {
-                let b = flat_button(icon, tip);
-                row.add_suffix(&b);
+            let act = |f: fn(&Rc<Ctl>, usize)| {
                 let c = Rc::downgrade(ctl);
-                b.connect_clicked(move |_| {
+                move || {
                     if let Some(c) = c.upgrade() {
-                        run(&c, i);
+                        f(&c, i);
                     }
-                });
-            }
+                }
+            };
+            let edit = flat_button("document-edit-symbolic", "Edit the macro");
+            let run = act(edit_macro);
+            edit.connect_clicked(move |_| run());
+            row.add_suffix(&edit);
+            let (c, l) = (Rc::downgrade(ctl), Rc::downgrade(&lib));
+            let save = move || {
+                let (Some(c), Some(l)) = (c.upgrade(), l.upgrade()) else { return };
+                read_macro(&c, i, move |_, d| l.save(&title_or(&d.name, i), &d.file));
+            };
+            let (export, delete) = (act(export_macro), act(delete_macro));
+            row.add_suffix(&more_button(move || {
+                vec![
+                    (None, vec![entry("Save to this computer", save.clone()), entry("Export\u{2026}", export.clone())]),
+                    (None, vec![entry("Delete\u{2026}", delete.clone())]),
+                ]
+            }));
             g.add(&row);
             shown.borrow_mut().push(row);
         }
     }));
-    columns(&[g_list.upcast_ref()], &[g2.upcast_ref()])
+    bin.set_child(Some(&columns(&[g_list.upcast_ref(), g2.upcast_ref()], &[library.upcast_ref()])));
+    bin.upcast()
 }
 
-/// The Macros page of a profile that is only on this computer.
-fn no_macros() -> gtk::Widget {
-    adw::StatusPage::builder()
-        .icon_name("media-playlist-repeat-symbolic")
-        .title("Macros need the controller")
-        .description(
-            "They are stored on the controller, not on this computer.\nTo add macros, first put this profile on the controller.",
-        )
-        .build()
-        .upcast()
+/// The name of macro `index`, also if it has none.
+fn title_or(name: &str, index: usize) -> String {
+    if name.is_empty() { format!("Macro {}", index + 1) } else { name.to_owned() }
 }
 
-/// Reads macro `index` of the edited profile (its steps are not part of the profile) for `then`.
+/// Reads macro `index` of the edited profile for `then`. On the controller its steps are not part of the
+/// profile.
 fn read_macro(ctl: &Rc<Ctl>, index: usize, then: impl FnOnce(&Rc<Ctl>, Draft) + 'static) {
-    let cmds = vec![commands::macro_read(ctl.slot(), index)];
-    ctl.run("Reading the macro", cmds, true, move |ctl, res| {
-        let steps = match res.into_iter().next() {
-            Some(Ok(v)) => match commands::parse_macro_steps(&v) {
-                Ok(s) => s,
-                Err(m) => return ctl.toast(&m),
-            },
-            Some(Err(e)) => return ctl.toast_error(&e),
-            None => return,
-        };
+    let then = move |ctl: &Rc<Ctl>, steps| {
         let Some(r) = ctl.profile.borrow().as_ref().map(|p| p.macros.records[index]) else { return };
         let draft = Draft {
             index: Some(index),
@@ -2448,6 +2651,18 @@ fn read_macro(ctl: &Rc<Ctl>, index: usize, then: impl FnOnce(&Rc<Ctl>, Draft) + 
             file: MacroFile { cycles: r.cycles_num, interval_ms: r.interval_ms, steps },
         };
         then(ctl, draft);
+    };
+    if let Some(mut e) = ctl.entry() {
+        return then(ctl, std::mem::take(&mut e.steps[index]));
+    }
+    let cmds = vec![commands::macro_read(ctl.slot(), index)];
+    ctl.run("Reading the macro", cmds, true, move |ctl, res| match res.into_iter().next() {
+        Some(Ok(v)) => match commands::parse_macro_steps(&v) {
+            Ok(s) => then(ctl, s),
+            Err(m) => ctl.toast(&m),
+        },
+        Some(Err(e)) => ctl.toast_error(&e),
+        None => {}
     });
 }
 
@@ -2465,36 +2680,47 @@ fn rewrite_macro(ctl: &Rc<Ctl>, index: usize) {
 }
 
 fn export_macro(ctl: &Rc<Ctl>, index: usize) {
-    read_macro(ctl, index, |ctl, draft| {
-        let name = if draft.name.is_empty() { "macro" } else { &draft.name };
-        let dialog = gtk::FileDialog::builder()
-            .title("Save the macro")
-            .initial_name(format!("{}.ini", name.replace('/', "-")))
-            .build();
+    read_macro(ctl, index, move |ctl, draft| {
         let c = ctl.clone();
-        dialog.save(Some(&ctl.window), gio::Cancellable::NONE, move |res| {
-            let Ok(file) = res else { return };
-            let Some(path) = file.path() else { return c.toast("Can only save to a local folder.") };
-            match std::fs::write(&path, draft.file.to_ini()) {
-                Ok(()) => c.toast("Macro saved as a file."),
-                Err(err) => c.toast(&format!("Could not save the file: {err}")),
-            }
-        });
+        save_ini(&ctl.window, &title_or(&draft.name, index), draft.file, move |text| c.toast(text));
+    });
+}
+
+/// Asks where to save a macro as a file; `say` gets how that went.
+pub fn save_ini(window: &adw::ApplicationWindow, name: &str, file: MacroFile, say: impl Fn(&str) + 'static) {
+    let name = format!("{}.ini", name.replace('/', "-"));
+    let dialog = gtk::FileDialog::builder().title("Export the macro").initial_name(name).build();
+    dialog.save(Some(window), gio::Cancellable::NONE, move |res| {
+        let Ok(chosen) = res else { return };
+        let Some(path) = chosen.path() else { return say("Can only export to a local folder.") };
+        match std::fs::write(&path, file.to_ini()) {
+            Ok(()) => say("Macro exported."),
+            Err(err) => say(&format!("Could not export: {err}")),
+        }
     });
 }
 
 fn delete_macro(ctl: &Rc<Ctl>, index: usize) {
-    let (c, slot) = (ctl.clone(), ctl.slot());
+    let c = ctl.clone();
     let name = ctl.profile.borrow().as_ref().and_then(|p| p.macros.records[index].name.text()).unwrap_or_default();
-    let name = if name.is_empty() { format!("Macro {}", index + 1) } else { name };
     confirm_dialog(
         &ctl.window,
-        &format!("Delete \"{name}\"?"),
-        &format!("The macro is removed from profile {}. Save it as a file first if you want to keep it.", slot + 1),
+        &format!("Delete \"{}\"?", title_or(&name, index)),
+        &format!("The macro is removed from {}. Save it to this computer first if you want to keep it.", ctl.title()),
         "Delete",
         true,
         move || {
-            let cmds = vec![commands::macro_delete(slot, index)];
+            if c.entry().is_some() {
+                let deleted = c.change_file(|e| {
+                    e.slot.macros.records[index] = MacroRecord::UNUSED;
+                    e.slot.macros.tidy();
+                    e.steps[index].clear();
+                    Ok(())
+                });
+                c.toast(&deleted.map_or_else(|m| m, |()| "Macro deleted.".to_owned()));
+                return c.after_load();
+            }
+            let cmds = vec![commands::macro_delete(c.slot(), index)];
             c.run("Deleting the macro (this takes a few seconds)", cmds, true, |ctl, res| {
                 report(ctl, &res, "Macro deleted.");
                 ctl.load();
@@ -2505,31 +2731,13 @@ fn delete_macro(ctl: &Rc<Ctl>, index: usize) {
 
 fn choose_macro_file(ctl: &Rc<Ctl>) {
     if macro_editor::free_index(ctl).is_none() {
-        return ctl.toast("This profile already has four macros. Delete one first.");
+        return ctl.toast(macro_editor::FULL);
     }
-    let filter = gtk::FileFilter::new();
-    filter.set_name(Some("Macro files (.ini)"));
-    filter.add_pattern("*.ini");
-    filter.add_pattern("*.INI");
-    let filters = gio::ListStore::new::<gtk::FileFilter>();
-    filters.append(&filter);
-    let dialog = gtk::FileDialog::builder().title("Choose a macro file").filters(&filters).build();
     let c = ctl.clone();
-    dialog.open(Some(&ctl.window), gio::Cancellable::NONE, move |res| {
-        let Ok(file) = res else { return };
-        let stem =
-            file.basename().and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned())).unwrap_or_default();
-        let bytes = match file.load_contents(gio::Cancellable::NONE) {
-            Ok((b, _)) => b,
-            Err(e) => return c.toast(&format!("Could not read the file: {e}")),
-        };
-        match MacroFile::parse_ini(&bytes) {
-            Ok(m) if m.steps.is_empty() => c.toast("This macro file has no steps."),
-            Ok(file) => {
-                let name = stem.chars().take(16).collect();
-                macro_editor::open(&c, Draft { index: None, name, trigger: None, file });
-            }
-            Err(e) => c.toast(&format!("This is not a macro file: {e}")),
+    choose_ini(&ctl.window, move |r| match r {
+        Ok((name, file)) => {
+            macro_editor::open(&c, Draft { index: None, name, trigger: None, file });
         }
+        Err(m) => c.toast(&m),
     });
 }

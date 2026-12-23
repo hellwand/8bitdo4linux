@@ -16,6 +16,13 @@ All notable changes to this project are documented in this file. The format foll
 - Buttons: the macros of the profile are in the list of functions of every button that can start one.
   Choosing one takes it from the button it was on; choosing a normal function keeps the macro, without
   a start button. The macro editor can save macros without a start button too (#84).
+- Macros on this computer: keep any number of macros next to the four of a profile. Create, edit, rename,
+  import, export and delete them, also without a controller, and add one to a profile on its Macros page.
+  The Buttons page offers them too; Apply copies the chosen one into the profile if there is room (#86).
+- Profiles on this computer keep their macros. Saving a profile from the controller reads them, putting
+  it on the controller writes them, and they can be edited without a controller. If not all of them could
+  be saved to the controller, the app says so and lists them as incomplete. Files of earlier versions
+  still open (#86).
 - `macro delete <slot> <index>` in the CLI and the daemon.
 - The live input (`input`) also reports the pressed buttons and the time of each change.
 - Builds that are not a release show it: `0.1.5-dev (fc4d272)` instead of the plain version in the app,

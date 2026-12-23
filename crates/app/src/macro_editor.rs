@@ -4,6 +4,8 @@
 use crate::client::{self, InputSample, InputWatch};
 use crate::commands;
 use crate::device::{Ctl, plain_row};
+use crate::library::{self, Macro};
+use crate::macro_library::MacroLibrary;
 use crate::macro_steps::{self as steps, DIRECTIONS, KEYS, Recorder, key_bit};
 use crate::model;
 use crate::pages::{combo_row, flat_button, group};
@@ -43,10 +45,20 @@ pub fn free_index(ctl: &Ctl) -> Option<usize> {
     (0..MACROS_PER_SLOT).find(|i| !used.contains(i))
 }
 
+pub const FULL: &str = "This profile already has four macros. Delete one first.";
+
+/// Where the macro is saved.
+#[derive(Clone)]
+enum Goal {
+    /// The profile of a page.
+    Profile(Rc<Ctl>),
+    /// The macros on this computer: a new one, or this one again.
+    Library(Rc<MacroLibrary>, Option<Macro>),
+}
+
 struct Editor {
-    ctl: Rc<Ctl>,
+    goal: Goal,
     win: adw::Window,
-    slot: usize,
     /// The profile as it was on opening.
     profile: Option<Slot>,
     /// The entries of `trigger`.
@@ -94,11 +106,29 @@ struct Recording {
 /// Opens the editor over the main window (`None` if the profile has no room for a new macro).
 pub fn open(ctl: &Rc<Ctl>, draft: Draft) -> Option<adw::Window> {
     let Some(index) = draft.index.or_else(|| free_index(ctl)) else {
-        ctl.toast("This profile already has four macros. Delete one first.");
+        ctl.toast(FULL);
         return None;
     };
+    Some(open_for(Goal::Profile(ctl.clone()), index, draft))
+}
+
+/// Opens the editor for a macro on this computer, or a new one. It has no start button there.
+pub fn open_library(lib: &Rc<MacroLibrary>, m: Option<Macro>) -> adw::Window {
+    let draft = match &m {
+        Some(m) => Draft { index: Some(0), name: m.name.clone(), trigger: None, file: m.file.clone() },
+        None => Draft::new_macro(),
+    };
+    open_for(Goal::Library(lib.clone(), m), 0, draft)
+}
+
+fn open_for(goal: Goal, index: usize, draft: Draft) -> adw::Window {
+    // Which profile the macro goes to: the main window behind the editor is easy to overlook.
+    let (parent, profile, place) = match &goal {
+        Goal::Profile(c) => (&c.window, c.profile.borrow().clone(), format!("in {}", c.title())),
+        Goal::Library(l, _) => (&l.window, None, "on this computer".to_owned()),
+    };
     let win = adw::Window::builder()
-        .transient_for(&ctl.window)
+        .transient_for(parent)
         .modal(true)
         .title(if draft.index.is_some() { "Edit macro" } else { "New macro" })
         .default_width(860)
@@ -109,17 +139,12 @@ pub fn open(ctl: &Rc<Ctl>, draft: Draft) -> Option<adw::Window> {
     let header = adw::HeaderBar::builder().show_end_title_buttons(false).show_start_title_buttons(false).build();
     let cancel = gtk::Button::builder().label("Cancel").build();
     let save = gtk::Button::builder().label("Save").css_classes(["suggested-action"]).build();
-    // Which profile the macro goes to: the main window behind the editor is easy to overlook.
-    let slot = ctl.slot();
-    let name = ctl.profile.borrow().as_ref().and_then(|p| p.name.text());
-    let place = model::slot_title(slot, name.as_deref(), true);
-    header.set_title_widget(Some(&adw::WindowTitle::new(&win.title().unwrap_or_default(), &format!("in {place}"))));
+    header.set_title_widget(Some(&adw::WindowTitle::new(&win.title().unwrap_or_default(), &place)));
     header.pack_start(&cancel);
     header.pack_end(&save);
 
     let settings = group("Macro", "");
     let name = adw::EntryRow::builder().title("Name").use_markup(false).text(&draft.name).build();
-    let profile = ctl.profile.borrow().clone();
     let free = |o: &Output| profile.as_ref().is_none_or(|p| steps::trigger_taken(p, *o, None).is_none());
     let first = draft.trigger.unwrap_or_else(|| {
         let paddles = [Output::P1, Output::P2, Output::P3, Output::P4];
@@ -154,6 +179,7 @@ pub fn open(ctl: &Rc<Ctl>, draft: Draft) -> Option<adw::Window> {
     for r in [name.upcast_ref::<gtk::Widget>(), trigger.upcast_ref(), repeat.upcast_ref(), interval.upcast_ref()] {
         settings.add(r);
     }
+    trigger.set_visible(matches!(goal, Goal::Profile(_)));
 
     let list_group = group("Steps", "");
     let buttons = gtk::Box::builder().spacing(6).valign(gtk::Align::Center).build();
@@ -249,9 +275,8 @@ pub fn open(ctl: &Rc<Ctl>, draft: Draft) -> Option<adw::Window> {
     win.add_breakpoint(narrow);
 
     let e = Rc::new(Editor {
-        ctl: ctl.clone(),
+        goal,
         win: win.clone(),
-        slot,
         profile,
         choices,
         index,
@@ -298,7 +323,7 @@ pub fn open(ctl: &Rc<Ctl>, draft: Draft) -> Option<adw::Window> {
         glib::Propagation::Proceed
     });
     win.present();
-    Some(win)
+    win
 }
 
 /// Screenshot helper: the editor with a few steps.
@@ -542,7 +567,11 @@ impl Editor {
     }
 
     fn start_recording(self: &Rc<Self>) {
-        let (watch, rx) = match client::watch_input(&self.ctl.path, self.ctl.device_arg().as_deref()) {
+        let (path, device) = match &self.goal {
+            Goal::Profile(c) => (c.path.clone(), c.device_arg()),
+            Goal::Library(l, _) => (client::socket_path(), l.device_arg()),
+        };
+        let (watch, rx) = match client::watch_input(&path, device.as_deref()) {
             Ok(w) => w,
             Err(err) => {
                 self.record.set_active(false);
@@ -672,27 +701,49 @@ impl Editor {
     }
 
     fn save(self: &Rc<Self>) {
-        let up = MacroUpload {
-            slot: self.slot as u8,
-            index: self.index as u8,
-            name: self.name.text().trim().to_owned(),
-            trigger: self.chosen_trigger(),
-            file: MacroFile {
-                cycles: self.repeat.value().round() as u32,
-                interval_ms: self.interval.value().round() as u32,
-                steps: self.steps.borrow().clone(),
-            },
+        let name = self.name.text().trim().to_owned();
+        let file = MacroFile {
+            cycles: self.repeat.value().round() as u32,
+            interval_ms: self.interval.value().round() as u32,
+            steps: self.steps.borrow().clone(),
         };
+        let ctl = match &self.goal {
+            Goal::Profile(c) => c,
+            Goal::Library(l, old) => {
+                let saved = match old {
+                    Some(m) => library::change_macro(m, &name, &file),
+                    None => library::save_macro(&library::macro_dir(), &name, &file),
+                };
+                l.refresh();
+                return match saved {
+                    Ok(()) => {
+                        l.toast(&format!("Saved \"{name}\" to this computer."));
+                        self.close();
+                    }
+                    Err(m) => self.show_problem(&m),
+                };
+            }
+        };
+        let up =
+            MacroUpload { slot: ctl.slot() as u8, index: self.index as u8, name, trigger: self.chosen_trigger(), file };
+        if ctl.entry().is_some() {
+            if let Err(m) = ctl.change_file(|e| library::add_macro(&mut e.slot, &mut e.steps, &up)) {
+                return self.show_problem(&m);
+            }
+            self.close();
+            ctl.saved_macro.set(Some(self.index));
+            return ctl.after_load();
+        }
         let cmds = vec![commands::macro_upload(&up)];
-        if self.ctl.busy.get() {
+        if ctl.busy.get() {
             return self.show_problem("The controller is busy. Try again in a moment.");
         }
-        if !self.ctl.connected.get() {
+        if !ctl.connected.get() {
             return self.show_problem("Not saved: the controller was disconnected.");
         }
         self.win.set_sensitive(false);
         let e = self.clone();
-        self.ctl.run("Saving the macro (this takes a few seconds)", cmds, true, move |ctl, res| {
+        ctl.run("Saving the macro (this takes a few seconds)", cmds, true, move |ctl, res| {
             e.win.set_sensitive(true);
             if let Some(err) = res.iter().find_map(|r| r.as_ref().err()) {
                 return e.show_problem(&format!("Not saved: {}", err.message()));
@@ -703,11 +754,16 @@ impl Editor {
             } else {
                 "Macro saved, but reading it back did not confirm it."
             });
-            e.changed.set(false);
-            e.win.close();
+            e.close();
             ctl.saved_macro.set(Some(e.index));
             ctl.load();
         });
+    }
+
+    /// Closes the window after saving.
+    fn close(&self) {
+        self.changed.set(false);
+        self.win.close();
     }
 }
 

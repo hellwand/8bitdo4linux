@@ -257,7 +257,9 @@ fn build(app: &adw::Application, weak: Weak<Ui>) -> Ui {
     let status_extra = adw::Bin::new();
     let below = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(24).build();
     below.append(&status_extra);
-    below.append(&adw::Clamp::builder().maximum_size(640).child(&library.group).build());
+    for group in [&library.group, &library.macros.group] {
+        below.append(&adw::Clamp::builder().maximum_size(640).child(group).build());
+    }
     status.set_child(Some(&below));
 
     let ui = Ui {

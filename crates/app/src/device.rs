@@ -12,11 +12,11 @@
 use crate::art::{Art, View};
 use crate::client::{self, Connection, Device, JobMsg, RpcError};
 use crate::commands::{self, Args, ProfileList};
-use crate::library::{self, Entry};
+use crate::library::{self, Entry, Steps};
 use crate::model;
 use crate::pages;
 use adw::prelude::*;
-use eightbitdo_proto::profile::{LedEffect, Slot};
+use eightbitdo_proto::profile::{Button, GamepadMode, LedEffect, Slot};
 use gtk::glib;
 use serde::Deserialize;
 use serde_json::Value;
@@ -96,6 +96,12 @@ impl Known {
     /// What a slot holds; `None` if that has to be read (again).
     pub fn slot(&self, n: usize) -> Option<Result<Option<Slot>, String>> {
         self.slots.borrow().get(n).filter(|_| !self.stale.get()).cloned()
+    }
+
+    /// Can macros be read and saved now? Not with the controller's switch at BT (see
+    /// `macros::MacroError::WrongBank`).
+    pub fn macros_allowed(&self) -> bool {
+        self.list.borrow().as_ref().is_some_and(|l| l.gamepad_mode == GamepadMode::Windows)
     }
 
     /// Returns whether that is a change.
@@ -196,6 +202,9 @@ pub struct EditPage {
     base: RefCell<Shown>,
     /// Counts the edits: a write that ends knows whether the page moved on meanwhile.
     edits: Cell<u32>,
+    /// Macros of the library chosen for a button. They are no part of the profile before Apply, which
+    /// copies them into it.
+    pub added: RefCell<Vec<(Button, library::Macro)>>,
     /// The last write failed: an instant page then shows Apply and Revert like any other, or its
     /// edits could be neither saved nor dropped.
     write_failed: Cell<bool>,
@@ -226,6 +235,7 @@ impl EditPage {
             unchanged: RefCell::new(None),
             base: RefCell::default(),
             edits: Cell::new(0),
+            added: RefCell::default(),
             write_failed: Cell::new(false),
             pending: RefCell::new(None),
         });
@@ -346,6 +356,7 @@ impl EditPage {
 
     pub fn reload(&self, ctl: &Rc<Ctl>) {
         self.cancel_write();
+        self.added.take();
         self.fill(ctl);
         self.dirty.set(false);
         self.write_failed.set(false);
@@ -372,7 +383,9 @@ impl EditPage {
         ctl.show(base.clone());
         let mine = self.build_commands(ctl);
         ctl.show(now.clone());
-        let (Ok(mine), Some(unchanged)) = (mine, self.unchanged.borrow().clone()) else { return };
+        let (Ok(mut mine), Some(unchanged)) = (mine, self.unchanged.borrow().clone()) else { return };
+        // The macros to be added find their place in the profile as it is now.
+        mine.retain(|c| c[0] != "macro");
         let (Some(old), Some(mut new)) = (with_commands(&base, &unchanged), with_commands(&base, &mine)) else {
             return;
         };
@@ -382,6 +395,21 @@ impl EditPage {
             let title = |i: usize| model::macro_title(i, &now.macros.records[i]);
             let button = model::output_label(now.macros.records[i].key_map);
             ctl.toast(&format!("{button} starts \"{}\" now, not \"{}\".", title(i), title(lost)));
+        }
+        let mut added = self.added.take();
+        if let (Some(i), Some(old), Some(now)) = (ctl.saved_macro.get(), &old.0, &now.0) {
+            let saved = &now.macros.records[i];
+            // As in `keep_saved_button`: the button chosen in the editor is the later choice.
+            if old.macros.records[i].key_map != saved.key_map {
+                added.retain(|(b, m)| {
+                    let keep = model::own_code(*b) != saved.key_map;
+                    if !keep {
+                        let (button, title) = (model::button_short(*b), model::macro_title(i, saved));
+                        ctl.toast(&format!("{button} starts \"{title}\" now, not \"{}\".", m.name));
+                    }
+                    keep
+                });
+            }
         }
         let json = |s: &Shown| serde_json::to_value(&s.0).unwrap_or(Value::Null);
         let mut merged = json(&now);
@@ -394,6 +422,7 @@ impl EditPage {
 
         let failed = self.write_failed.get();
         self.reload(ctl);
+        *self.added.borrow_mut() = added;
         ctl.show((profile, led));
         self.fill(ctl);
         ctl.show(now);
@@ -428,6 +457,8 @@ pub struct Ctl {
     pub window: adw::ApplicationWindow,
     /// The profile this page edits, as it is stored.
     pub profile: RefCell<Option<Slot>>,
+    /// The steps of its macros, if it is on this computer. Those on the controller are read when needed.
+    steps: RefCell<Steps>,
     /// The LED effect: the controller's, or for a profile on this computer the one to preview.
     pub led: Rc<RefCell<Option<LedEffect>>>,
     /// The interactive illustration of the Buttons page (used by the screenshot helper).
@@ -487,7 +518,12 @@ impl Ctl {
     }
 
     pub fn toast_error(&self, e: &RpcError) {
-        let t = adw::Toast::builder().title(e.message()).use_markup(false).timeout(0).build();
+        self.toast_lasting(&e.message());
+    }
+
+    /// A message that stays until it is closed.
+    pub fn toast_lasting(&self, msg: &str) {
+        let t = adw::Toast::builder().title(msg).use_markup(false).timeout(0).build();
         self.toasts.add_toast(t);
     }
 
@@ -509,6 +545,17 @@ impl Ctl {
                 model::slot_name(*n, name.as_deref())
             }
             Target::File(e) => e.name(),
+        }
+    }
+
+    /// The profile's name as the lists show it, with the number of its slot.
+    pub fn title(&self) -> String {
+        match self.target {
+            Target::Slot(n) => {
+                let name = self.profile.borrow().as_ref().and_then(|p| p.name.text());
+                model::slot_title(n, name.as_deref(), true)
+            }
+            _ => self.name(),
         }
     }
 
@@ -767,6 +814,7 @@ impl Ctl {
     pub fn start(self: &Rc<Self>) {
         if let Target::File(e) = &self.target {
             *self.profile.borrow_mut() = Some(e.slot.clone());
+            self.steps.borrow_mut().clone_from(&e.steps);
             self.after_load();
         } else if self.known.list.borrow().is_none() || self.known.stale.get() {
             self.load();
@@ -856,7 +904,8 @@ impl Ctl {
         })
     }
 
-    fn after_load(self: &Rc<Self>) {
+    /// Shows the profile again after it was read or changed.
+    pub fn after_load(self: &Rc<Self>) {
         let pages: Vec<_> = self.edit_pages.borrow().clone();
         let flags: Vec<_> = pages.iter().map(|p| (p.key, p.dirty.get())).collect();
         let keep = pages_to_reload(&flags);
@@ -1202,18 +1251,24 @@ impl Ctl {
             self.update_chrome();
             return next(self);
         }
-        if let Target::File(e) = &self.target {
+        if self.is_file() {
             self.quiet.set(None);
-            let saved = self.save_file(e, &cmds);
+            let saved = self.change_file(|e| {
+                let new = with_commands(&(Some(e.slot.clone()), None), &cmds).and_then(|(p, _)| p);
+                e.slot = new.ok_or("These settings do not fit the profile.")?;
+                for c in cmds.iter().filter(|c| c[0] == "macro") {
+                    let up = serde_json::from_str(&c[2]).map_err(|e| e.to_string())?;
+                    library::add_macro(&mut e.slot, &mut e.steps, &up)?;
+                }
+                Ok(())
+            });
             page.write_failed.set(saved.is_err());
             if let Err(m) = saved {
                 self.toast(&m);
                 return self.update_chrome();
             }
             page.dirty.set(false);
-            self.adopt(&cmds);
             self.update_chrome();
-            self.show_saved(format!("Saved to {} on this computer.", self.name()));
             return next(self);
         }
         let sent = cmds.clone();
@@ -1224,8 +1279,11 @@ impl Ctl {
         self.run("Writing to the controller", cmds, true, move |ctl, res| {
             let failed = res.iter().find_map(|r| r.as_ref().err());
             page.write_failed.set(failed.is_some());
+            // A macro that was added: only the controller tells how its record looks now.
+            let macros = sent.iter().any(|c| c[0] == "macro");
             if let Some(e) = failed {
                 ctl.toast_error(e);
+                ctl.known.stale.set(ctl.known.stale.get() || macros);
                 ctl.update_chrome();
                 return;
             }
@@ -1233,6 +1291,7 @@ impl Ctl {
             // Edited meanwhile (a page that saves by itself): those edits have their own write.
             page.dirty.set(page.edits.get() != edits);
             ctl.adopt(&sent);
+            ctl.known.stale.set(ctl.known.stale.get() || macros);
             ctl.update_chrome();
             if unverified {
                 // Also if `next` goes on with another page: read what it really holds.
@@ -1249,16 +1308,22 @@ impl Ctl {
         });
     }
 
-    /// The write of a profile that is only on this computer: the same changes, merged into its file.
-    fn save_file(&self, e: &Entry, cmds: &[Args]) -> Result<(), String> {
-        let new = with_commands(&self.shown(), cmds).and_then(|(p, _)| p);
-        library::write(&e.path, &new.ok_or("These settings do not fit the profile.")?, Some(&library::today()))
+    /// Changes the profile of a page that is about one on this computer, first in its file.
+    pub fn change_file(self: &Rc<Self>, change: impl FnOnce(&mut Entry) -> Result<(), String>) -> Result<(), String> {
+        let mut e = self.entry().ok_or("This profile is not on this computer.")?;
+        change(&mut e)?;
+        e.saved = Some(library::today());
+        library::write(&e)?;
+        *self.profile.borrow_mut() = Some(e.slot);
+        *self.steps.borrow_mut() = e.steps;
+        self.show_saved(format!("Saved to {} on this computer.", self.name()));
+        Ok(())
     }
 
     /// The profile of this page as a file on this computer, with what was saved since it opened.
     pub fn entry(&self) -> Option<Entry> {
         let Target::File(e) = &self.target else { return None };
-        Some(Entry { slot: self.profile.borrow().clone()?, ..(**e).clone() })
+        Some(Entry { slot: self.profile.borrow().clone()?, steps: self.steps.borrow().clone(), ..(**e).clone() })
     }
 
     /// The page has closed. Its widgets and the hooks that fill them hold each other.
@@ -1536,6 +1601,7 @@ impl DeviceView {
             toasts,
             window: window.clone(),
             profile: RefCell::new(None),
+            steps: RefCell::default(),
             led,
             arts: RefCell::new(Vec::new()),
             buttons_art: RefCell::new(None),

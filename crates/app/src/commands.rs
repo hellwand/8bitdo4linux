@@ -41,8 +41,10 @@ pub fn parse_all(v: &Value) -> Result<(ProfileList, Vec<Result<Option<Slot>, Str
     for (i, s) in slots.iter().enumerate() {
         let valid = enabled(s);
         let name = Name::deserialize(&s["name"]).ok().filter(|_| valid).and_then(|n| n.text());
-        let macros = MacroBindings::deserialize(&s["macros"]).map_or(0, |m| if valid { m.used().len() } else { 0 });
-        infos.push(json!({"slot": i, "valid": valid, "name": name, "macros": macros}));
+        let count = |m: MacroBindings| (m.used().len(), m.incomplete().len());
+        let (macros, incomplete) =
+            MacroBindings::deserialize(&s["macros"]).ok().filter(|_| valid).map_or((0, 0), count);
+        infos.push(json!({"slot": i, "valid": valid, "name": name, "macros": macros, "incomplete": incomplete}));
         let slot = valid.then(|| Slot::deserialize(s)).transpose();
         all.push(slot.map_err(|e| format!("unexpected profile: {e}")));
     }
@@ -222,6 +224,9 @@ pub struct SlotInfo {
     pub name: Option<String>,
     #[serde(default)]
     pub macros: u32,
+    /// Macros whose saving broke off. Only known from [`parse_all`].
+    #[serde(default)]
+    pub incomplete: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

@@ -63,9 +63,6 @@ fn a_profile_on_this_computer_never_writes_to_the_controller() {
     assert_ne!(colors(file()), before, "still held");
     wheel.emit_by_name::<()>("drag-end", &[&-80.0, &0.0]);
     pump(1000);
-    app.section("macros");
-    assert!(app.shows("Macros need the controller"));
-
     assert_eq!(app.controller(), controller, "the controller was not written");
 
     // Putting it on the controller: unsaved edits first go to the file, a used slot asks before it is

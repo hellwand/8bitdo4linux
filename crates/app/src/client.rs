@@ -436,9 +436,14 @@ pub fn spawn_job(path: PathBuf, cmds: Vec<Vec<String>>, stop_on_error: bool) -> 
         .name("daemon-job".into())
         .spawn(move || {
             let mut results = Vec::new();
-            for args in &cmds {
+            for (i, args) in cmds.iter().enumerate() {
                 let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let r = request(&path, id, args, &mut |p| {
+                let r = request(&path, id, args, &mut |mut p| {
+                    // The bar runs once for all commands together.
+                    if let (Some(d), Some(t)) = (&mut p.done, &mut p.total) {
+                        *d += i as u64 * *t;
+                        *t *= cmds.len() as u64;
+                    }
                     let _ = tx.send_blocking(JobMsg::Progress(p));
                 });
                 let failed = r.is_err();

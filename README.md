@@ -140,8 +140,8 @@ while you hold LT (left), RT (right) or both, also above the saved level; only A
 The profiles under "Only on this computer" can be edited without a controller; changes to them, also of
 the lighting, never reach it until you choose "Put on controller". Only the vibration test needs a
 connected controller. They are stored in
-`~/.local/share/8bitdo4linux/profiles` (one JSON file each, the format of `profile get --json`;
-macros are not kept). The controller picture (front, back and top view; artwork and
+`~/.local/share/8bitdo4linux/profiles` (one JSON file each, the format of `profile get --json`
+with the steps of the macros added). The controller picture (front, back and top view; artwork and
 generator in `crates/app/data/art`) lights the profile LEDs as the controller does (profile 2: LEDs 1 and 2).
 
 The macro editor (Macros page) records a macro from the controller or builds it step by step: each
@@ -152,6 +152,11 @@ of a button; a macro without a start button is kept (the vendor app removes it w
 profile). Reading and saving macros needs the controller's switch at 2.4G, also with the cable. Do not use
 a macro while it is being saved: if buttons stay pressed, press the profile button on the controller.
 Macros can be saved as and loaded from the vendor app's `.ini` files.
+
+Any number of macros can be kept under "Macros on this computer", as `.ini` files in
+`~/.local/share/8bitdo4linux/macros`. The list is on the Macros page of every profile, and below the profiles
+that are only on this computer, also without a controller. Add one to a profile there, or choose it for a button
+on the Buttons page: Apply then copies it into the profile, if one of the four places is free.
 
 To try it without hardware or root, run the mock daemon, which keeps a profile set in memory:
 

@@ -21,7 +21,9 @@
 //! MOCK_TAPS=ms rests the sticks and triggers and, after a second, taps A with this period (for
 //! recording macros), MOCK_VERSION=v reports another daemon version than the app's, MOCK_NO_LIVE=1 knows no
 //! `settings set --live` (a daemon up to 0.1.5). The state's `mock_commits` counts the flash commits.
-//! For tests only: `["mock","input","<input event JSON>"]` streams that instead of the synthetic input,
+//! MOCK_BT=1 has the switch at BT: macros are refused, everything else works.
+//! For tests only: `["mock","break","n"]` lets n more macro commands through, then one fails; an upload
+//! then leaves the macro incomplete. `["mock","input","<input event JSON>"]` streams that instead of the synthetic input,
 //! `["mock","rumble"]` returns the strengths of all `rumble hold` so far, and which had `--full`,
 //! `["mock","tear"]` makes the next `settings set` reach the controller but fail without a commit.
 
@@ -64,6 +66,8 @@ pub struct Mock {
     /// Set by `mock tear`; `torn` like in the daemon.
     pub tear: bool,
     pub torn: bool,
+    /// Set by `mock break`.
+    pub break_after: Option<u64>,
     /// So many writes are still to get lost.
     pub lost_writes: u64,
 }
@@ -76,7 +80,8 @@ const SECOND_ID: &str = "F6E5D4C3B2";
 
 fn fixture() -> Config {
     let mut cfg = Config::from_slice(include_bytes!("../../proto/tests/fixtures/img_17_R_972.bin")).expect("fixture");
-    cfg.gamepad_mode = GamepadMode::Windows;
+    let bt = std::env::var_os("MOCK_BT").is_some();
+    cfg.gamepad_mode = if bt { GamepadMode::Android } else { GamepadMode::Windows };
     cfg.cur_slot = 0;
     // Slot 0 from the capture, slot 1 a variant of it, slot 2 never written.
     let mut s0 = cfg.slots[0].clone();
@@ -128,6 +133,7 @@ impl Mock {
             commits: 0,
             tear: false,
             torn: false,
+            break_after: None,
             lost_writes: std::env::var("MOCK_UNVERIFIED").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
         }
     }
@@ -298,6 +304,17 @@ impl Mock {
             && matches!(a.first(), Some(&("profile" | "settings" | "macro" | "rumble")))
         {
             return Err(("unknown_command", format!("unknown command {:?}", a[0])));
+        }
+        let mut broken = false;
+        if let ["macro", what @ ("upload" | "read"), ..] = a.as_slice() {
+            if self.config.gamepad_mode != GamepadMode::Windows {
+                return Err(bad(eightbitdo_proto::macros::MacroError::WrongBank.to_string()));
+            }
+            broken = self.break_after == Some(0);
+            self.break_after = self.break_after.and_then(|n| n.checked_sub(1));
+            if broken && *what == "read" {
+                return Err(("device_error", "the macro read was incomplete (mock)".into()));
+            }
         }
         match a.as_slice() {
             ["profile", "list"] => Ok(self.list()),
@@ -470,6 +487,12 @@ impl Mock {
                 r.key_map = up.trigger;
                 r.cycles_num = up.file.cycles;
                 r.interval_ms = up.file.interval_ms;
+                if broken {
+                    *r = r.hidden();
+                    b.tidy();
+                    self.macro_steps.remove(&(slot, j));
+                    return Err(("device_error", "the macro may be incomplete (mock)".into()));
+                }
                 b.tidy();
                 self.macro_steps.insert((slot, j), serde_json::to_value(&up.file.steps).expect("steps"));
                 Ok(json!({"slot": slot, "index": j, "steps": n, "verified": true}))
@@ -478,6 +501,11 @@ impl Mock {
                 let i = Self::slot_index(s)?;
                 let j: usize =
                     idx.parse().ok().filter(|j| *j < MACROS_PER_SLOT).ok_or_else(|| bad("macro index must be 0..4"))?;
+                let pause: u64 = std::env::var("MOCK_SLOW_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
+                for i in 0..4 {
+                    progress(json!({"phase": "read macro", "done": i, "total": 4}));
+                    std::thread::sleep(Duration::from_millis(pause));
+                }
                 match self.macro_steps.get(&(i, j)) {
                     Some(steps) => Ok(json!({"steps": steps})),
                     None => Err(bad(format!("no macro {j} in slot {i}"))),
@@ -587,6 +615,10 @@ impl Mock {
             }
             ["mock", "input", event] => {
                 self.input = Some(serde_json::from_str(event).map_err(|e| bad(e.to_string()))?);
+                Ok(json!({}))
+            }
+            ["mock", "break", n] => {
+                self.break_after = Some(n.parse().map_err(|_| bad("a number"))?);
                 Ok(json!({}))
             }
             ["mock", "tear"] => {

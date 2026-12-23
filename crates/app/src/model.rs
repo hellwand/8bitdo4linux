@@ -259,6 +259,20 @@ pub fn bind_macro(m: &mut MacroBindings, b: Button, index: Option<usize>) {
     }
 }
 
+/// The places in a profile for new macros with these names, or `None` if there is no room for all. One
+/// whose saving broke off is written again in its old place.
+pub fn places(m: &MacroBindings, names: &[&str]) -> Option<Vec<usize>> {
+    let (used, incomplete) = (m.used(), m.incomplete());
+    let free = |i: &usize| !used.iter().chain(&incomplete).any(|(u, _)| u == i);
+    let mut out: Vec<usize> = Vec::new();
+    for name in names {
+        let again = incomplete.iter().filter(|(_, r)| r.name.text().as_deref() == Some(name)).map(|(i, _)| *i);
+        let at = again.chain((0..m.records.len()).filter(free)).find(|i| !out.contains(i))?;
+        out.push(at);
+    }
+    Some(out)
+}
+
 /// Name of a macro, or "Macro N".
 pub fn macro_title(index: usize, r: &MacroRecord) -> String {
     r.name.text().filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Macro {}", index + 1))
@@ -668,13 +682,7 @@ pub fn lighting_patch(l: &Lighting) -> Value {
 pub fn copy_without_macros(src: &Slot) -> Slot {
     let mut s = src.clone();
     s.macros.total_cnt = 0;
-    for r in &mut s.macros.records {
-        r.max_steps = 0;
-        r.offset = 0;
-        r.key_map = Output::Disabled;
-        r.cycles_num = 0;
-        r.interval_ms = 0;
-    }
+    s.macros.records.fill(MacroRecord::UNUSED);
     s
 }
 
@@ -862,6 +870,20 @@ mod tests {
         assert!(used_macros(&c).is_empty());
         assert_eq!(c.map, s.map);
         assert_eq!(c.name, s.name);
+    }
+
+    /// Why: a macro whose saving broke off in Apply is still chosen on the page. Trying again must not
+    /// take a second place, or find none.
+    #[test]
+    fn new_macros_go_to_free_places_or_where_they_broke_off() {
+        let mut m = default_slot(0).macros;
+        let used = MacroRecord { max_steps: 5, ..MacroRecord::UNUSED };
+        m.records[1] = used;
+        assert_eq!(places(&m, &["a", "b"]), Some(vec![0, 2]));
+        m.records[2] = MacroRecord { name: Name::new("b").unwrap(), ..used }.hidden();
+        assert_eq!(places(&m, &["a", "b"]), Some(vec![0, 2]));
+        assert_eq!(places(&m, &["a", "c"]), Some(vec![0, 3]));
+        assert_eq!(places(&m, &["b", "a", "c", "d"]), None);
     }
 
     #[test]
