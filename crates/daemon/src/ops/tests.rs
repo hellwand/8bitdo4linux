@@ -653,6 +653,48 @@ fn a_patch_cannot_put_a_button_back_on_old_steps() {
     run_op(&Op::SettingsSet(0, json!({"sticks": {"left_start": 40}})), &mut f).unwrap();
 }
 
+/// Why: the JSON of a profile names its macros, but their steps are only on the controller, per slot. Copied to
+/// another slot, or put back after a macro was saved again, a button would play erased steps or another macro.
+#[test]
+fn a_profile_cannot_bring_macros_whose_steps_are_not_there() {
+    let mut f = Fake::new(IMG_02);
+    let file = MacroFile::parse_ini(JUMP_INI).unwrap();
+    let upload = |f: &mut Fake, n: usize| {
+        let file = MacroFile { steps: file.steps[..n].to_vec(), ..file.clone() };
+        let up = MacroUpload { slot: 0, index: 1, name: "jump".into(), trigger: Output::P1, file };
+        run_op(&Op::MacroUpload(Box::new(up)), f).unwrap();
+    };
+    upload(&mut f, file.steps.len());
+    let backup = f.config().slots[0].clone();
+    let set = |n, s: &Slot| Op::ProfileSet(n, Box::new(s.clone()));
+    let refused = |f: &mut Fake, n, s: &Slot| {
+        let before = f.obj;
+        let e = run_op(&set(n, s), f).unwrap_err();
+        assert!(e.code == "bad_args" && e.msg.contains("steps of macro 1"), "{e:?}");
+        assert!(f.obj == before && f.flash == before);
+    };
+    // Back to its own slot, also after it was deleted: the steps are still there.
+    run_op(&Op::ProfileDelete(0), &mut f).unwrap();
+    assert_eq!(run_op(&set(0, &backup), &mut f).unwrap().result["verified"], true);
+    assert_eq!(f.config().slots[0].macros.used().len(), 1);
+    // Another slot; without a button as well, as one can be chosen later.
+    refused(&mut f, 1, &backup);
+    let mut no_button = backup.clone();
+    no_button.macros.records[1].key_map = Output::Disabled;
+    refused(&mut f, 1, &no_button);
+    // As the message says. Switching the macros on afterwards does not bring them back.
+    let mut off = backup.clone();
+    off.macros.marker = Marker::DELETED;
+    assert_eq!(run_op(&set(1, &off), &mut f).unwrap().result["verified"], true);
+    assert_eq!(f.config().slots[1].name, backup.name);
+    refused(&mut f, 1, &backup);
+    run_op(&Op::SettingsSet(1, json!({"macros": {"marker": Marker::ENABLED}})), &mut f).unwrap();
+    assert!(f.config().slots[1].macros.used().is_empty());
+    // A shorter macro was saved in its place.
+    upload(&mut f, 2);
+    refused(&mut f, 0, &backup);
+}
+
 /// Why: hiding the first macro takes two packets, its steps go with the first and its button with the
 /// second. Lost in between, the next save of anything makes that permanent: a button that does nothing. It
 /// has to show, and to go away with the next change of the macros.

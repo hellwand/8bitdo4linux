@@ -45,6 +45,9 @@ pub enum ProfileCmd {
         common: Common,
     },
     /// Write a slot from Slot JSON (as printed by `profile get --json`, `.profile` part)
+    ///
+    /// The JSON does not contain the steps of macros. For another slot set `macros.marker` in it to 0, which
+    /// leaves the macros out, and add them with `macro upload`.
     Set {
         slot: String,
         data: String,

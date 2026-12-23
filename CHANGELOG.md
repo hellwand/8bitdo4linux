@@ -101,6 +101,15 @@ All notable changes to this project are documented in this file. The format foll
   all buttons held for minutes. The macro is switched off first and only comes back once its steps were
   read back. If saving breaks off, the button does its normal job and the Macros page shows the macro as incomplete, to
   write it again or delete it. Found in the controller's firmware, not seen on a controller (#94).
+- **`profile set` could put a button on macro steps that are not there**, for example when a profile with macros
+  was copied to another slot. The JSON of a profile does not contain the steps. Such a profile is refused now, with
+  the way to write it without its macros. The app was not affected (#103).
+- Daemon: after a save that broke off and a restart of the daemon, saving the same settings again was reported as
+  saved although they were gone after switching the controller off (#103).
+- Daemon: deleting a macro again after the deletion had broken off failed with "has no macro", and the macro came back
+  after switching the controller off (#103).
+- Daemon: settings from a save without an answer could still be saved a minute later although putting the old ones
+  back had been tried and failed too (#103).
 - Deleting a macro and the reset no longer erase the steps, only the macro's entry in the profile: nothing
   reaches them any more, and it spares the flash memory (#92).
 - Macros: a macro did not start when a place before it in the list was empty, for example after deleting

@@ -201,9 +201,12 @@ struct Dev {
     raised: Option<Raised>,
     /// The controller's working copy has settings its flash does not have (see [`Op::SettingsTry`]).
     unsaved: bool,
-    /// The last write broke off: the working copy may hold half of it. Until a write goes through,
-    /// nothing is committed unasked; switched off, the controller has its old content back.
+    /// The last write broke off: the working copy may hold half of it, or what it was to replace. Until a
+    /// write goes through, nothing is committed unasked; switched off, the controller has its old content back.
     torn: bool,
+    /// A commit went through since the controller was found. Before that nobody knows whether the flash has
+    /// what the working copy shows: a write may have broken off while an earlier daemon was running.
+    committed: bool,
     /// When to commit it; `None` with `unsaved`: only together with something else.
     commit_at: Option<Instant>,
     /// The configuration before the first write that `unsaved` or `torn` is about, if it is known: what
@@ -250,6 +253,7 @@ impl Dev {
             raised: None,
             unsaved: false,
             torn: false,
+            committed: false,
             commit_at: None,
             flash: None,
             bank: None,
@@ -347,7 +351,7 @@ impl Dev {
         // Not into a write, nor into the commit that comes by itself: it blocks the worker for longer
         // than a hold lasts. A client that still holds goes on right after it.
         if !hold || self.raised.is_some_and(|r| !raise || switched(r)) {
-            self.stop_rumble(t)?;
+            self.stop_rumble(t).inspect_err(|_| self.hold_back(op))?;
         }
         if raise && self.raised.is_none() {
             self.exec(|d| d.raise(t))?;
@@ -365,11 +369,23 @@ impl Dev {
             }
             d.bank = t.bank.or(d.bank);
             d.flash = t.flash.take().or(d.flash.take());
+            if t.reached == Reached::Nothing && matches!(&out, Err(e) if e.code == "device_error") {
+                d.hold_back(op);
+            }
+            // A deletion that broke off: the working copy has no such macro any more, but the flash may.
+            if let Op::MacroDelete(slot, index) = *op
+                && (d.unsaved || d.torn)
+                && matches!(&out, Err(e) if e.code == "bad_args")
+                && d.flash.as_ref().is_none_or(|f| ops::has_macro(f, slot, index))
+            {
+                let result = serde_json::json!({"slot": slot, "index": index, "verified": true});
+                out = Ok(Outcome { result, ..Outcome::default() });
+            }
             // A write is planned against the working copy. If that holds the values already, nothing
-            // was written, but they are not in the flash. (A reset does not tell whether it wrote.)
-            if (d.unsaved || d.torn)
+            // was written, but they may not be in the flash. (A reset does not tell whether it wrote.)
+            if (d.unsaved || d.torn || !d.committed)
                 && op.commits()
-                && matches!(&out, Ok(o) if !o.changed || *op == Op::Reset)
+                && matches!(&out, Ok(o) if !o.changed || *op == Op::Reset && t.reached == Reached::Nothing)
                 && *op != Op::SettingsCommit
                 && let Err(e) = ops::run(&Op::SettingsCommit, None, t, sink)
             {
@@ -483,6 +499,14 @@ impl Dev {
         Ok(())
     }
 
+    /// `op` could not even start to write. What waits for its commit may be just what the client wants to
+    /// replace, e.g. to take back a write whose commit had no answer: it is not committed unasked any more.
+    fn hold_back(&mut self, op: &Op) {
+        if self.unsaved && op.replaces_settings() {
+            (self.torn, self.commit_at) = (true, None);
+        }
+    }
+
     /// Keeps `unsaved`, `torn` and `commit_at` in step with an operation. Every commit stores the
     /// whole working copy, whatever wrote it.
     fn track_commit(&mut self, op: &Op, out: &Result<Outcome, OpError>, reached: Reached, now: Instant) {
@@ -491,9 +515,12 @@ impl Dev {
             Ok(o) if o.uncommitted => (self.unsaved, self.torn) = (true, false),
             // Without the commit if the read-back failed.
             Ok(o) if o.result["persisted"] == false => {}
-            Ok(o) if op.commits() || live && o.changed => (self.unsaved, self.torn) = (false, false),
-            // Nothing to write, because the write that broke off had got there.
-            Ok(_) if live && self.torn => (self.unsaved, self.torn) = (true, false),
+            Ok(o) if op.commits() || live && o.changed => {
+                (self.unsaved, self.torn, self.committed) = (false, false, true);
+            }
+            // Nothing to write, because the write that broke off had got there. Maybe it did so before this
+            // daemon was started.
+            Ok(_) if live && (self.torn || !self.committed) => (self.unsaved, self.torn) = (true, false),
             Err(_) if op.commits() || live => match reached {
                 Reached::Nothing => {}
                 Reached::WorkingCopy => (self.torn, self.commit_at) = (true, None),
@@ -502,7 +529,7 @@ impl Dev {
                     self.flash = None; // it may have the new content already
                     self.commit_at = Some(now + COMMIT_BACKOFF);
                 }
-                Reached::Flash => (self.unsaved, self.torn) = (false, false),
+                Reached::Flash => (self.unsaved, self.torn, self.committed) = (false, false, true),
             },
             _ => {}
         }
@@ -782,6 +809,13 @@ impl Worker {
             return;
         }
         let r = self.run_job_inner(&mut job);
+        // The same as `Dev::hold_back`, for a controller that is away.
+        if matches!(&r, Err(e) if e.code == "no_device") && job.op.replaces_settings() {
+            let named = |id: &String| job.device.as_ref().is_none_or(|d| d == id);
+            for (_, l) in self.left.iter_mut().filter(|(id, l)| l.unsaved && named(id)) {
+                (l.torn, l.commit_at) = (true, None);
+            }
+        }
         let _ = job.done.send(r);
     }
 
@@ -808,12 +842,16 @@ impl Worker {
             wait = Duration::ZERO;
         }
         if !wait.is_zero() {
+            d.hold_back(&job.op);
             return Err(OpError {
                 code: "device_busy",
                 msg: format!("the controller linked just now; try again in {} s", wait.as_secs() + 1),
             });
         }
-        let file = hidraw::open(&d.node).map_err(|e| OpError::device(format!("open {}: {e}", d.node.display())))?;
+        let file = hidraw::open(&d.node).map_err(|e| {
+            d.hold_back(&job.op);
+            OpError::device(format!("open {}: {e}", d.node.display()))
+        })?;
         let mut t = HidrawTransport(file);
         let mut op = job.op.clone();
         if let Op::CalibrateSave(target) = &mut op {
@@ -1715,6 +1753,142 @@ mod tests {
             assert_eq!((&r["plan"], &r["saved"]), (&"empty".into(), &saved.into()));
             assert_eq!((d.torn, d.commit_at.is_some(), f.flash == f.obj), (false, !saved, saved));
         }
+    }
+
+    /// Why: a client that takes a failed write back sends the old values. Wherever the write broke off, they
+    /// have to be in the flash then, and if that breaks off too, the daemon must not save the discarded ones by
+    /// itself, neither later nor at its end.
+    #[test]
+    fn a_write_that_broke_off_can_be_taken_back() {
+        let set = |c: &Config| {
+            let s = &c.slots[0];
+            Op::SettingsSet(0, serde_json::json!({"rumble": s.rumble, "hotwheel": s.hotwheel}))
+        };
+        let old = Config::from_slice(&weak().flash).unwrap();
+        let mut new = old.clone();
+        new.slots[0].rumble.left = 0.8;
+        new.slots[0].hotwheel.speed ^= 1;
+        let mut whole = weak();
+        test_dev().run_op(&set(&new), &mut whole, &mut |_, _, _| {}).unwrap();
+        let is = |image: &[u8], c: &Config| ops::same_on_device(&Config::from_slice(image).unwrap(), c);
+        let mut in_doubt = 0;
+        for n in 0..whole.sent.len() {
+            let (mut d, mut f) = (test_dev(), weak());
+            f.answers_left = Some(n);
+            d.run_op(&set(&new), &mut f, &mut |_, _, _| {}).unwrap_err();
+            in_doubt += usize::from(d.commit_at.is_some());
+            f.answers_left = Some(0);
+            d.run_op(&set(&old), &mut f, &mut |_, _, _| {}).unwrap_err();
+            assert!(!d.savable() && d.commit_at.is_none(), "{n} answers");
+            f.answers_left = None;
+            let r = d.run_op(&set(&old), &mut f, &mut |_, _, _| {}).unwrap();
+            assert_eq!((&r["verified"], &r["saved"]), (&true.into(), &true.into()), "{n} answers");
+            assert!(is(&f.flash, &old) && is(&f.obj, &old) && !d.unsaved && !d.torn, "{n} answers");
+        }
+        assert_eq!(in_doubt, 1, "the commit without an answer");
+    }
+
+    /// Why: the link is often gone when a write breaks off. The commit that comes by itself once the
+    /// controller is back must not save what the client wanted to take back meanwhile. A command that replaces
+    /// nothing says nothing about the settings that wait.
+    #[test]
+    fn what_was_to_be_replaced_while_the_controller_was_away_is_not_committed() {
+        for (op, held_back) in [(speed(3, false), true), (Op::ProfileList, false)] {
+            for away in [true, false] {
+                let mut w = test_worker();
+                let mut d = test_dev();
+                d.node = PathBuf::from("/nonexistent"); // never a real controller
+                (d.unsaved, d.commit_at) = (true, Some(Instant::now() + COMMIT_BACKOFF));
+                w.devs.insert("X".into(), d);
+                if away {
+                    w.forget_missing(&BTreeMap::new(), Instant::now());
+                }
+                let (done, rx) = channel();
+                let abandoned = Arc::new(AtomicBool::new(false));
+                w.run_job(OpJob { device: None, op: op.clone(), progress: Box::new(|_, _, _| {}), done, abandoned });
+                rx.recv().unwrap().unwrap_err();
+                let mut back = test_dev();
+                w.adopt(&mut back);
+                let d = if away { &back } else { &w.devs["X"] };
+                assert!(d.unsaved, "the client is still told");
+                assert_eq!((d.savable(), d.commit_at.is_some()), (!held_back, !held_back), "{op:?}, away: {away}");
+            }
+        }
+    }
+
+    /// Why: a daemon that was started after a write broke off sees the new values in the working copy only.
+    /// Saving them again must not be answered with "saved" while the flash has the old ones. Reading alone
+    /// writes nothing and warns of nothing.
+    #[test]
+    fn a_new_daemon_does_not_call_saved_what_it_cannot_know() {
+        let set = Op::SettingsSet(0, serde_json::json!({"hotwheel": {"speed": 3}}));
+        let mut whole = Fake::new(IMG_02);
+        test_dev().run_op(&set, &mut whole, &mut |_, _, _| {}).unwrap();
+        let store = whole.sent.iter().position(|r| r[2] == 0x14).unwrap();
+        for op in [set.clone(), speed(3, false), speed(3, true)] {
+            let mut f = Fake::new(IMG_02);
+            f.answers_left = Some(store);
+            test_dev().run_op(&set, &mut f, &mut |_, _, _| {}).unwrap_err();
+            f.answers_left = None;
+            assert!(f.obj != f.flash);
+            let mut d = test_dev();
+            d.run_op(&Op::ProfileGet(ops::Which::All), &mut f, &mut |_, _, _| {}).unwrap();
+            assert!(!d.state().profiles.unwrap().unsaved && !d.savable() && commits(&f) == 0);
+            let r = d.run_op(&op, &mut f, &mut |_, _, _| {}).unwrap();
+            assert_eq!((&r["plan"], &r["saved"]), (&"empty".into(), &(f.obj == f.flash).into()), "{op:?}");
+            assert_eq!((r["saved"] == true, d.savable()), (op == set, op != set), "{op:?}");
+            d.run_op(&set, &mut f, &mut |_, _, _| {}).unwrap();
+            d.run_op(&set, &mut f, &mut |_, _, _| {}).unwrap();
+            assert_eq!((commits(&f), f.flash), (1, f.obj), "once is enough");
+        }
+        // A reset that writes has its own commit.
+        let mut f = Fake::new(IMG_02);
+        test_dev().run_op(&Op::Reset, &mut f, &mut |_, _, _| {}).unwrap();
+        assert_eq!(commits(&f), 1);
+    }
+
+    /// Why: a deletion that broke off has gone from the working copy, so there seemed to be nothing left to
+    /// delete, but the flash brings the macro back at power-on.
+    #[test]
+    fn a_macro_deletion_that_broke_off_can_be_repeated() {
+        let step = MacroStep { ms: 50, keys: 0x10, trigger: 0, left_joy: 0x7F7F, right_joy: 0x7F7F };
+        let file = MacroFile { cycles: 1, interval_ms: 0, steps: vec![step] };
+        let up = MacroUpload { slot: 0, index: 1, name: "jump".into(), trigger: Output::P1, file };
+        let mut start = Fake::new(IMG_02);
+        test_dev().run_op(&Op::MacroUpload(Box::new(up)), &mut start, &mut |_, _, _| {}).unwrap();
+        start.sent.clear();
+        let read = Op::ProfileGet(ops::Which::All);
+        let mut whole = start.clone();
+        test_dev().run_op(&Op::MacroDelete(0, 1), &mut whole, &mut |_, _, _| {}).unwrap();
+        let mut gone = 0;
+        for n in 0..whole.sent.len() {
+            for known in [true, false] {
+                let (mut d, mut f) = (test_dev(), start.clone());
+                if known {
+                    d.run_op(&read, &mut f, &mut |_, _, _| {}).unwrap();
+                }
+                f.answers_left = Some(n);
+                d.run_op(&Op::MacroDelete(0, 1), &mut f, &mut |_, _, _| {}).unwrap_err();
+                f.answers_left = None;
+                if !d.unsaved && !d.torn && f.obj == f.flash && f.obj != start.obj {
+                    continue; // deleted and saved, only the read-back failed
+                }
+                let working = Config::from_slice(&f.obj).unwrap();
+                gone += usize::from(!ops::has_macro(&working, 0, 1));
+                if known && d.torn {
+                    // Never there: still an error, and no reason to commit half a write.
+                    let e = d.run_op(&Op::MacroDelete(0, 3), &mut f, &mut |_, _, _| {}).unwrap_err();
+                    assert_eq!((e.code, d.torn), ("bad_args", true));
+                }
+                let r = d.run_op(&Op::MacroDelete(0, 1), &mut f, &mut |_, _, _| {}).unwrap();
+                assert_eq!(r["verified"], true);
+                assert!(!ops::has_macro(&Config::from_slice(&f.flash).unwrap(), 0, 1), "{n} answers");
+                assert!(f.obj == f.flash && !d.unsaved && !d.torn);
+            }
+        }
+        assert!(gone > 2, "{gone}");
+        let e = test_dev().run_op(&Op::MacroDelete(0, 1), &mut whole, &mut |_, _, _| {}).unwrap_err();
+        assert_eq!(e.code, "bad_args");
     }
 
     /// Why: the commit went through, only the read-back failed. Another one would be a needless erase.

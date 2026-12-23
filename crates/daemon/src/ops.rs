@@ -258,6 +258,11 @@ impl Op {
         )
     }
 
+    /// Does it replace settings by those of a client?
+    pub fn replaces_settings(&self) -> bool {
+        matches!(self, Op::ProfileSet(..) | Op::SettingsSet(..) | Op::SettingsTry { .. })
+    }
+
     /// Does it end with a commit? If there is nothing to write none is sent; see `Dev::run_op`.
     pub fn commits(&self) -> bool {
         matches!(
@@ -640,6 +645,31 @@ fn set_slot(
     Ok(Outcome { result: w.result, config: Some(config), changed, active: w.active, ..Outcome::default() })
 }
 
+/// Is `new` a macro with other steps than the controller has for `old`, the record in the same place?
+fn lacks_steps(old: &MacroRecord, new: &MacroRecord) -> bool {
+    new.is_used() && (old.max_steps, old.offset) != (new.max_steps, new.offset)
+}
+
+/// `new` for slot `n` of `c`. The JSON of a profile has the records of its macros but not their steps, so it
+/// may come from another slot, or from before a macro was saved again. Such a record is refused; without the
+/// marker it is cleared, or a later write of the marker would bring it to life.
+fn without_lost_macros(c: &Config, n: usize, mut new: Slot) -> Result<Slot, OpError> {
+    let enabled = new.macros.marker.is_enabled();
+    for (j, (old, new)) in c.slots[n].macros.records.iter().zip(&mut new.macros.records).enumerate() {
+        if !lacks_steps(old, new) {
+            continue;
+        }
+        if enabled {
+            return Err(OpError::bad_args(format!(
+                "slot {n} does not have the steps of macro {j} of this profile, which are not part of the JSON; set \
+                 macros.marker to 0 to write the profile without macros, then add them with macro upload"
+            )));
+        }
+        *new = MacroRecord::UNUSED;
+    }
+    Ok(new)
+}
+
 /// The slot of `c` with the merge patch applied.
 fn patched(c: &Config, n: usize, patch: &Value) -> Result<Slot, OpError> {
     if !c.slots[n].marker.is_enabled() {
@@ -651,9 +681,8 @@ fn patched(c: &Config, n: usize, patch: &Value) -> Result<Slot, OpError> {
         .map_err(|e| OpError::bad_args(format!("the patch does not give a valid slot: {e}")))?;
     // A patch names all records of the macros. One made before another program changed them, or before an
     // upload broke off, would put a button back on steps that are not there any more (see `upload_plan`).
-    let steps = |r: &MacroRecord| (r.max_steps, r.offset);
     let mut records = c.slots[n].macros.records.iter().zip(&new.macros.records);
-    if patch.get("macros").is_some() && records.any(|(old, new)| new.is_used() && steps(old) != steps(new)) {
+    if patch.get("macros").is_some() && records.any(|(old, new)| lacks_steps(old, new)) {
         return Err(OpError::bad_args("the macros of this profile have changed meanwhile; read it again"));
     }
     Ok(new)
@@ -819,7 +848,8 @@ pub fn run(op: &Op, known: Option<&Config>, t: &mut dyn Transport, sink: &mut Si
         }
         Op::ProfileSet(n, slot) => {
             let old = read_config(t, "read", sink)?;
-            set_slot(t, old, *n, (**slot).clone(), false, sink)
+            let s = without_lost_macros(&old, *n, (**slot).clone())?;
+            set_slot(t, old, *n, s, false, sink)
         }
         Op::ProfileDelete(n) => {
             let old = read_config(t, "read", sink)?;
@@ -886,8 +916,8 @@ pub fn run(op: &Op, known: Option<&Config>, t: &mut dyn Transport, sink: &mut Si
         }
         Op::MacroDelete(slot, index) => {
             let old = read_config(t, "read", sink)?;
-            if !old.slots[usize::from(*slot)].macros.incomplete().iter().any(|(j, _)| *j == usize::from(*index)) {
-                bound_macro(&old, *slot, *index)?;
+            if !has_macro(&old, *slot, *index) {
+                return Err(no_macro(*slot, *index));
             }
             let new = macros::unbind(&old, *slot, *index).map_err(|e| OpError::bad_args(e.to_string()))?;
             let w = write_verified(t, &old, &new, false, sink)?;
@@ -980,10 +1010,20 @@ fn reset(t: &mut dyn Transport, sink: &mut Sink) -> Result<Outcome, OpError> {
     })
 }
 
+/// Is there a macro to delete, complete or not?
+pub fn has_macro(c: &Config, slot: u8, index: u8) -> bool {
+    bound_macros(c).contains(&(slot, index))
+        || c.slots[usize::from(slot)].macros.incomplete().iter().any(|(j, _)| *j == usize::from(index))
+}
+
+fn no_macro(slot: u8, index: u8) -> OpError {
+    OpError::bad_args(format!("slot {slot} has no macro {index}"))
+}
+
 /// The binding of macro `index` in `slot`, or the error that there is none.
 fn bound_macro(c: &Config, slot: u8, index: u8) -> Result<MacroRecord, OpError> {
     if !bound_macros(c).contains(&(slot, index)) {
-        return Err(OpError::bad_args(format!("slot {slot} has no macro {index}")));
+        return Err(no_macro(slot, index));
     }
     Ok(c.slots[usize::from(slot)].macros.records[usize::from(index)])
 }

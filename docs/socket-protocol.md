@@ -47,13 +47,13 @@ Slots are 0-based. Complex values travel as one JSON string argument. A trailing
 | `["profile","active"]` | `{"slot":0,"raw":0,"led":"Dynamic"}` (no `led` from the oldest daemons); `slot` is `null` if the controller reports none (`raw` >= 3). Read from the 20-byte header (`cur_slot`), the same place the vendor app uses |
 | `["profile","activate","<0\|1\|2\|none>"]`, optional trailing `"--persist"` | `{"active":1,"persisted":false,"verified":true}` (`active` is `null` for none). Sends `07 00`, a header read (the three slot flags and the bank), one `01` write of exactly offset 0x12, length 2 (`cur_slot`), then reads `0D` back (`verified` = it reports the written slot, or 6 for none). `bad_args` if the slot holds no profile (it would only apply defaults). Without `--persist` nothing is committed: the slot holds until power-off, or until something else commits. With `--persist`, after a successful read-back: `14 00 <bank> 00` with the bank from the header, then commit `06 00 23 01` (a 4 KiB flash erase/write, about 4 s; `persisted` is false if the read-back failed, nothing is committed then). Updates the state's `profiles.active` and broadcasts |
 | `["profile","get","<slot>\|all"]` | `{"slot":0,"profile":{…}}`, or the whole configuration for `all` |
-| `["profile","set","<slot>","<Slot JSON>"]`, `["profile","delete","<slot>"]`, `["settings","set","<slot>","<merge patch>"]` | `{"plan":"empty\|partial\|full","writes":[{"offset":152,"len":8}],"verified":true}`. `profile delete` of the active slot also switches the controller to "No profile" in the same commit (2-byte write of `cur_slot` = 3, checked with `0D` = 6): the result then has `"active":null`, `profiles.active` becomes `null` and is broadcast |
+| `["profile","set","<slot>","<Slot JSON>"]`, `["profile","delete","<slot>"]`, `["settings","set","<slot>","<merge patch>"]` | `{"plan":"empty\|partial\|full","writes":[{"offset":152,"len":8}],"verified":true}`. `profile delete` of the active slot also switches the controller to "No profile" in the same commit (2-byte write of `cur_slot` = 3, checked with `0D` = 6): the result then has `"active":null`, `profiles.active` becomes `null` and is broadcast. `profile set` refuses macros whose steps the slot does not have ("Rules" below) |
 | `["settings","set","<slot>","<merge patch>","--live"]`, or `"--no-commit"` last | as above plus `"saved":false`: the controller uses the values, its flash does not have them yet ("Settings without a commit" below). `settings set` without them also reports `saved` |
 | `["settings","commit"]` | `{"saved":true}`: one flash commit of everything the controller holds, also if nothing was unsaved |
 | `["settings","led","get\|dynamic\|hotwheel\|custom\|off"]` | `{"effect":"Hotwheel"}`; setting also returns `"verified"` |
 | `["macro","upload","<MacroUpload JSON>"]` | `{"slot":0,"index":1,"steps":39,"verified":true}`. `device_error` if it breaks off or the steps read back differ. The macro may be incomplete then: a record with `max_steps` 0 and a `cycles_num` or `key_map` that is not 0, which plays nothing. Upload it again or delete it ("Saving a macro" in [profile-protocol.md](profile-protocol.md)) |
 | `["macro","read","<slot>","<index>"]` | `{"slot","index","name","trigger","cycles","interval_ms","steps":[…]}` |
-| `["macro","delete","<slot>","<index>"]` | `{"slot":0,"index":1,"verified":true}`; removes the macro from the profile. `bad_args` if there is no such macro |
+| `["macro","delete","<slot>","<index>"]` | `{"slot":0,"index":1,"verified":true}`; removes the macro from the profile. `bad_args` if there is no such macro. After a deletion that broke off, sending it again saves it |
 | `["rumble","test","<left 0-255>","<right 0-255>","<ms 1-5000>"]` | `{"left":128,"right":128,"ms":500}`; motors on, wait, then an explicit stop (command `08`, no ack exists). The controller itself ends each command after about 1 s |
 | `["rumble","hold","<left 0-255>","<right 0-255>"]` | `{"left":128,"right":0}`; returns at once. The motors run for 700 ms unless it is sent again (every 250 ms is fine), so they stop if the client crashes; `0 0` stops them at once, and so does any other device command, also the commit after `settings set --live`. Daemons up to 0.1.5 answer `bad_args`. The controller multiplies the strengths with the vibration levels of the active profile; with `"--full"` last they count as the highest level ("Vibration above the saved level" below) |
 
@@ -98,6 +98,12 @@ After a write that broke off (`device_error`) the working copy may hold half of 
 nothing by itself until another write has gone through; switching the controller off brings the old content back.
 Until then `profiles.unsaved` is `true` here too. `settings commit` saves what the controller holds.
 
+To take back a write that failed, send `settings set` with the old values of every record it named, without
+`--live`, and repeat that until it succeeds. It works wherever the write broke off, also if only the answer to its
+commit was lost, and ends with a commit (`"saved":true`). If a `settings set` or `profile set` fails before it wrote
+anything, or finds no controller, the daemon no longer commits by itself what was waiting: it may be what the client
+wanted to replace. It then waits for another write, as above.
+
 - Every commit stores the whole working copy: also a profile switched with `profile activate` without
   `--persist`, which then stays active after power-off, and values somebody tried and forgot. To discard
   a value write the old one back.
@@ -108,6 +114,9 @@ Until then `profiles.unsaved` is `true` here too. `settings commit` saves what t
 - If only the link is lost, or changes to the cable, the controller keeps the change. The daemon compares
   when the controller returns: `unsaved` is `true` again if the change is still there, and a `--live` one is
   committed. A daemon restarted in between does not know about it.
+- A daemon that has not committed anything since it found the controller cannot know whether the flash has what the
+  controller shows. `profiles.unsaved` is `false` then. The first command that saves commits also if there is nothing
+  to write, so its `"saved":true` is true. A `--live` or `--no-commit` write with nothing to write answers `"saved":false`.
 - The controller has separate profiles for 2.4 GHz and Bluetooth. Moving its switch restarts it with the others, and
   the change is gone: `unsaved` is `false` then and nothing is committed. Every commit goes to the store that the
   profiles were loaded from. If the controller names none, writes are refused with `device_error`.
@@ -151,6 +160,9 @@ Rules for every device command:
   see "Where macros are stored" in [profile-protocol.md](profile-protocol.md).
 - `bad_args` for slot/index/JSON/range violations, also for `settings set` on a slot without a profile,
   and if its `macros` name other steps than the controller has: a button must not end up on steps that are gone.
+  The same goes for `profile set`: the JSON of a profile does not contain the steps of its macros. It can go back to its
+  own slot while the macros there are the same, also after `profile delete`. For another slot set `macros.marker` to 0,
+  which leaves the macros out, and add them with `macro upload`.
 - Long operations send `{"event":"progress","id":N,"phase":"write","done":12,"total":40}` before the
   response (`id` is the request's; phases: `read`, `write`, `write profile`, `write macro`,
   `verify`, `read macro`). Only plans with more than 4 requests report.
