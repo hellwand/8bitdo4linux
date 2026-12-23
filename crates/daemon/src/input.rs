@@ -20,7 +20,9 @@ use serde_json::{Value, json};
 use crate::hub::Hub;
 
 const EV_SYN: u16 = 0;
+const EV_KEY: u16 = 1;
 const EV_ABS: u16 = 3;
+const SYN_REPORT: u16 = 0;
 const SYN_DROPPED: u16 = 3;
 const ABS_X: u16 = 0x00;
 const ABS_Y: u16 = 0x01;
@@ -30,6 +32,32 @@ const ABS_RY: u16 = 0x04;
 const ABS_RZ: u16 = 0x05;
 const ABS_GAS: u16 = 0x09;
 const ABS_BRAKE: u16 = 0x0a;
+const ABS_HAT0X: u16 = 0x10;
+const ABS_HAT0Y: u16 = 0x11;
+/// Bytes of the key state bitmap up to the last code of [`KEYS`].
+const KEY_BYTES: usize = 0x224 / 8;
+
+/// Digital buttons by the name printed on the controller, with their evdev key code; the position
+/// is the bit in [`Sample::buttons`]. xpad calls X BTN_NORTH and Y BTN_WEST (0x133, 0x134).
+const KEYS: [(&str, u16); 15] = [
+    ("A", 0x130),
+    ("B", 0x131),
+    ("X", 0x133),
+    ("Y", 0x134),
+    ("LB", 0x136),
+    ("RB", 0x137),
+    ("Select", 0x13a),
+    ("Start", 0x13b),
+    ("Home", 0x13c),
+    ("L3", 0x13d),
+    ("R3", 0x13e),
+    ("Up", 0x220),
+    ("Down", 0x221),
+    ("Left", 0x222),
+    ("Right", 0x223),
+];
+const UP: usize = 11;
+const LEFT: usize = 13;
 /// Bytes of the EV_ABS capability bitmap (ABS_MAX = 0x3f).
 const ABS_BITS: usize = 8;
 
@@ -90,6 +118,8 @@ pub struct Sample {
     pub right: [f64; 2],
     pub lt: f64,
     pub rt: f64,
+    /// Pressed digital buttons, bits by position in [`KEYS`].
+    pub buttons: u16,
 }
 
 /// The six axes of a gamepad node: codes, ranges and current raw values.
@@ -98,16 +128,39 @@ pub struct Axes {
     pub codes: [u16; 6],
     pub ranges: [Range; 6],
     pub values: [i32; 6],
+    pub buttons: u16,
 }
 
 impl Axes {
     pub fn new(codes: [u16; 6]) -> Self {
-        Self { codes, ranges: [Range::default(); 6], values: [0; 6] }
+        Self { codes, ranges: [Range::default(); 6], values: [0; 6], buttons: 0 }
     }
 
     fn set(&mut self, code: u16, value: i32) {
         if let Some(i) = self.codes.iter().position(|c| *c == code) {
             self.values[i] = value;
+        }
+        // The D-pad comes as a hat (-1, 0, 1) from xpad, as keys from some HID gamepads.
+        match code {
+            ABS_HAT0X => self.hat(LEFT, value),
+            ABS_HAT0Y => self.hat(UP, value),
+            _ => {}
+        }
+    }
+
+    /// `first` is the button for negative values, the one after it for positive ones.
+    fn hat(&mut self, first: usize, value: i32) {
+        self.press(first, value < 0);
+        self.press(first + 1, value > 0);
+    }
+
+    fn press(&mut self, bit: usize, down: bool) {
+        self.buttons = self.buttons & !(1 << bit) | u16::from(down) << bit;
+    }
+
+    fn key(&mut self, code: u16, down: bool) {
+        if let Some(i) = KEYS.iter().position(|(_, c)| *c == code) {
+            self.press(i, down);
         }
     }
 
@@ -118,11 +171,13 @@ impl Axes {
             right: [stick(v[2], r[2]), stick(v[3], r[3])],
             lt: trigger(v[4], r[4]),
             rt: trigger(v[5], r[5]),
+            buttons: self.buttons,
         }
     }
 }
 
-/// Holds back samples: only changes go out, and not more often than [`MIN_INTERVAL`].
+/// Holds back samples: only changes go out, and not more often than [`MIN_INTERVAL`], except
+/// pressed and released buttons, which go out at once.
 #[derive(Debug, Default)]
 pub struct Limiter {
     sent: Option<(Sample, Instant)>,
@@ -133,12 +188,17 @@ impl Limiter {
     pub fn take(&mut self, s: Sample, now: Instant) -> Option<Sample> {
         match self.sent {
             Some((last, _)) if last == s => None,
-            Some((_, at)) if now < at + MIN_INTERVAL => None,
+            Some((last, at)) if last.buttons == s.buttons && now < at + MIN_INTERVAL => None,
             _ => {
                 self.sent = Some((s, now));
                 Some(s)
             }
         }
+    }
+
+    /// The buttons of the last sample sent.
+    fn buttons(&self) -> Option<u16> {
+        self.sent.map(|(s, _)| s.buttons)
     }
 
     /// How long until a held-back change may go out; `None` if nothing is held back.
@@ -169,14 +229,21 @@ fn parse_event(rec: &[u8]) -> (u16, u16, i32) {
     )
 }
 
+/// Time of one `struct input_event` in milliseconds (a timeval in front of the event).
+fn event_ms(rec: &[u8]) -> u64 {
+    let word = std::mem::size_of::<nix::libc::c_long>();
+    let n = |b: &[u8]| b.iter().rev().fold(0u64, |v, x| v << 8 | u64::from(*x)); // little-endian targets
+    n(&rec[..word]) * 1000 + n(&rec[word..2 * word]) / 1000
+}
+
 /// Reads the (non-blocking) node `fd`, keeps `axes` current and hands rate-limited samples to
-/// `emit` (false = client gone), the first one at once. `resync` re-reads all axes after the
+/// `emit` (false = client gone) with the time of the event in milliseconds, the first one at once. `resync` re-reads all axes after the
 /// kernel dropped events (SYN_DROPPED).
 pub fn stream(
     fd: impl AsFd,
     axes: &mut Axes,
     stop: &AtomicBool,
-    emit: &mut dyn FnMut(&Sample) -> bool,
+    emit: &mut dyn FnMut(&Sample, u64) -> bool,
     resync: &mut dyn FnMut(&mut Axes),
 ) -> End {
     let rec = std::mem::size_of::<nix::libc::input_event>();
@@ -184,7 +251,9 @@ pub fn stream(
     let mut lim = Limiter::default();
     let first = axes.sample();
     lim.take(first, Instant::now());
-    if !emit(&first) {
+    let mut ms_now =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    if !emit(&first, ms_now) {
         return End::Stopped;
     }
     loop {
@@ -205,9 +274,19 @@ pub fn stream(
                 match nix::unistd::read(fd.as_fd(), &mut buf) {
                     Ok(0) => return End::Gone,
                     Ok(n) => {
-                        for e in buf[..n - n % rec].chunks_exact(rec).map(parse_event) {
-                            match e {
+                        for r in buf[..n - n % rec].chunks_exact(rec) {
+                            ms_now = event_ms(r);
+                            match parse_event(r) {
                                 (EV_ABS, code, value) => axes.set(code, value),
+                                (EV_KEY, code, value) => axes.key(code, value != 0),
+                                // Per report, not per read: a short press may start and end in one.
+                                (EV_SYN, SYN_REPORT, _) if lim.buttons() != Some(axes.buttons) => {
+                                    if let Some(s) = lim.take(axes.sample(), Instant::now())
+                                        && !emit(&s, ms_now)
+                                    {
+                                        return End::Stopped;
+                                    }
+                                }
                                 (EV_SYN, SYN_DROPPED, _) => resync(axes),
                                 _ => {}
                             }
@@ -222,7 +301,7 @@ pub fn stream(
             return End::Gone;
         }
         if let Some(s) = lim.take(axes.sample(), Instant::now())
-            && !emit(&s)
+            && !emit(&s, ms_now)
         {
             return End::Stopped;
         }
@@ -238,17 +317,34 @@ fn abs_bits(f: &File) -> io::Result<[u8; ABS_BITS]> {
     if r < 0 { Err(io::Error::last_os_error()) } else { Ok(bits) }
 }
 
-/// `EVIOCGABS(code)` for every axis: current value, min and max.
-fn read_absinfo(f: &File, axes: &mut Axes) -> io::Result<()> {
-    for i in 0..axes.codes.len() {
-        // struct input_absinfo: value, minimum, maximum, fuzz, flat, resolution
-        let mut info = [0i32; 6];
-        let req = nix::request_code_read!(b'E', 0x40 + axes.codes[i], std::mem::size_of_val(&info));
-        // SAFETY: `info` has the size of struct input_absinfo, which the request names.
-        let r = unsafe { nix::libc::ioctl(f.as_raw_fd(), req, info.as_mut_ptr()) };
-        if r < 0 {
-            return Err(io::Error::last_os_error());
+/// `EVIOCGABS(code)`: struct input_absinfo (value, minimum, maximum, fuzz, flat, resolution).
+fn absinfo(f: &File, code: u16) -> io::Result<[i32; 6]> {
+    let mut info = [0i32; 6];
+    let req = nix::request_code_read!(b'E', 0x40 + code, std::mem::size_of_val(&info));
+    // SAFETY: `info` has the size of struct input_absinfo, which the request names.
+    let r = unsafe { nix::libc::ioctl(f.as_raw_fd(), req, info.as_mut_ptr()) };
+    if r < 0 { Err(io::Error::last_os_error()) } else { Ok(info) }
+}
+
+/// Current value, min and max of every axis, and the buttons held right now.
+fn read_state(f: &File, axes: &mut Axes) -> io::Result<()> {
+    let mut keys = [0u8; KEY_BYTES + 1];
+    let req = nix::request_code_read!(b'E', 0x18, std::mem::size_of_val(&keys)); // EVIOCGKEY
+    // SAFETY: the kernel writes at most the length the request names.
+    if unsafe { nix::libc::ioctl(f.as_raw_fd(), req, keys.as_mut_ptr()) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    for (_, code) in KEYS {
+        axes.key(code, keys[usize::from(code / 8)] & (1 << (code % 8)) != 0);
+    }
+    for hat in [ABS_HAT0X, ABS_HAT0Y] {
+        let v = absinfo(f, hat)?[0];
+        if v != 0 {
+            axes.set(hat, v);
         }
+    }
+    for i in 0..axes.codes.len() {
+        let info = absinfo(f, axes.codes[i])?;
         axes.values[i] = info[0];
         axes.ranges[i] = Range { min: info[1], max: info[2] };
     }
@@ -265,16 +361,18 @@ fn open_gamepad(hidraw: &Path) -> Option<(File, Axes)> {
         let Ok(f) = OpenOptions::new().read(true).custom_flags(nix::libc::O_NONBLOCK).open(&path) else { continue };
         let Some(codes) = abs_bits(&f).ok().and_then(|b| pick_axes(&b)) else { continue };
         let mut axes = Axes::new(codes);
-        if read_absinfo(&f, &mut axes).is_ok() {
+        if read_state(&f, &mut axes).is_ok() {
             return Some((f, axes));
         }
     }
     None
 }
 
-pub fn sample_event(device: &str, s: &Sample) -> Value {
+pub fn sample_event(device: &str, s: &Sample, ms: u64) -> Value {
+    let buttons: Vec<&str> =
+        KEYS.iter().enumerate().filter(|(i, _)| s.buttons & (1 << i) != 0).map(|(_, (n, _))| *n).collect();
     json!({"event": "input", "device": device, "connected": true,
-        "left": s.left, "right": s.right, "lt": s.lt, "rt": s.rt})
+        "left": s.left, "right": s.right, "lt": s.lt, "rt": s.rt, "buttons": buttons, "ms": ms})
 }
 
 /// Streams device `id` to `send` until `stop` is set or `send` fails. Survives unplug and
@@ -286,8 +384,8 @@ pub fn watch(hub: &Hub, id: &str, stop: &AtomicBool, send: &mut dyn FnMut(&Value
         let node = state.devices.iter().find(|d| d.id == id).map(|d| PathBuf::from(&d.hidraw));
         if let Some((f, mut axes)) = node.as_deref().and_then(open_gamepad) {
             connected = Some(true);
-            let end = stream(&f, &mut axes, stop, &mut |s| send(&sample_event(id, s)), &mut |a| {
-                let _ = read_absinfo(&f, a);
+            let end = stream(&f, &mut axes, stop, &mut |s, ms| send(&sample_event(id, s, ms)), &mut |a| {
+                let _ = read_state(&f, a);
             });
             if end == End::Stopped {
                 return;
@@ -361,7 +459,7 @@ mod tests {
     }
 
     fn at(x: f64) -> Sample {
-        Sample { left: [x, 0.0], right: [0.0, 0.0], lt: 0.0, rt: 0.0 }
+        Sample { left: [x, 0.0], right: [0.0, 0.0], lt: 0.0, rt: 0.0, buttons: 0 }
     }
 
     /// A drifting stick changes every few milliseconds; the socket must not carry more than ~30
@@ -409,12 +507,12 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
         });
         let stop = AtomicBool::new(false);
-        let end = stream(&node, &mut xpad_axes(), &stop, &mut |s| tx.send(*s).is_ok(), &mut |_| {});
+        let end = stream(&node, &mut xpad_axes(), &stop, &mut |s, _| tx.send(*s).is_ok(), &mut |_| {});
         feeder.join().unwrap();
         assert_eq!(end, End::Gone);
         let got: Vec<Sample> = rx.try_iter().collect();
-        assert_eq!(got.first(), Some(&Sample { left: [0.0, 0.0], right: [0.0, 0.0], lt: 0.0, rt: 0.0 }));
-        assert_eq!(got.last(), Some(&Sample { left: [1.0, 0.0], right: [0.0, 0.0], lt: 1.0, rt: 0.0 }));
+        assert_eq!(got.first(), Some(&Sample { left: [0.0, 0.0], right: [0.0, 0.0], lt: 0.0, rt: 0.0, buttons: 0 }));
+        assert_eq!(got.last(), Some(&Sample { left: [1.0, 0.0], right: [0.0, 0.0], lt: 1.0, rt: 0.0, buttons: 0 }));
     }
 
     /// A client that hung up or unsubscribed must not keep a reader running.
@@ -424,7 +522,7 @@ mod tests {
         node.set_nonblocking(true).unwrap();
         let stop = AtomicBool::new(false);
         let mut sent = 0;
-        let mut client_gone_after_first = |_: &Sample| {
+        let mut client_gone_after_first = |_: &Sample, _: u64| {
             sent += 1;
             sent < 2
         };
@@ -439,8 +537,40 @@ mod tests {
 
         stop.store(true, Ordering::Relaxed);
         let t = Instant::now();
-        assert_eq!(stream(&node, &mut xpad_axes(), &stop, &mut |_| true, &mut |_| {}), End::Stopped);
+        assert_eq!(stream(&node, &mut xpad_axes(), &stop, &mut |_, _| true, &mut |_| {}), End::Stopped);
         assert!(t.elapsed() < STOP_CHECK, "an unsubscribed idle stream ends at once");
+    }
+
+    /// A macro is recorded from these events: a tap shorter than the sample interval, read in one
+    /// go, must still arrive as press and release with the kernel's times.
+    #[test]
+    fn a_short_button_tap_arrives_as_press_and_release_with_their_times() {
+        let (node, mut kernel) = UnixStream::pair().unwrap();
+        node.set_nonblocking(true).unwrap();
+        let at = |ms: i64, mut r: Vec<u8>| {
+            r[..8].copy_from_slice(&(ms / 1000).to_ne_bytes());
+            r[8..16].copy_from_slice(&(ms % 1000 * 1000).to_ne_bytes());
+            r
+        };
+        let mut b = Vec::new();
+        for (ms, ty, code, v) in [
+            (5000, EV_KEY, 0x130, 1),
+            (5000, EV_SYN, 0, 0),
+            (5012, EV_KEY, 0x130, 0),
+            (5012, EV_ABS, ABS_HAT0Y, -1),
+            (5012, EV_SYN, 0, 0),
+        ] {
+            b.extend(at(ms, record(ty, code, v)));
+        }
+        kernel.write_all(&b).unwrap();
+        drop(kernel);
+        let mut got = Vec::new();
+        let mut emit = |s: &Sample, ms: u64| {
+            got.push((sample_event("X", s, ms)["buttons"].clone(), ms));
+            true
+        };
+        stream(&node, &mut xpad_axes(), &AtomicBool::new(false), &mut emit, &mut |_| {});
+        assert_eq!(got[1..], [(json!(["A"]), 5000), (json!(["Up"]), 5012)]);
     }
 
     /// After dropped events the positions are read again instead of staying stale.
@@ -452,7 +582,7 @@ mod tests {
         drop(kernel);
         let mut resyncs = 0;
         let stop = AtomicBool::new(false);
-        stream(&node, &mut xpad_axes(), &stop, &mut |_| true, &mut |a| {
+        stream(&node, &mut xpad_axes(), &stop, &mut |_, _| true, &mut |a| {
             resyncs += 1;
             a.values[4] = 255;
         });

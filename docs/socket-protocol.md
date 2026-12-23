@@ -143,14 +143,18 @@ must not take it for the response).
 
 ## Input events (after `input watch`)
 
-`{"event":"input","device":"A1B2C3D4E5","connected":true,"left":[0.012,-0.004],"right":[0.0,0.0],"lt":0.0,"rt":0.35}`
+`{"event":"input","device":"A1B2C3D4E5","connected":true,"left":[0.012,-0.004],"right":[0.0,0.0],"lt":0.0,"rt":0.35,"buttons":["A","Up"],"ms":1766458800123}`
 
 - Sticks `[x, y]` in -1..1 per axis (y positive = down, as evdev reports it), triggers 0..1, rounded
   to 0.001; normalised from the gamepad evdev node's absinfo (axes taken from its capabilities:
   ABS_X/Y/RX/RY, triggers ABS_Z/RZ or ABS_BRAKE/GAS).
 - These are the values games see: the controller applies the **active** profile's dead zone and
   outer limit in firmware; no raw sensor values are available.
-- The current position is sent at once, then only changes, at most every 33 ms (~30 per second).
+- `buttons`: the digital buttons held down, as games see them (after the profile's mapping): `A`,
+  `B`, `X`, `Y`, `LB`, `RB`, `Select`, `Start`, `Home`, `L3`, `R3`, `Up`, `Down`, `Left`, `Right`.
+- `ms`: time of the change in milliseconds (kernel event time); only differences are meaningful.
+- The current position is sent at once, then only changes, at most every 33 ms (~30 per second); a
+  pressed or released button is sent at once.
 - `{"event":"input","device":"…","connected":false}` once when the gamepad node disappears
   (unplugged); samples resume by themselves when it comes back.
 - The daemon reads the node with its own file descriptor only while someone subscribes; it never
