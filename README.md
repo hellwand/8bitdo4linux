@@ -150,9 +150,10 @@ with the steps of the macros added). The controller picture (front, back and top
 generator in `crates/app/data/art`) lights the profile LEDs as the controller does (profile 2: LEDs 1 and 2).
 
 On the Buttons page of a profile on the controller, pressed buttons, triggers and sticks light up in the
-picture, which turns to the back for a trigger unless a button is selected. The controller reports only the
-result of the active profile's mapping: a button that acts as another lights up as that one, a disabled one not
-at all, and one with a macro as what the macro presses.
+picture, except Share, which the daemon does not report. The picture turns to the back for a trigger unless a
+button is selected; a stick does not turn it. The controller reports only the result of the active profile's
+mapping: a button that acts as another lights up as that one, a disabled one not at all, and one with a macro
+as what the macro presses.
 
 The macro editor (Macros page) records a macro from the controller or builds it step by step: each
 step holds buttons, triggers and stick directions for a time. Recording shows the steps as they happen

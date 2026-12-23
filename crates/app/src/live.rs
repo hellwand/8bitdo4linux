@@ -86,7 +86,7 @@ fn pressed_caption(live: bool, active: Active, editing_active: bool, dirty: bool
         _ => String::new(),
     };
     format!(
-        "Press a button on the controller: what it acts as lights up, not the button itself. A disabled one stays dark.{which}"
+        "Press a button on the controller: what it acts as lights up, not the button itself. Share and disabled buttons stay dark.{which}"
     )
 }
 
@@ -94,7 +94,7 @@ fn pressed_caption(live: bool, active: Active, editing_active: bool, dirty: bool
 const REST: f64 = 0.05;
 
 /// What a sample lights up in the picture. The controller names functions, not keys: each lights the
-/// button that has it by default.
+/// button that has it by default. Share is missing: the daemon knows no input event for it.
 fn pressed(s: &InputSample) -> Pressed {
     let amount = |b: Button| match b {
         Button::Lt => s.lt,
@@ -592,6 +592,7 @@ mod tests {
         let (a, other) = (Active::Slot("Profile 1: GTA"), "Profile 1: GTA, the active profile, not the one");
         let same = pressed_caption(true, a, true, false);
         assert!(same.contains("what it acts as") && !same.contains("Profile 1"));
+        assert!(same.contains("Share"), "it is not reported: dark must not look like disabled");
         assert!(pressed_caption(true, a, true, true).contains("once they are applied"));
         assert!(pressed_caption(true, a, false, true).contains(other));
         assert!(pressed_caption(true, Active::None, false, false).contains("factory default"));

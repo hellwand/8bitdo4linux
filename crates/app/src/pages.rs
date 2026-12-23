@@ -717,6 +717,8 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
         live.picture(&art, move |b| show_in_art(&a, &t, b));
         let caption = gtk::Label::builder()
             .wrap(true)
+            // Its natural width would widen the card in the medium layout.
+            .max_width_chars(40)
             .css_classes(["dim-label", "caption"])
             .margin_start(12)
             .margin_end(12)

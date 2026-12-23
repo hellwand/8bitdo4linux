@@ -10,7 +10,7 @@ All notable changes to this project are documented in this file. The format foll
 
 - Buttons: what you press on the controller lights up in the picture, also the triggers, by how far they are
   pressed, and the direction of the sticks. The controller reports the result of the mapping, so a button
-  that acts as another lights up as that one (#99).
+  that acts as another lights up as that one. Share does not light up (#99).
 
 ### Changed
 

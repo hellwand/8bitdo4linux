@@ -101,10 +101,25 @@ fn pressed_buttons_light_up_while_the_page_is_visible() {
     assert!(toggles[1].is_active(), "the switch above the drawing follows");
     hold(0.0, [0.0, 0.0], &["A"]);
     assert_eq!(art.view(), View::Front);
+    // A stick is never quite still: it must not take the user off the view that he chose.
+    toggles[2].set_active(true);
+    for x in [0.04, 0.055, 0.04, 1.0] {
+        hold(0.0, [x, 0.0], &[]);
+        assert_eq!((art.pressed().sticks[0].is_some(), art.view()), (x > 0.05, View::Top), "stick at {x}");
+    }
+    toggles[0].set_active(true);
     art.select(Button::X);
     hold(0.4, [0.0, 0.0], &[]);
     assert_eq!((art.pressed().buttons, art.view()), (vec![(Button::Lt, 0.4)], View::Front));
     art.deselect();
+
+    // The line under the picture must not make its card wider than the picture is.
+    let card = std::iter::successors(art.area.parent(), |w| w.parent()).find(|w| w.has_css_class("card")).unwrap();
+    win.set_default_size(900, 800);
+    pump(500);
+    assert_eq!((win.width(), card.width()), (900, 400), "medium layout");
+    win.set_default_size(1200, 800);
+    pump(500);
 
     // The controller is gone while a button is held.
     req(&["mock", "input", r#"{"event":"input","device":"A","connected":false}"#]);

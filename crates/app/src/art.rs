@@ -191,18 +191,11 @@ pub struct Pressed {
     pub sticks: [Option<[f64; 2]>; 2],
 }
 
-impl Pressed {
-    /// The inputs that are lit; a stick counts as its button.
-    fn inputs(&self) -> Vec<Button> {
-        let sticks = [Button::L3, Button::R3].into_iter().zip(self.sticks).filter_map(|(b, s)| s.map(|_| b));
-        self.buttons.iter().map(|(b, _)| *b).chain(sticks).collect()
-    }
-}
-
-/// The button to turn the picture to: one that was pressed just now, if `view` shows none of those.
+/// The button to turn the picture to: one that was pressed just now, if `view` shows none of those. Not
+/// for a stick: it is never quite still and would take the user off the view that he chose.
 fn turn_to(before: &Pressed, now: &Pressed, view: &ViewArt) -> Option<Button> {
-    let was = before.inputs();
-    let new: Vec<_> = now.inputs().into_iter().filter(|b| !was.contains(b)).collect();
+    let held = |b: &Button| before.buttons.iter().any(|(was, _)| was == b);
+    let new: Vec<_> = now.buttons.iter().map(|(b, _)| *b).filter(|b| !held(b)).collect();
     if new.iter().any(|b| view.spot(*b).is_some()) { None } else { new.first().copied() }
 }
 
@@ -950,7 +943,7 @@ mod tests {
         assert_eq!(turn_to(&held(&[Button::Lt]), &held(&[Button::Lt]), front), None, "the user turned it back");
         assert_eq!(turn_to(&held(&[Button::Lt]), &none, front), None);
         let stick = Pressed { sticks: [None, Some([1.0, 0.0])], ..Default::default() };
-        assert_eq!(turn_to(&none, &stick, &art_for("ultimate2").back), Some(Button::R3));
+        assert_eq!(turn_to(&none, &stick, &art_for("ultimate2").back), None, "it moves without being used");
     }
 
     /// Arrow keys step through the picture; only Enter or Space hands the focus to the list, and
