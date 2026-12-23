@@ -8,6 +8,7 @@ use adw::prelude::*;
 use eightbitdo_proto::macros::{MacroFile, MacroStep, MacroUpload};
 use eightbitdo_proto::profile::{Button, Output, Slot};
 use eightbitdo4linux_app::{
+    art::View,
     client, commands,
     device::{DeviceView, Target},
     model,
@@ -122,6 +123,23 @@ fn a_macro_is_chosen_like_a_function_and_kept_without_a_button() {
     assert!(found && p1.has_css_class("button-hover") && !x.has_css_class("button-hover"));
     motion(&art.area).emit_by_name::<()>("leave", &[]);
     assert!(!p1.has_css_class("button-hover"));
+
+    // With a button selected, the drawing goes back to it once the pointer has left the list, but
+    // not on the way from row to row.
+    art.select(Button::X);
+    assert_eq!(art.view(), View::Front);
+    let p2 = row(Button::P2);
+    motion(&p1).emit_by_name::<()>("enter", &[&20.0, &10.0]);
+    motion(&p1).emit_by_name::<()>("leave", &[]);
+    pump(20);
+    assert_eq!(art.view(), View::Back, "no flicker");
+    motion(&p2).emit_by_name::<()>("enter", &[&20.0, &10.0]);
+    pump(400);
+    assert_eq!(art.view(), View::Back, "the pointer is on P2");
+    motion(&p2).emit_by_name::<()>("leave", &[]);
+    pump(400);
+    assert!(art.view() == View::Front && x.has_css_class("button-selected"));
+    art.deselect();
 
     // The macro leaves its button at once, and Revert gives it back.
     choose(&x, "\"Jump\"");

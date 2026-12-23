@@ -119,6 +119,7 @@ pub fn activate(app: &adw::Application) {
     if let Some(settings) = gtk::Settings::default() {
         settings.set_gtk_overlay_scrolling(false);
     }
+    strong_banner();
     fields::watch();
     let ui = Rc::new_cyclic(|weak| build(app, weak.clone()));
     install_actions(app, &ui);
@@ -146,6 +147,21 @@ pub fn activate(app: &adw::Application) {
             ui.handle(ev);
         }
     });
+}
+
+/// The banner over the pages is grey, and half transparent without the focus. But with the controller in
+/// your hands the window usually has no focus, so it gets the accent colour and stays the same.
+fn strong_banner() {
+    let Some(display) = gtk::gdk::Display::default() else { return };
+    let css = gtk::CssProvider::new();
+    css.load_from_string(
+        "banner > revealer > widget, banner > revealer > widget:backdrop {\
+           background-color: mix(@window_bg_color, @accent_bg_color, 0.35); margin-bottom: 8px; }\n\
+         banner > revealer > widget:backdrop > label, banner > revealer > widget:backdrop > button { filter: none; }\n\
+         banner > revealer > widget > button { background-color: @accent_bg_color; color: @accent_fg_color; }\n\
+         banner > revealer > widget > button:hover { background-image: image(alpha(@accent_fg_color, 0.12)); }",
+    );
+    gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
 }
 
 /// The menu entries and shortcuts. Apply and Revert call what the buttons call, only while that

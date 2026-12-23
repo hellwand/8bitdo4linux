@@ -802,10 +802,17 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
                 a.set_hover(Some(b));
                 row.add_css_class("button-hover");
             });
-            let (a, row) = (art.clone(), c.row.clone());
+            let (a, t, row, st) = (art.clone(), toggle_set.clone(), c.row.clone(), st_keys.clone());
             motion.connect_leave(move |_| {
                 a.set_hover(None);
                 row.remove_css_class("button-hover");
+                // Not at once: on the way to another row the picture would flicker.
+                let (a, t, st) = (a.clone(), t.clone(), st.clone());
+                glib::timeout_add_local_once(std::time::Duration::from_millis(200), move || {
+                    if let Some(b) = st.selected.get().filter(|_| a.hovered().is_none()) {
+                        show_in_art(&a, &t, b);
+                    }
+                });
             });
             c.row.add_controller(motion);
         }

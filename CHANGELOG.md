@@ -99,6 +99,9 @@ All notable changes to this project are documented in this file. The format foll
 - Fields for text and numbers kept the focus after a click elsewhere. A click elsewhere or Enter takes
   the value and leaves the field now, Escape brings back the old one (#87).
 - Lighting: the mark on a color wheel was cut off at the edge of the wheel.
+- The message that the controller uses another profile was easy to miss. It has a colored background and
+  button now and stays as clear when the window is not in use (#82).
+- Buttons: after pointing at another row, the picture goes back to the selected button (#84).
 - Macro files of the vendor app: the triggers did not play (RT) or played the wrong one (LT).
 - Profiles: creating, renaming, copying or deleting a profile was reported as done even if reading
   it back did not confirm it.
