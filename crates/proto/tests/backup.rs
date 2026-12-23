@@ -90,6 +90,12 @@ fn edited_files_are_refused() {
     refused("four slots", "damaged", &|v| v["slots"].as_array_mut().unwrap().push(Value::Null));
     refused("active left out", "active", &|v| _ = v.as_object_mut().unwrap().remove("active"));
     refused("a misspelled field", "unknown field", &|v| v["activ"] = json!(0));
+    refused("misspelled inside", "sticks.left_strat", &|v| p(v, "sticks", "left_strat", json!(9)));
+    refused("one more in a macro", "file.repeat", &|v| v["slots"][0]["macros"][0]["file"]["repeat"] = json!(2));
+    refused("one more in a step", "steps.1.wait", &|v| {
+        v["slots"][0]["macros"][0]["file"]["steps"][1]["wait"] = json!(2);
+    });
+    refused("no name", "profile.name", &|v| _ = v["slots"][0]["profile"].as_object_mut().unwrap().remove("name"));
     refused("an empty slot active", "active profile", &|v| v["active"] = json!(1));
     refused("slot 7 active", "active profile", &|v| v["active"] = json!(7));
     refused("effect", "lighting effect", &|v| v["led"] = json!({"Other": 9}));
@@ -103,6 +109,11 @@ fn edited_files_are_refused() {
         p(v, "triggers", "lt_end", json!(8));
     });
     refused("vibration", "vibration level", &|v| p(v, "rumble", "left", json!(5.0)));
+    refused("vibration", "vibration range", &|v| p(v, "x_rumble", "left_end", json!(101)));
+    refused("vibration", "vibration range", &|v| {
+        p(v, "x_rumble", "right_start", json!(9));
+        p(v, "x_rumble", "right_end", json!(8));
+    });
     refused("motion", "motion", &|v| {
         p(v, "motion", "marker", json!(Marker::ENABLED));
         p(v, "motion", "sensitivity", json!(11));
@@ -129,6 +140,17 @@ fn edited_files_are_refused() {
         let one = v["slots"][0]["macros"][0].clone();
         v["slots"][0]["macros"] = json!(vec![one; 5]);
     });
+}
+
+/// Numbers typed by hand look different from those the program writes, and a profile need not have a name.
+#[test]
+fn an_edited_file_can_be_restored() {
+    let mut v: Value = serde_json::from_str(&sample().to_text()).unwrap();
+    let p = &mut v["slots"][0]["profile"];
+    (p["rumble"]["left"], p["rumble"]["right"], p["name"]) = (json!(0.4), json!(1), Value::Null);
+    let b = Backup::parse(v.to_string().as_bytes()).unwrap();
+    let s = &b.slots[0].as_ref().unwrap().slot;
+    assert_eq!((s.rumble.left, s.rumble.right, s.name), (0.4, 1.0, Name::BLANK));
 }
 
 /// What a profile does not use can hold anything on a real controller (0xFF where nothing was written). A

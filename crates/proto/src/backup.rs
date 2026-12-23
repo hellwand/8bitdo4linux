@@ -125,7 +125,7 @@ fn check(k: &Kept) -> Result<(), String> {
     if s.rumble.marker.is_enabled() && ![s.rumble.left, s.rumble.right].iter().all(|v| (0.0..=1.0).contains(v)) {
         return bad("a vibration level that is not between 0 and 1");
     }
-    let (st, tr, mo) = (&s.sticks, &s.triggers, &s.motion);
+    let (st, tr, mo, xr) = (&s.sticks, &s.triggers, &s.motion, &s.x_rumble);
     if st.marker.is_enabled()
         && (st.left_start > st.left_end || st.right_start > st.right_end || st.left_end.max(st.right_end) > 128)
     {
@@ -133,6 +133,11 @@ fn check(k: &Kept) -> Result<(), String> {
     }
     if tr.marker.is_enabled() && (tr.lt_start > tr.lt_end || tr.rt_start > tr.rt_end) {
         return bad("a trigger range that ends before it starts");
+    }
+    if xr.marker.is_enabled()
+        && (xr.left_start > xr.left_end || xr.right_start > xr.right_end || xr.left_end.max(xr.right_end) > 100)
+    {
+        return bad("a vibration range outside 0 to 100, or one that ends before it starts");
     }
     if mo.marker.is_enabled() && (!(1..=10).contains(&mo.sensitivity) || mo.dead_zone > 100) {
         return bad("a motion sensitivity outside 1 to 10, or a dead zone above 100");
@@ -151,6 +156,19 @@ fn check(k: &Kept) -> Result<(), String> {
         return bad("a macro with an unknown start button");
     }
     Ok(())
+}
+
+/// The path of a field that only one of the two has. The values do not matter: 0.4 is not written as it is read.
+fn odd_field(a: &Value, b: &Value) -> Option<String> {
+    let inside = |k: &dyn std::fmt::Display, a, b| odd_field(a, b).map(|f| format!("{k}.{f}"));
+    match (a, b) {
+        (Value::Object(a), Value::Object(b)) => {
+            let only = a.keys().find(|k| !b.contains_key(*k)).or_else(|| b.keys().find(|k| !a.contains_key(*k)));
+            only.cloned().or_else(|| a.iter().find_map(|(k, v)| inside(k, v, &b[k])))
+        }
+        (Value::Array(a), Value::Array(b)) => a.iter().zip(b).enumerate().find_map(|(i, (a, b))| inside(&i, a, b)),
+        _ => None,
+    }
 }
 
 impl FileSlot {
@@ -213,6 +231,10 @@ impl Backup {
     }
 
     pub fn to_text(&self) -> String {
+        serde_json::to_string_pretty(&self.to_json()).unwrap_or_default() + "\n"
+    }
+
+    fn to_json(&self) -> Value {
         let slot = |k: &Kept| {
             json!({
                 "profile": copy_without_macros(&k.slot),
@@ -220,7 +242,7 @@ impl Backup {
                 "missing_macros": k.missing,
             })
         };
-        let v = json!({
+        json!({
             "format": FORMAT,
             "version": FORMAT_VERSION,
             "saved": self.saved,
@@ -229,8 +251,7 @@ impl Backup {
             "active": self.active,
             "led": self.led,
             "slots": self.slots.each_ref().map(|s| s.as_ref().map(slot)),
-        });
-        serde_json::to_string_pretty(&v).unwrap_or_default() + "\n"
+        })
     }
 
     /// Reads and checks all of a file.
@@ -257,7 +278,7 @@ impl Backup {
             }
             _ => return Err("This backup is damaged: it has no valid version.".to_owned()),
         }
-        let f = File::deserialize(v).map_err(damaged)?;
+        let f = File::deserialize(&v).map_err(damaged)?;
         let texts = [Some(&f.saved), Some(&f.tool), Some(&f.controller.model), f.controller.firmware.as_ref()];
         if texts.into_iter().flatten().any(|t| t.chars().count() > 100 || t.contains(char::is_control)) {
             return Err("This backup is damaged: its date, version or model is no plain text.".to_owned());
@@ -272,7 +293,7 @@ impl Backup {
         if matches!(f.led, LedEffect::Other(_)) {
             return Err("This backup is damaged: unknown lighting effect.".to_owned());
         }
-        Ok(Backup {
+        let b = Backup {
             saved: f.saved,
             tool: f.tool,
             model: f.controller.model,
@@ -281,7 +302,12 @@ impl Backup {
             active: f.active,
             led: f.led,
             slots,
-        })
+        };
+        // Records of a profile are read tolerantly, but here a misspelled field would be a setting that gets lost.
+        match odd_field(&v, &b.to_json()) {
+            Some(f) => Err(format!("This backup is damaged: the field {f:?} is missing or unknown.")),
+            None => Ok(b),
+        }
     }
 
     /// The macros that are not in it, with the number of their slot.
