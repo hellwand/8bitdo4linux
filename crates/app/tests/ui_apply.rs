@@ -118,6 +118,38 @@ fn apply_adopts_its_own_write_and_notices_others() {
     ctl.revert();
     pump(1500);
     assert_eq!((title().as_str(), view.has_unsaved()), ("Third", false));
+
+    // The command line changes other fields of two pages with unsaved edits. Applying one of them
+    // must keep that, and the other page must know it too: also when its edit is put back.
+    let tell = || {
+        view.profiles_changed(Some(&request(vec!["status".into()])["devices"][0]["profiles"]));
+        pump(300);
+    };
+    let (stick, old) = change("sticks");
+    change("vibration");
+    let before = stored();
+    request(commands::settings_set(
+        0,
+        &json!({"rumble": {"right": 0.0}, "sticks": {"right_end": 99}, "special": {"features": 1}}),
+    ));
+    tell();
+    let theirs = stored();
+    assert_ne!((theirs.rumble.right, theirs.sticks.right_end), (before.rumble.right, before.sticks.right_end));
+    ctl.apply();
+    pump(2500);
+    let after = stored();
+    assert_ne!(after.rumble.left, before.rumble.left, "the edit is written");
+    assert_eq!(after.rumble.right, theirs.rumble.right, "the change made elsewhere stays");
+    assert_eq!((dirty("vibration"), dirty("sticks")), (false, true));
+    stick.set_value(old);
+    pump(200);
+    assert!(!dirty("sticks"), "put back");
+    change("sticks");
+    ctl.apply();
+    pump(1500);
+    let last = stored();
+    assert_ne!(last.sticks, theirs.sticks, "the edit is written");
+    assert_eq!((last.sticks.right_end, last.special), (theirs.sticks.right_end, theirs.special));
     mock.kill().unwrap();
     mock.wait().unwrap();
 }

@@ -131,7 +131,7 @@ Rules for every device command:
   `{"active":0,"names":["GTA",null,null],"rev":2,"led":"Dynamic"}`. `active` is 0..2 or `null`; `led` is
   the LED effect as last read or written (`null` before that); `names` has one entry per
   slot, `null` for a slot without a valid profile; `rev` increases after every write operation (also
-  a failed one, which may have changed something), so a `state` event follows each change even when
+  a failed one, which may have changed something, but not a failed read), so a `state` event follows each change even when
   active slot and names stay the same. The daemon never reads the configuration on its own, with one
   exception: while at least one connection is subscribed with `watch` and `profiles` is not `null`, it
   reads the active slot and the LED effect every 3 s (the `profile active` read: `07 00`, one 20-byte

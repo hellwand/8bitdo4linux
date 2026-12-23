@@ -33,7 +33,8 @@ All notable changes to this project are documented in this file. The format foll
 - The app read everything again and locked the page after each of its own saves. It does that only when
   something else changed the controller: the command line, another program or the controller's own
   buttons. Such a change made while a page had unsaved changes now shows up once they are saved or
-  reverted (#78).
+  reverted, and saving them no longer undoes it (#78).
+- A failed read counted as a change of the controller, so the app could repeat it without end (#78).
 - Macro files of the vendor app: the triggers did not play (RT) or played the wrong one (LT).
 - Profiles: creating, renaming, copying or deleting a profile was reported as done even if reading
   it back did not confirm it.

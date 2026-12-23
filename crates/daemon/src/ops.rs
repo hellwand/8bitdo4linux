@@ -131,6 +131,21 @@ pub enum Op {
     Reset,
 }
 
+impl Op {
+    /// Does it leave the controller's content alone, whether it works or not?
+    pub fn only_reads(&self) -> bool {
+        matches!(
+            self,
+            Op::ProfileList
+                | Op::ProfileActive
+                | Op::ProfileGet(_)
+                | Op::LedGet
+                | Op::MacroRead(..)
+                | Op::RumbleTest { .. }
+        )
+    }
+}
+
 fn slot_arg(s: &str) -> Result<usize, OpError> {
     s.parse::<usize>().ok().filter(|&n| n < SLOT_COUNT).ok_or_else(|| OpError::bad_args("slot must be 0, 1 or 2"))
 }

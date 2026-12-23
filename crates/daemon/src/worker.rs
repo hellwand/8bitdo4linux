@@ -281,10 +281,11 @@ impl Dev {
                 Ok(o) if !o.changed || matches!(op, Op::LedSet(_) | Op::ProfileActivate { .. }) => known,
                 _ => None,
             };
-            // A failed write may still have changed the device; make watchers look again.
+            // A failed write may still have changed the device; make watchers look again. A failed
+            // read has not: they would read again, fail again and never stop.
             match &out {
                 Ok(o) => d.note(o),
-                Err(_) => d.note(&Outcome { changed: true, ..Outcome::default() }),
+                Err(_) => d.note(&Outcome { changed: !op.only_reads(), ..Outcome::default() }),
             }
             let rev = d.profiles.as_ref().map(|p| p.rev);
             out.map(|mut o| {
@@ -847,19 +848,21 @@ mod tests {
         assert_eq!(d.profiles.as_ref().unwrap().rev, 1);
     }
 
+    /// A controller that acknowledges nothing.
+    struct Silent;
+    impl Transport for Silent {
+        fn send(&mut self, _: &[u8; 64]) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn recv(&mut self, _: Duration) -> std::io::Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+    }
+
     /// Why: a failed operation may have changed anything, so the copy for quick writes must go; and
     /// clients need the revision to tell their own changes from others.
     #[test]
     fn a_failed_operation_drops_the_copy_and_replies_carry_the_revision() {
-        struct Silent;
-        impl Transport for Silent {
-            fn send(&mut self, _: &[u8; 64]) -> std::io::Result<()> {
-                Ok(())
-            }
-            fn recv(&mut self, _: Duration) -> std::io::Result<Option<Vec<u8>>> {
-                Ok(None)
-            }
-        }
         let mut d = dev_with_profiles(Some(0));
         d.image = Some(Config::default());
         let r = d.run_op(&Op::RumbleTest { left: 0, right: 0, ms: 1 }, &mut Silent, &mut |_, _, _| {}).unwrap();
@@ -867,6 +870,22 @@ mod tests {
         assert!(d.image.is_some(), "a rumble test changes nothing");
         d.run_op(&Op::ProfileList, &mut Silent, &mut |_, _, _| {}).unwrap_err();
         assert!(d.image.is_none());
+    }
+
+    /// Why: clients read again when the revision rises. If a failed read raised it, each attempt on
+    /// a stuck dongle would start the next one.
+    #[test]
+    fn only_a_failed_write_raises_the_revision() {
+        let mut d = dev_with_profiles(Some(0));
+        let mut rev_after = |op| {
+            d.run_op(&op, &mut Silent, &mut |_, _, _| {}).unwrap_err();
+            d.profiles.as_ref().unwrap().rev
+        };
+        for op in [Op::ProfileList, Op::ProfileActive, Op::ProfileGet(ops::Which::All), Op::LedGet, Op::MacroRead(0, 0)]
+        {
+            assert_eq!(rev_after(op.clone()), 4, "{op:?}");
+        }
+        assert_eq!(rev_after(Op::LedSet(LedEffect::Off)), 5);
     }
 
     fn dev_with_profiles(active: Option<u8>) -> Dev {

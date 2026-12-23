@@ -140,6 +140,8 @@ fn activate_offer(l: &ProfileList, edited: usize) -> Option<String> {
 }
 
 type Hook = Box<dyn Fn(&Rc<Ctl>)>;
+/// What the pages are filled from: the profile and the LED effect.
+type Shown = (Option<Slot>, Option<LedEffect>);
 type CmdHook = Box<dyn Fn(&Rc<Ctl>) -> Result<Vec<Args>, String>>;
 
 /// A settings page with local edits.
@@ -155,6 +157,8 @@ pub struct EditPage {
     instant: Cell<bool>,
     /// What Apply would send right after loading: the same again means that nothing is changed.
     unchanged: RefCell<Option<Vec<Args>>>,
+    /// What the page was filled from, before the edits.
+    base: RefCell<Shown>,
     /// Counts the edits: a write that ends knows whether the page moved on meanwhile.
     edits: Cell<u32>,
     /// The last write failed: an instant page then shows Apply and Revert like any other, or its
@@ -178,6 +182,7 @@ impl EditPage {
             commands: RefCell::new(None),
             instant: Cell::new(false),
             unchanged: RefCell::new(None),
+            base: RefCell::default(),
             edits: Cell::new(0),
             write_failed: Cell::new(false),
             pending: RefCell::new(None),
@@ -249,6 +254,7 @@ impl EditPage {
             if !p.dirty.get() || p.write_failed.get() || c.busy.get() {
                 return;
             }
+            p.rebase(&c);
             if p.unchanged.borrow().is_some() && p.build_commands(&c).ok() == *p.unchanged.borrow() {
                 p.dirty.set(false);
                 c.update_chrome();
@@ -282,14 +288,50 @@ impl EditPage {
 
     pub fn reload(&self, ctl: &Rc<Ctl>) {
         self.cancel_write();
+        self.fill(ctl);
+        self.dirty.set(false);
+        self.write_failed.set(false);
+        *self.unchanged.borrow_mut() = self.build_commands(ctl).ok();
+        *self.base.borrow_mut() = ctl.shown();
+    }
+
+    fn fill(&self, ctl: &Rc<Ctl>) {
         self.loading.set(true);
         if let Some(h) = self.reload.borrow().as_ref() {
             h(ctl);
         }
         self.loading.set(false);
-        self.dirty.set(false);
-        self.write_failed.set(false);
-        *self.unchanged.borrow_mut() = self.build_commands(ctl).ok();
+    }
+
+    /// Moves the unsaved edits onto what the controller holds now, if that has changed since the page
+    /// was filled: Apply writes the whole page, and must not put old values back. Edits that cannot
+    /// be sent (a dead zone above the outer limit) stay as they are until they can.
+    fn rebase(self: &Rc<Self>, ctl: &Rc<Ctl>) {
+        let (now, base) = (ctl.shown(), self.base.borrow().clone());
+        if now == base {
+            return;
+        }
+        ctl.show(base.clone());
+        let mine = self.build_commands(ctl);
+        ctl.show(now.clone());
+        let (Ok(mine), Some(unchanged)) = (mine, self.unchanged.borrow().clone()) else { return };
+        let (Some(old), Some(new)) = (with_commands(&base, &unchanged), with_commands(&base, &mine)) else { return };
+        let json = |s: &Shown| serde_json::to_value(&s.0).unwrap_or(Value::Null);
+        let mut merged = json(&now);
+        model::merge_edits(&json(&old), &json(&new), &mut merged);
+        let Ok(profile) = serde_json::from_value(merged) else { return };
+        let led = if new.1 == old.1 { now.1 } else { new.1 };
+
+        let failed = self.write_failed.get();
+        self.reload(ctl);
+        ctl.show((profile, led));
+        self.fill(ctl);
+        ctl.show(now);
+        self.dirty.set(self.build_commands(ctl).ok() != *self.unchanged.borrow());
+        self.write_failed.set(failed && self.dirty.get());
+        if self.dirty.get() && self.saves_itself() {
+            self.schedule_write(400);
+        }
     }
 
     fn build_commands(&self, ctl: &Rc<Ctl>) -> Result<Vec<Args>, String> {
@@ -535,6 +577,9 @@ impl Ctl {
 
     /// Shows a daemon message in the banner above the pages.
     fn show_load_error(&self, msg: &str) {
+        // Edits still have to be moved onto what the controller holds (see `apply_page`); without
+        // any, `refresh` would only repeat the failed reading.
+        self.stale.set(self.any_dirty());
         self.banner.set_title(&glib::markup_escape_text(msg));
         self.banner.set_button_label(Some("Retry"));
         self.banner.set_revealed(true);
@@ -550,12 +595,13 @@ impl Ctl {
         };
         // An empty slot becomes a profile by the write; the lists have to follow.
         if !self.slot_valid() || cmds.is_empty() {
-            return self.apply_page(page, |c| c.load(false));
+            return self.apply_page(page, |c, _| c.load(false));
         }
         self.quiet.set(Some(page.key));
-        let sent = cmds.clone();
-        self.apply_page(page, move |c| {
-            c.adopt(&sent);
+        let p = page.clone();
+        self.apply_page(page, move |c, sent| {
+            c.adopt(sent);
+            *p.base.borrow_mut() = c.shown();
             c.notify_listeners();
             c.update_chrome();
         });
@@ -563,37 +609,32 @@ impl Ctl {
 
     /// Takes over what was just written, as if it had been read.
     fn adopt(self: &Rc<Self>, cmds: &[Args]) {
-        for c in cmds {
-            let words: Vec<&str> = c.iter().map(String::as_str).collect();
-            match words.as_slice() {
-                ["settings", "set", _, patch] => {
-                    let patch: Value = serde_json::from_str(patch).unwrap_or(Value::Null);
-                    let patched = |s: &Slot| {
-                        let mut v = serde_json::to_value(s).ok()?;
-                        model::merge_patch(&mut v, &patch);
-                        serde_json::from_value::<Slot>(v).ok()
-                    };
-                    let new = self.profile.borrow().as_ref().and_then(patched);
-                    if new.is_none() {
-                        self.stale.set(true);
-                        return;
-                    }
-                    if self.global_slot() == self.slot.get() {
-                        self.global.borrow_mut().clone_from(&new);
-                    }
-                    *self.profile.borrow_mut() = new;
-                }
-                ["settings", "led", name] => {
-                    let effect = model::LED_CHOICES.iter().map(|c| c.0).find(|e| commands::led_set(*e)[2] == *name);
-                    *self.led.borrow_mut() = effect;
-                }
-                _ => {}
-            }
+        let Some(new) = with_commands(&self.shown(), cmds) else {
+            self.stale.set(true);
+            return;
+        };
+        if self.global_slot() == self.slot.get() {
+            self.global.borrow_mut().clone_from(&new.0);
         }
+        self.show(new);
+    }
+
+    fn shown(&self) -> Shown {
+        (self.profile.borrow().clone(), *self.led.borrow())
+    }
+
+    fn show(&self, (profile, led): Shown) {
+        *self.profile.borrow_mut() = profile;
+        *self.led.borrow_mut() = led;
     }
 
     /// (Re)loads the profiles, the active slot and the LED effect.
     pub fn load(self: &Rc<Self>, pick_slot: bool) {
+        self.load_then(pick_slot, |_| {});
+    }
+
+    /// [`Ctl::load`], then `then` if it worked.
+    fn load_then(self: &Rc<Self>, pick_slot: bool, then: impl FnOnce(&Rc<Ctl>) + 'static) {
         if self.busy.get() {
             return;
         }
@@ -640,6 +681,7 @@ impl Ctl {
                 ctl.banner.set_revealed(false);
                 ctl.stack.set_sensitive(true);
                 ctl.after_load();
+                then(ctl);
             },
         );
     }
@@ -672,6 +714,9 @@ impl Ctl {
         let keep = pages_to_reload(&flags);
         for p in pages.iter().filter(|p| keep.contains(&p.key)) {
             p.reload(self);
+        }
+        for p in pages.iter().filter(|p| !keep.contains(&p.key)) {
+            p.rebase(self);
         }
         self.notify_listeners();
         self.rebuild_profile_menu();
@@ -778,7 +823,7 @@ impl Ctl {
             }
             cancel(self);
             page.cancel_write();
-            return self.apply_page(page.clone(), go);
+            return self.apply_page(page.clone(), |c, _| go(c));
         }
         // Nothing may be written behind the dialog.
         lost_now.iter().for_each(|p| p.cancel_write());
@@ -813,7 +858,7 @@ impl Ctl {
                         f(&c);
                     }
                     if let (Some(p), Some(g)) = (pages.into_iter().next(), go.take()) {
-                        c.apply_page(p, g);
+                        c.apply_page(p, |c, _| g(c));
                     }
                 }
                 _ => {
@@ -1052,11 +1097,10 @@ impl Ctl {
         let key = *self.current.borrow();
         let Some(page) = self.edit_pages.borrow().iter().find(|p| p.key == key).cloned() else { return };
         if !self.slot_valid() {
-            return self.apply_page(page, |c| c.load(false)); // creates the profile
+            return self.apply_page(page, |c, _| c.load(false)); // creates the profile
         }
-        let sent = page.build_commands(self).unwrap_or_default();
-        self.apply_page(page, move |c| {
-            c.adopt(&sent);
+        self.apply_page(page, |c, sent| {
+            c.adopt(sent);
             if c.stale.get() {
                 return c.load(false); // also with edits on other pages: they are kept
             }
@@ -1065,17 +1109,39 @@ impl Ctl {
     }
 
     /// Writes one page's edits; `next` runs after a successful write and reloads what it needs
-    /// (pages with unsaved edits keep them, see [`pages_to_reload`]).
-    fn apply_page(self: &Rc<Self>, page: Rc<EditPage>, next: impl FnOnce(&Rc<Ctl>) + 'static) {
+    /// (pages with unsaved edits keep them, see [`pages_to_reload`]); it gets what was sent.
+    ///
+    /// If somebody else changed the controller, that is read first: the page writes all its fields.
+    fn apply_page(self: &Rc<Self>, page: Rc<EditPage>, next: impl FnOnce(&Rc<Ctl>, &[Args]) + 'static) {
+        if self.busy.get() {
+            return;
+        }
+        if self.stale.get() {
+            let (valid, quiet) = (self.slot_valid(), self.quiet.get());
+            // Until it is written: a page that saves by itself needs Apply and Revert if this fails.
+            page.write_failed.set(true);
+            self.update_chrome();
+            return self.load_then(false, move |c| {
+                if c.slot_valid() != valid {
+                    return c.toast("The profile was created or deleted elsewhere. Check it, then apply again.");
+                }
+                page.write_failed.set(false);
+                c.quiet.set(quiet);
+                c.apply_page(page, next);
+            });
+        }
+        page.rebase(self);
         let cmds = match page.build_commands(self) {
             Ok(c) => c,
             Err(m) => return self.toast(&m),
         };
         if cmds.is_empty() {
+            self.quiet.set(None);
             page.reload(self);
             self.update_chrome();
-            return next(self);
+            return next(self, &[]);
         }
+        let sent = cmds.clone();
         let cmds = cmds.into_iter().map(|c| self.fill_slot(c)).collect();
         let edits = page.edits.get();
         self.run("Writing to the controller", cmds, true, move |ctl, res| {
@@ -1095,7 +1161,7 @@ impl Ctl {
             } else {
                 ctl.show_saved();
             }
-            next(ctl);
+            next(ctl, &sent);
             if unverified {
                 ctl.load(false); // show what it really holds (nothing if `next` is reading already)
             }
@@ -1139,6 +1205,26 @@ fn news(known: Option<u64>, rev: Option<u64>, led: Option<LedEffect>, shown: Opt
         (Some(k), Some(r)) if r == k => led.is_some() && led != shown,
         _ => true,
     }
+}
+
+/// `shown` after the commands of a page; `None` if a patch does not fit the profile.
+fn with_commands(shown: &Shown, cmds: &[Args]) -> Option<Shown> {
+    let (mut profile, mut led) = shown.clone();
+    for c in cmds {
+        let words: Vec<&str> = c.iter().map(String::as_str).collect();
+        match words.as_slice() {
+            ["settings", "set", _, patch] => {
+                let mut v = serde_json::to_value(profile.as_ref()?).ok()?;
+                model::merge_patch(&mut v, &serde_json::from_str(patch).ok()?);
+                profile = Some(serde_json::from_value(v).ok()?);
+            }
+            ["settings", "led", name] => {
+                led = model::LED_CHOICES.iter().map(|c| c.0).find(|e| commands::led_set(*e)[2] == *name);
+            }
+            _ => {}
+        }
+    }
+    Some((profile, led))
 }
 
 fn load_error_text(e: &RpcError) -> String {

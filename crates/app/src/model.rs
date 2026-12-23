@@ -357,6 +357,27 @@ pub fn merge_patch(base: &mut Value, patch: &Value) {
     }
 }
 
+/// Puts what was changed from `base` to `mine` into `theirs` and keeps the rest of it: single
+/// buttons and lights of a list, single bits of the feature word.
+pub fn merge_edits(base: &Value, mine: &Value, theirs: &mut Value) {
+    match (base, mine, theirs) {
+        (Value::Object(b), Value::Object(m), Value::Object(t)) => {
+            for (k, t) in t.iter_mut() {
+                let (Some(b), Some(m)) = (b.get(k), m.get(k)) else { continue };
+                match (b.as_u64(), m.as_u64(), t.as_u64()) {
+                    (Some(b), Some(m), Some(old)) if k == "features" => *t = json!(old & !(b ^ m) | m & (b ^ m)),
+                    _ => merge_edits(b, m, t),
+                }
+            }
+        }
+        (Value::Array(b), Value::Array(m), Value::Array(t)) if b.len() == m.len() && m.len() == t.len() => {
+            b.iter().zip(m).zip(t).for_each(|((b, m), t)| merge_edits(b, m, t));
+        }
+        (b, m, t) if b != m => *t = m.clone(),
+        _ => {}
+    }
+}
+
 /// Stick range 0..=128 as percent.
 pub fn stick_percent(raw: f64) -> f64 {
     (raw * 100.0 / 128.0).round()
@@ -872,6 +893,29 @@ mod tests {
         merge_patch(&mut s, &rumble_patch(2, 3));
         let s: Slot = serde_json::from_value(s).unwrap();
         assert_eq!(eightbitdo_proto::profile::Rumble::value_to_level(s.rumble.left), 2);
+    }
+
+    /// Why: a page sends all of its fields; the ones that were not edited must be those of the
+    /// controller, or saving undoes what the command line changed meanwhile.
+    #[test]
+    fn edits_move_onto_a_profile_changed_elsewhere() {
+        let base = slot0();
+        let (mut mine, mut theirs) = (base.clone(), base.clone());
+        mine.rumble.left = 0.0;
+        theirs.rumble.left = 0.25;
+        theirs.rumble.right = 0.5;
+        mine.map.outputs[0] = Output::P1;
+        theirs.map.outputs[1] = Output::P1;
+        mine.special.features = base.special.features ^ feature::SWAP_STICKS;
+        theirs.special.features = base.special.features ^ feature::INVERT_LEFT_X;
+        let v = |s: &Slot| serde_json::to_value(s).unwrap();
+        let mut merged = v(&theirs);
+        merge_edits(&v(&base), &v(&mine), &mut merged);
+        let mut want = theirs;
+        want.rumble.left = 0.0;
+        want.map.outputs[0] = Output::P1;
+        want.special.features ^= feature::SWAP_STICKS;
+        assert_eq!(serde_json::from_value::<Slot>(merged).unwrap(), want);
     }
 
     /// Why: both sliders stop at each other, or Apply could only complain afterwards.
