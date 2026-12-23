@@ -16,6 +16,7 @@ pub mod macro_steps;
 pub mod menu;
 pub mod model;
 pub mod pages;
+mod status;
 pub mod ui;
 pub mod vibration_test;
 pub mod wheel;

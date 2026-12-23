@@ -61,7 +61,7 @@ struct Shot {
     apply: bool,
     /// Leave the profile after `dirty`, and render the dialog that opens.
     guard: bool,
-    /// Show the busy state of the status bar (no request is sent).
+    /// Show a long operation in the status bar (no request is sent).
     busy: bool,
     poke: bool,
     /// "menu", "more" (the first row's), "about", "shortcuts", or the app action "quit", "apply", "revert": open/run that before the shot.
@@ -686,7 +686,7 @@ impl Ui {
                     c.apply();
                 }
                 if busy {
-                    c.set_busy(true, "Writing to the controller");
+                    c.set_busy(true, "Resetting the controller");
                 }
                 if guard {
                     c.leave(|_| {});

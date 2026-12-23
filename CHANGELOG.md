@@ -50,6 +50,13 @@ All notable changes to this project are documented in this file. The format foll
   and are saved to its flash memory once, a few seconds after the last change or when you close the app,
   instead of after every change. The status bar says when they are saved (#79).
 - Stopping the daemon saves such changes first.
+- The status bar no longer flickers with every read and save. Connection and battery, the message about
+  your changes, and Revert and Apply each have a fixed place. Only what takes longer than half a second
+  shows a thin progress line and turns the page grey. A failed save stays in the bar until it is
+  dealt with (#89).
+- Lighting of a profile on this computer is saved one and a half seconds after the last change, or when
+  you leave it, so that the bar does not switch between "Not saved yet" and "Saved" while you try
+  things out (#89).
 - **Choose a profile first, then edit it (#82).** A controller opens with its profiles. Opening one
   makes it the active profile (without writing to the flash) and shows its pages: Buttons, Sticks &
   Triggers, Vibration, Macros, Lighting and Motion. Its name is always above them. Overview, Firmware

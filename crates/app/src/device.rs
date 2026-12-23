@@ -15,6 +15,7 @@ use crate::commands::{self, Args, ProfileList};
 use crate::library::{self, Entry, Steps};
 use crate::model;
 use crate::pages;
+use crate::status::StatusBar;
 use adw::prelude::*;
 use eightbitdo_proto::profile::{Button, GamepadMode, LedEffect, Slot};
 use gtk::glib;
@@ -23,6 +24,7 @@ use serde_json::Value;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
+use std::time::{Duration, Instant};
 
 pub struct Section {
     pub key: &'static str,
@@ -147,36 +149,50 @@ fn leave_body(titles: &[&str]) -> String {
     format!("Your changes on {names} are not saved yet.")
 }
 
-/// What the one status bar at the bottom shows.
+/// What the message in the status bar is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Status {
-    Busy,
+    /// A long operation with steps.
+    Running,
+    /// The page's changes could not be written.
+    Failed,
     Unsaved,
-    /// The controller uses a change but has not saved it yet.
-    Shown,
+    /// Changes that are saved without Apply, but not yet.
+    Pending,
     Saved,
-    Idle,
+    Nothing,
 }
 
-/// Busy wins because the page is locked and the write's progress is what matters; unsaved edits
-/// win over the "Saved" note, which must never hide the Apply button of a page edited since. What is
-/// not in the controller's flash is never called saved.
-fn status_state(busy: bool, unsaved: bool, shown: bool, recently_saved: bool) -> Status {
-    if busy {
-        Status::Busy
-    } else if unsaved {
-        Status::Unsaved
-    } else if shown {
-        Status::Shown
-    } else if recently_saved {
-        Status::Saved
-    } else {
-        Status::Idle
-    }
+/// The first one that is true. What is not saved wins over the "Saved" note, which must never appear
+/// before it is right, and over the text of an operation that is already done and only stays to be read.
+fn status_state(running: bool, failed: bool, unsaved: bool, pending: bool, done: bool, saved: bool) -> Status {
+    let all = [
+        (running, Status::Running),
+        (failed, Status::Failed),
+        (unsaved, Status::Unsaved),
+        (pending, Status::Pending),
+        (done, Status::Running),
+        (saved, Status::Saved),
+    ];
+    all.iter().find(|s| s.0).map_or(Status::Nothing, |s| s.1)
 }
 
-/// The idle line: parts that are unknown are left out.
-fn idle_line(parts: &[&str]) -> String {
+/// Shorter requests show nothing but their result.
+const SLOW: Duration = Duration::from_millis(500);
+/// Once shown, the progress of a longer one stays so long.
+const SHOWN_FOR: Duration = Duration::from_millis(1000);
+
+/// Requests of several steps that take seconds: the status bar says what is running.
+fn has_steps(cmds: &[Args]) -> bool {
+    cmds.iter().any(|c| match (c[0].as_str(), c.get(1).map(String::as_str)) {
+        ("macro", Some(what)) => what != "read",
+        ("profile", Some(what)) => what == "set",
+        (what, _) => what == "reset",
+    })
+}
+
+/// The state of the controller: parts that are unknown are left out.
+fn info_line(parts: &[&str]) -> String {
     parts.iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(" \u{b7} ")
 }
 
@@ -208,6 +224,8 @@ pub struct EditPage {
     /// The last write failed: an instant page then shows Apply and Revert like any other, or its
     /// edits could be neither saved nor dropped.
     write_failed: Cell<bool>,
+    /// Why, if the daemon said so.
+    error: RefCell<String>,
     pending: RefCell<Option<glib::SourceId>>,
 }
 
@@ -217,6 +235,10 @@ pub const FORGOTTEN: &str = "Controller disconnected before the last changes wer
 /// Milliseconds from a change to its write while trying things out. Further changes do not start it
 /// again: the write takes the newest values, and the next one waits for its answer.
 const LIVE_PACE: u64 = 50;
+
+/// The same where each write is saved at once: after a pause, so that the status bar does not change
+/// between "Not saved yet" and "Saved" while the user goes on.
+const SAVE_PAUSE: u64 = 1500;
 
 fn shows_apply(dirty: bool, instant: bool, write_failed: bool) -> bool {
     dirty && (!instant || write_failed)
@@ -237,6 +259,7 @@ impl EditPage {
             edits: Cell::new(0),
             added: RefCell::default(),
             write_failed: Cell::new(false),
+            error: RefCell::default(),
             pending: RefCell::new(None),
         });
         ctl.edit_pages.borrow_mut().push(p.clone());
@@ -295,7 +318,7 @@ impl EditPage {
         self.edits.set(self.edits.get().wrapping_add(1));
         if self.instant.get() {
             if !self.live() {
-                self.schedule_write(400);
+                self.schedule_write(SAVE_PAUSE);
             } else if self.pending.borrow().is_none() {
                 self.schedule_write(LIVE_PACE); // also in the middle of a drag
             }
@@ -335,7 +358,7 @@ impl EditPage {
     fn schedule_write(self: &Rc<Self>, ms: u64) {
         self.cancel_write();
         let w = Rc::downgrade(self);
-        let id = glib::timeout_add_local_once(std::time::Duration::from_millis(ms), move || {
+        let id = glib::timeout_add_local_once(Duration::from_millis(ms), move || {
             let Some(p) = w.upgrade() else { return };
             p.pending.borrow_mut().take();
             let Some(c) = p.ctl.upgrade() else { return };
@@ -360,6 +383,7 @@ impl EditPage {
         self.fill(ctl);
         self.dirty.set(false);
         self.write_failed.set(false);
+        self.error.take();
         *self.unchanged.borrow_mut() = self.build_commands(ctl).ok();
         *self.base.borrow_mut() = ctl.shown();
     }
@@ -420,7 +444,7 @@ impl EditPage {
         }
         let led = if new.1 == old.1 { now.1 } else { new.1 };
 
-        let failed = self.write_failed.get();
+        let (failed, error) = (self.write_failed.get(), self.error.take());
         self.reload(ctl);
         *self.added.borrow_mut() = added;
         ctl.show((profile, led));
@@ -428,6 +452,7 @@ impl EditPage {
         ctl.show(now);
         self.dirty.set(self.build_commands(ctl).ok() != *self.unchanged.borrow());
         self.write_failed.set(failed && self.dirty.get());
+        *self.error.borrow_mut() = error;
         if self.dirty.get() && self.saves_itself() {
             self.schedule_write(400);
         }
@@ -475,13 +500,16 @@ pub struct Ctl {
     pub saved_macro: Cell<Option<usize>>,
     /// The running requests belong to this page, which stays usable meanwhile.
     quiet: Cell<Option<&'static str>>,
-    /// The status bar: constant height, its text is a live region.
-    status: gtk::Label,
-    status_icon: gtk::Image,
-    status_spinner: gtk::Spinner,
-    status_end: gtk::Stack,
-    busy_text: RefCell<String>,
-    /// Connection and battery of the idle line (set by [`DeviceView::update`]).
+    bar: StatusBar,
+    /// The running request takes longer: its progress shows, and what cannot be used is grey.
+    slow: Cell<bool>,
+    /// Counts the starts and ends of requests, for the timers of the progress.
+    busy_gen: Cell<u32>,
+    /// Since when the progress shows.
+    progress_since: Cell<Option<Instant>>,
+    /// The long operation that the status bar names.
+    activity: RefCell<String>,
+    /// Connection and battery (set by [`DeviceView::update`]).
     device_info: RefCell<(String, String)>,
     cur_dirty: Cell<bool>,
     recently_saved: Cell<bool>,
@@ -496,7 +524,6 @@ pub struct Ctl {
     current: RefCell<&'static str>,
     // chrome
     banner: adw::Banner,
-    busy_bar: gtk::ProgressBar,
     content_area: gtk::Box,
     stack: gtk::Stack,
     heading: Heading,
@@ -568,23 +595,53 @@ impl Ctl {
         self.multi.get().then(|| self.dev_id.borrow().clone())
     }
 
-    pub fn set_busy(&self, on: bool, text: &str) {
+    /// A request starts or ends; `activity` is the text for a long operation. The user sees nothing of
+    /// a short one, so that nothing flickers.
+    pub fn set_busy(self: &Rc<Self>, on: bool, activity: &str) {
         self.busy.set(on);
-        *self.busy_text.borrow_mut() = text.to_owned();
-        self.busy_bar.set_fraction(0.0);
+        self.slow.set(false);
         if !on {
             self.quiet.set(None);
         }
+        let n = self.busy_gen.get().wrapping_add(1);
+        self.busy_gen.set(n);
+        let since = self.progress_since.get();
+        if on || since.is_some() {
+            let wait = if on { SLOW } else { since.map_or(Duration::ZERO, |t| SHOWN_FOR.saturating_sub(t.elapsed())) };
+            let (c, activity) = (Rc::downgrade(self), activity.to_owned());
+            glib::timeout_add_local_once(wait, move || match c.upgrade() {
+                Some(c) if c.busy_gen.get() == n => c.show_progress(on.then_some(&activity)),
+                _ => {}
+            });
+        }
+        self.busy_changed();
+    }
+
+    /// `None` hides it.
+    fn show_progress(&self, activity: Option<&str>) {
+        self.slow.set(activity.is_some());
+        self.progress_since.set(activity.map(|_| Instant::now()));
+        *self.activity.borrow_mut() = activity.unwrap_or_default().to_owned();
+        self.bar.show_line(activity.is_some());
+        self.busy_changed();
+    }
+
+    fn busy_changed(&self) {
         self.lock_content();
         self.refresh_status();
         self.chrome_listeners.borrow().iter().for_each(|l| l());
     }
 
-    /// While requests run the page cannot be used, except the one that is saving by itself: losing
-    /// the focus or a drag to every save would make it unusable.
+    /// Is the page locked while requests run? Not the one that is saving by itself: losing the focus or
+    /// a drag to every save would make it unusable.
+    fn locked(&self) -> bool {
+        self.busy.get() && self.quiet.get() != Some(*self.current.borrow())
+    }
+
+    /// The locked page takes no input (see [`block_input`]), but is grey only if that lasts.
     fn lock_content(&self) {
-        let free = self.quiet.get() == Some(*self.current.borrow());
-        self.content_area.set_sensitive(!self.busy.get() || free);
+        self.content_area.set_sensitive(!(self.locked() && self.slow.get()));
+        self.bar.lock_buttons(self.slow.get());
     }
 
     /// Can changes be shown on the controller without saving each of them? Not those of a profile on
@@ -617,15 +674,14 @@ impl Ctl {
         }
     }
 
-    /// Shows what was saved in the status bar for a few seconds.
+    /// The status bar says for a few seconds what was saved, from its next refresh on.
     fn show_saved(self: &Rc<Self>, text: String) {
         *self.saved_text.borrow_mut() = text;
         self.recently_saved.set(true);
         let n = self.saved_gen.get().wrapping_add(1);
         self.saved_gen.set(n);
-        self.refresh_status();
         let c = Rc::downgrade(self);
-        glib::timeout_add_local_once(std::time::Duration::from_secs(3), move || {
+        glib::timeout_add_local_once(Duration::from_secs(3), move || {
             if let Some(c) = c.upgrade()
                 && c.saved_gen.get() == n
             {
@@ -635,47 +691,47 @@ impl Ctl {
         });
     }
 
-    /// Picks what the status bar shows (see [`status_state`]); its height never changes.
+    /// Picks what the status bar shows (see [`status_state`]).
     fn refresh_status(&self) {
-        // The short writes of a page that saves by itself would only make the bar flicker.
-        let busy = self.busy.get() && !(self.live() && self.quiet.get().is_some());
-        let shown = self.known.forgets() && !self.is_file();
-        let state = status_state(busy, self.cur_dirty.get(), shown, self.recently_saved.get());
-        let text = match state {
-            Status::Busy => format!("{}\u{2026}", self.busy_text.borrow().trim_end_matches('\u{2026}')),
-            Status::Unsaved => {
-                format!("Unsaved changes in {}: {}", self.name(), section_title(*self.current.borrow()))
-            }
-            Status::Shown => "On the controller, but not saved yet".to_owned(),
-            Status::Saved => self.saved_text.borrow().clone(),
-            Status::Idle => {
-                // A profile's page says in its heading whether that one is active.
-                let active = matches!(self.target, Target::Controller).then(|| self.active_name()).flatten();
-                let active = active.map(|n| format!("{n} active"));
-                let info = self.device_info.borrow();
-                idle_line(&[active.as_deref().unwrap_or(""), &info.0, &info.1])
-            }
-        };
-        self.status.set_text(&text);
-        self.status.set_tooltip_text(Some(&text));
-        let icon = match state {
-            Status::Unsaved => Some("document-edit-symbolic"),
-            Status::Saved => Some("object-select-symbolic"),
-            _ => None,
-        };
-        self.status_spinner.set_visible(state == Status::Busy);
-        self.status_icon.set_visible(icon.is_some());
-        if let Some(i) = icon {
-            self.status_icon.set_icon_name(Some(i));
+        // A profile's page says in its heading whether that one is active.
+        let active = matches!(self.target, Target::Controller).then(|| self.active_name()).flatten();
+        let active = active.map(|n| format!("{n} active"));
+        let info = self.device_info.borrow();
+        self.bar.set_info(&info_line(&[active.as_deref().unwrap_or(""), &info.0, &info.1]));
+
+        let key = *self.current.borrow();
+        let pages = self.edit_pages.borrow();
+        let error = pages.iter().find(|p| p.key == key && p.write_failed.get()).map(|p| p.error.borrow().clone());
+        let error = error.filter(|e| self.cur_dirty.get() && !e.is_empty());
+        let pending =
+            self.known.forgets() && !self.is_file() || pages.iter().any(|p| p.dirty.get() && p.saves_itself());
+        let activity = self.activity.borrow();
+        let state = status_state(
+            self.slow.get() && !activity.is_empty(),
+            error.is_some(),
+            self.cur_dirty.get(),
+            pending,
+            !activity.is_empty(),
+            self.recently_saved.get(),
+        );
+        if matches!(state, Status::Failed | Status::Unsaved | Status::Pending) {
+            self.recently_saved.set(false); // about earlier changes
         }
-        self.status_end.set_visible_child_name(match state {
-            Status::Busy => "busy",
-            Status::Unsaved => "unsaved",
-            _ => "none",
-        });
+        let (text, icon) = match state {
+            Status::Running => (format!("{activity}\u{2026}"), None),
+            Status::Failed => (format!("Not saved: {}", error.unwrap_or_default()), Some("dialog-error-symbolic")),
+            Status::Unsaved => {
+                (format!("Unsaved changes in {}: {}", self.name(), section_title(key)), Some("document-edit-symbolic"))
+            }
+            Status::Pending => ("Not saved yet".to_owned(), None),
+            Status::Saved => (self.saved_text.borrow().clone(), Some("object-select-symbolic")),
+            Status::Nothing => (String::new(), None),
+        };
+        self.bar.set_message(&text, icon, state == Status::Failed);
+        self.bar.show_buttons(self.cur_dirty.get());
     }
 
-    /// Runs requests in order on a worker; shows busy state and progress; `then` gets the results.
+    /// Runs requests in order on a worker; shows the progress of longer ones; `then` gets the results.
     /// Does nothing once the controller is gone: the requests could reach the next one.
     pub fn run(
         self: &Rc<Self>,
@@ -687,27 +743,26 @@ impl Ctl {
         if self.busy.get() || !self.connected.get() {
             return;
         }
-        self.set_busy(true, label);
+        self.set_busy(true, if has_steps(&cmds) { label } else { "" });
+        self.bar.begin(label);
         let dev = self.device_arg();
         let cmds = cmds.into_iter().map(|c| commands::with_device(c, dev.as_deref())).collect();
         let rx = client::spawn_job(self.path.clone(), cmds, stop_on_error);
         let ctl = self.clone();
-        let label = label.to_owned();
         glib::spawn_future_local(async move {
             let mut then = Some(then);
             while let Ok(msg) = rx.recv().await {
                 match msg {
                     JobMsg::Progress(p) => {
-                        let text = p.message.clone().unwrap_or_else(|| label.clone());
-                        *ctl.busy_text.borrow_mut() = text;
-                        ctl.refresh_status();
-                        match p.fraction() {
-                            Some(f) => ctl.busy_bar.set_fraction(f),
-                            None => ctl.busy_bar.pulse(),
+                        if let Some(f) = p.fraction() {
+                            ctl.bar.set_fraction(f);
                         }
                     }
                     JobMsg::Done(results) => {
                         ctl.set_busy(false, "");
+                        if results.iter().any(Result::is_err) {
+                            ctl.show_progress(None); // it must not look as if it still went on
+                        }
                         for v in results.iter().flatten() {
                             if commands::foreign_change(ctl.known.rev.get(), v) {
                                 ctl.known.stale.set(true);
@@ -738,7 +793,10 @@ impl Ctl {
         self.known.stale.set(self.any_dirty());
         *self.load_error.borrow_mut() = Some(msg.to_owned());
         self.stack.set_sensitive(false);
-        self.update_banner();
+        // It was maybe read for the write of a page that saves by itself: that one needs Apply and
+        // Revert now.
+        self.dirty_pages().iter().filter(|p| p.instant.get()).for_each(|p| p.write_failed.set(true));
+        self.update_chrome();
     }
 
     /// The banner on every page: a failed reading, or that the controller runs another profile.
@@ -1010,7 +1068,7 @@ impl Ctl {
             return f(self);
         }
         let c = self.clone();
-        glib::timeout_add_local_once(std::time::Duration::from_millis(100), move || c.when_idle(f));
+        glib::timeout_add_local_once(Duration::from_millis(100), move || c.when_idle(f));
     }
 
     /// Writes the pages with unsaved edits, each after the previous one, then runs `go`. If a write
@@ -1188,6 +1246,9 @@ impl Ctl {
 
     /// Drops the visible page's edits (the Revert button).
     pub fn revert(self: &Rc<Self>) {
+        if self.busy.get() {
+            return; // Apply is on the way
+        }
         let key = *self.current.borrow();
         let pages: Vec<_> = self.edit_pages.borrow().iter().filter(|p| p.key == key).cloned().collect();
         for p in pages {
@@ -1224,9 +1285,8 @@ impl Ctl {
         }
         if self.outdated() {
             let quiet = self.quiet.get();
-            // Until it is written: a page that saves by itself needs Apply and Revert if this fails.
-            let failed = page.write_failed.replace(true);
-            self.update_chrome();
+            // Reading forgets a failed write that has reached the controller; it still has to be saved.
+            let failed = page.write_failed.get();
             return self.load_then(move |c| {
                 page.write_failed.set(failed);
                 c.quiet.set(quiet);
@@ -1265,6 +1325,7 @@ impl Ctl {
             page.write_failed.set(saved.is_err());
             if let Err(m) = saved {
                 self.toast(&m);
+                *page.error.borrow_mut() = m;
                 return self.update_chrome();
             }
             page.dirty.set(false);
@@ -1284,6 +1345,7 @@ impl Ctl {
             if let Some(e) = failed {
                 ctl.toast_error(e);
                 ctl.known.stale.set(ctl.known.stale.get() || macros);
+                *page.error.borrow_mut() = e.message();
                 ctl.update_chrome();
                 return;
             }
@@ -1292,14 +1354,15 @@ impl Ctl {
             page.dirty.set(page.edits.get() != edits);
             ctl.adopt(&sent);
             ctl.known.stale.set(ctl.known.stale.get() || macros);
+            if !unverified && !ctl.known.forgets() {
+                ctl.show_saved(format!("Saved to {}.", ctl.name()));
+            }
             ctl.update_chrome();
             if unverified {
                 // Also if `next` goes on with another page: read what it really holds.
                 ctl.known.stale.set(true);
                 let done = if ctl.known.forgets() { "Sent to the controller" } else { "Saved" };
                 ctl.toast(&format!("{done}, but reading the controller back did not confirm every value."));
-            } else if !ctl.known.forgets() {
-                ctl.show_saved(format!("Saved to {}.", ctl.name()));
             }
             next(ctl);
             if unverified {
@@ -1527,37 +1590,8 @@ impl DeviceView {
     ) -> DeviceView {
         let stack = gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).build();
         let banner = adw::Banner::builder().use_markup(true).build();
-        let busy_bar = gtk::ProgressBar::builder().valign(gtk::Align::Center).width_request(160).build();
-        let spinner = gtk::Spinner::builder().spinning(true).visible(false).build();
-        let status_icon = gtk::Image::builder().visible(false).build();
-        let status = gtk::Label::builder()
-            .xalign(0.0)
-            .hexpand(true)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .accessible_role(gtk::AccessibleRole::Status)
-            .build();
         let revert_btn = gtk::Button::with_label("Revert");
         let apply_btn = gtk::Button::builder().label("Apply").css_classes(["suggested-action"]).build();
-        let buttons = gtk::Box::builder().spacing(8).build();
-        buttons.append(&revert_btn);
-        buttons.append(&apply_btn);
-        // Homogeneous: the bar is as high as its tallest state (the buttons) in every state.
-        let status_end = gtk::Stack::builder()
-            .transition_type(gtk::StackTransitionType::Crossfade)
-            .hhomogeneous(false)
-            .vhomogeneous(true)
-            .build();
-        status_end.add_named(&gtk::Box::new(gtk::Orientation::Horizontal, 0), Some("none"));
-        status_end.add_named(&busy_bar, Some("busy"));
-        status_end.add_named(&buttons, Some("unsaved"));
-        let status_inner =
-            gtk::Box::builder().spacing(8).margin_top(8).margin_bottom(8).margin_start(12).margin_end(12).build();
-        status_inner.append(&spinner);
-        status_inner.append(&status_icon);
-        status_inner.append(&status);
-        status_inner.append(&status_end);
-        status_inner.add_css_class("toolbar");
-
         let content_area = gtk::Box::new(gtk::Orientation::Vertical, 0);
         content_area.set_vexpand(true);
         content_area.append(&stack);
@@ -1565,6 +1599,7 @@ impl DeviceView {
 
         let is_device = matches!(target, Target::Controller);
         let is_file = matches!(target, Target::File(_));
+        let bar = StatusBar::new(&revert_btn, &apply_btn, !is_device);
         let (strip, heading) = build_heading(is_file);
         strip.set_visible(!is_device);
         let header = adw::HeaderBar::new();
@@ -1572,7 +1607,7 @@ impl DeviceView {
         toolbar.add_top_bar(&header);
         toolbar.add_top_bar(&banner);
         toolbar.add_top_bar(&strip);
-        toolbar.add_bottom_bar(&status_inner);
+        toolbar.add_bottom_bar(&bar.root);
         // Raised: the status bar stands out from the page like the header bar does.
         toolbar.set_bottom_bar_style(adw::ToolbarStyle::Raised);
         toolbar.set_content(Some(&content_area));
@@ -1611,11 +1646,11 @@ impl DeviceView {
             busy: Cell::new(false),
             saved_macro: Cell::new(None),
             quiet: Cell::new(None),
-            status,
-            status_icon,
-            status_spinner: spinner,
-            status_end,
-            busy_text: RefCell::new(String::new()),
+            bar,
+            slow: Cell::new(false),
+            busy_gen: Cell::new(0),
+            progress_since: Cell::new(None),
+            activity: RefCell::default(),
             device_info: RefCell::new((String::new(), String::new())),
             cur_dirty: Cell::new(false),
             recently_saved: Cell::new(false),
@@ -1626,7 +1661,6 @@ impl DeviceView {
             load_error: RefCell::new(None),
             current: RefCell::new(sections[0].key),
             banner,
-            busy_bar,
             content_area,
             stack: stack.clone(),
             heading,
@@ -1659,6 +1693,8 @@ impl DeviceView {
         if let Some(b) = &put {
             strip.append(b);
         }
+
+        block_input(&ctl);
 
         // Chrome handlers
         {
@@ -1811,6 +1847,15 @@ impl DeviceView {
         if let Some(b) = &put {
             bp.add_setter(b, "halign", Some(&gtk::Align::Start.to_value()));
         }
+        ctl.bar.two_lines(&bp);
+        // The last one that fits applies.
+        let two_lines = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            1100.0,
+            adw::LengthUnit::Sp,
+        ));
+        ctl.bar.two_lines(&two_lines);
+        bin.add_breakpoint(two_lines);
         bin.add_breakpoint(bp);
         bin.set_child(Some(&split));
         let nav_page = adw::NavigationPage::builder()
@@ -1824,7 +1869,8 @@ impl DeviceView {
                 let (Some(c), Some(page)) = (c.upgrade(), page.upgrade()) else { return };
                 page.set_can_pop(!c.any_dirty() && !c.busy.get());
                 if let Some(b) = &put {
-                    b.set_sensitive(c.can_put());
+                    // Grey while a request runs only if that lasts, like the page.
+                    b.set_sensitive(c.can_put() || c.busy.get() && !c.slow.get() && c.connected.get());
                     b.set_tooltip_text(Some(pages::put_tooltip(c.connected.get())));
                 }
             }));
@@ -1893,6 +1939,25 @@ impl DeviceView {
     pub fn has_unsaved(&self) -> bool {
         self.ctl.any_dirty()
     }
+}
+
+/// While a request runs, the page takes no clicks and keys (see [`Ctl::locked`]). Making it insensitive
+/// would do that too, but turns it grey and takes the focus, also for a tenth of a second.
+fn block_input(ctl: &Rc<Ctl>) {
+    use gtk::gdk::EventType as E;
+    let input = gtk::EventControllerLegacy::new();
+    input.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let c = Rc::downgrade(ctl);
+    input.connect_event(move |_, event| {
+        // Releases pass, or a button or slider would stay pressed.
+        let starts = matches!(event.event_type(), E::ButtonPress | E::KeyPress | E::TouchBegin | E::Scroll);
+        if starts && c.upgrade().is_some_and(|c| c.locked()) {
+            glib::Propagation::Stop
+        } else {
+            glib::Propagation::Proceed
+        }
+    });
+    ctl.content_area.add_controller(input);
 }
 
 /// The heading over the pages of a profile: its name and where it is stored. A profile that is not
@@ -2090,19 +2155,30 @@ mod tests {
         assert!(!shows_apply(false, true, true), "nothing left to save");
     }
 
-    /// The bar shows one state at a time. A running write outranks everything (the page is locked),
-    /// unsaved edits outrank the "Saved" note (Apply must stay reachable), and the note only
-    /// replaces the idle line. "Saved" while the controller would still forget it is a lie.
+    /// Why: "Saved" while something is not is a lie, and an operation that is done may stay a moment
+    /// to be read, but not over an error or unsaved changes.
     #[test]
-    fn status_bar_priority_is_busy_unsaved_shown_saved_idle() {
-        assert_eq!(status_state(true, true, true, true), Status::Busy);
-        assert_eq!(status_state(false, true, true, true), Status::Unsaved);
-        assert_eq!(status_state(false, false, true, true), Status::Shown);
-        assert_eq!(status_state(false, false, false, true), Status::Saved);
-        assert_eq!(status_state(false, false, false, false), Status::Idle);
+    fn what_is_not_saved_wins_over_what_is_done() {
+        assert_eq!(status_state(true, true, true, true, true, true), Status::Running);
+        assert_eq!(status_state(false, true, true, true, true, true), Status::Failed);
+        assert_eq!(status_state(false, false, true, true, true, true), Status::Unsaved);
+        assert_eq!(status_state(false, false, false, true, true, true), Status::Pending);
+        assert_eq!(status_state(false, false, false, false, true, true), Status::Running);
+        assert_eq!(status_state(false, false, false, false, false, true), Status::Saved);
+        assert_eq!(status_state(false, false, false, false, false, false), Status::Nothing);
     }
 
-    /// An unknown battery or connection leaves no dangling separator in the idle line.
+    /// Only what takes seconds is named; a setting is not, however slow the controller is.
+    #[test]
+    fn long_operations_are_named() {
+        for c in [commands::reset(), commands::macro_delete(0, 1), commands::profile_set(0, &model::default_slot(0))] {
+            assert!(has_steps(&[c]));
+        }
+        let short = [commands::profile_get_all(), commands::macro_read(0, 1), commands::settings_commit()];
+        assert!(!has_steps(&short));
+    }
+
+    /// An unknown battery or connection leaves no dangling separator in the status bar.
     #[test]
     fn firmware_page_names_the_installed_version() {
         assert!(firmware_text(Some("1.10")).starts_with("Installed version: 1.10"));
@@ -2111,12 +2187,12 @@ mod tests {
     }
 
     #[test]
-    fn idle_line_skips_unknown_parts() {
+    fn info_line_skips_unknown_parts() {
         assert_eq!(
-            idle_line(&["Profile 1 active", "2.4 GHz dongle", "Battery 61%"]),
+            info_line(&["Profile 1 active", "2.4 GHz dongle", "Battery 61%"]),
             "Profile 1 active \u{b7} 2.4 GHz dongle \u{b7} Battery 61%"
         );
-        assert_eq!(idle_line(&["", "USB cable", ""]), "USB cable");
+        assert_eq!(info_line(&["", "USB cable", ""]), "USB cable");
     }
 
     /// After Apply on Buttons (its flag is cleared first) the reload must not overwrite the

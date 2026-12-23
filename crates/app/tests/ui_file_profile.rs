@@ -38,14 +38,14 @@ fn a_profile_on_this_computer_never_writes_to_the_controller() {
     app.section("lighting");
     let effect = app.find::<adw::ComboRow>(|r| r.title() == "Effect to preview").expect("the preview");
     effect.set_selected(if effect.selected() == 0 { 1 } else { 0 });
-    pump(1000);
+    pump(2000);
     assert_eq!(file(), saved, "the effect is no part of the profile");
     effect.set_selected(2); // Custom shows no picture, but these are no lights of the controller either
     pump(300);
     assert!(app.shows("Preview only."));
     let s = app.find::<gtk::Scale>(|s| s.adjustment().upper() == 255.0).expect("brightness");
     s.set_value(40.0);
-    pump(1500);
+    pump(2200);
     assert_ne!(file(), saved, "the brightness is");
     // The picture follows a drag on a color wheel, not only its end; nobody else could show the color.
     effect.set_selected(0);
@@ -59,10 +59,10 @@ fn a_profile_on_this_computer_never_writes_to_the_controller() {
     let before = colors(file());
     wheel.emit_by_name::<()>("drag-begin", &[&82.0, &82.0]);
     wheel.emit_by_name::<()>("drag-update", &[&-80.0, &0.0]);
-    pump(1500);
+    pump(2200);
     assert_ne!(colors(file()), before, "still held");
     wheel.emit_by_name::<()>("drag-end", &[&-80.0, &0.0]);
-    pump(1000);
+    pump(2200);
     assert_eq!(app.controller(), controller, "the controller was not written");
 
     // Putting it on the controller: unsaved edits first go to the file, a used slot asks before it is

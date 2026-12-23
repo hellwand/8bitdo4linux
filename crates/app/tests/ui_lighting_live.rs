@@ -83,6 +83,7 @@ fn saving_neither_takes_the_focus_nor_drops_later_changes() {
     let get = |slot| client::request(&path, 1, &commands::profile_get(slot), &mut |_| {}).unwrap()["profile"].clone();
     let state = client::request(&path, 1, &["status".into()], &mut |_| {}).unwrap();
     adw::init().unwrap();
+    gtk::Settings::default().unwrap().set_gtk_enable_animations(false); // a cross-fade shows two texts
     let app = adw::Application::builder().application_id("test.leave").build();
     app.register(gtk::gio::Cancellable::NONE).unwrap();
     let win = adw::ApplicationWindow::builder().application(&app).default_width(1200).default_height(800).build();
@@ -155,8 +156,8 @@ fn saving_neither_takes_the_focus_nor_drops_later_changes() {
             scale.set_value(200.0);
         }
         kept &= focused() && scale.is_sensitive();
-        for t in ["not saved yet", "Saved to the controller."] {
-            if texts.last() != Some(&t) && has_text(win.upcast_ref(), t) {
+        for t in ["Not saved yet", "Saved to the controller."] {
+            if !back && texts.last() != Some(&t) && has_text(win.upcast_ref(), t) {
                 texts.push(t);
             }
         }
@@ -230,7 +231,7 @@ fn saving_neither_takes_the_focus_nor_drops_later_changes() {
     pump(1500);
     let held = ring() == first;
     gesture.emit_by_name::<()>("drag-end", &[&-80.0, &0.0]);
-    pump(1500);
+    pump(2500);
     let released = ring() != first;
     mock.kill().unwrap();
     mock.wait().unwrap();
@@ -244,7 +245,7 @@ fn saving_neither_takes_the_focus_nor_drops_later_changes() {
     assert!(kept, "the slider lost the focus or was locked");
     assert_eq!(saves, 2, "one write per change and no reading in between");
     assert_eq!(commits, 1, "one flash commit for both");
-    assert_eq!(texts, ["not saved yet", "Saved to the controller."], "says honestly when it is saved");
+    assert_eq!(texts, ["Not saved yet", "Saved to the controller."], "says honestly when it is saved");
     let shown = serde_json::from_value(stored.clone()).unwrap();
     assert_ne!(stored, before);
     assert_eq!(eightbitdo4linux_app::model::Lighting::of(&shown).brightness(), 200, "the later change arrived");

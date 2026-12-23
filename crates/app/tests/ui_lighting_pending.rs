@@ -30,18 +30,18 @@ fn lighting_of_a_closed_profile_is_still_saved_once() {
 
     brightness(&app).set_value(40.0);
     pump(500);
-    assert!(app.shows("On the controller, but not saved yet"));
+    assert!(app.shows("Not saved yet"));
     app.back();
     assert!(app.dialogs().is_empty());
-    assert!(app.shows("not saved yet"), "the controller's page says it too");
+    assert!(app.shows("Not saved yet"), "the controller's page says it too");
 
     // Its own lighting goes to its file only, and it says nothing about the controller's.
     app.open("Fighting");
     let slots = || [0, 1].map(|i| app.stored(i));
     let controller = slots();
     brightness(&app).set_value(90.0);
-    pump(800);
-    assert!(!app.shows("not saved yet"));
+    pump(1900);
+    assert!(!app.shows("Not saved yet"));
     assert!(app.shows("Saved to Fighting on this computer."));
     assert_eq!(slots(), controller);
     pump(5000);

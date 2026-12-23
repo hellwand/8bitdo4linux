@@ -27,7 +27,7 @@ fn nothing_can_be_clicked_while_the_flash_is_written() {
     app.open("Fighting");
     assert!(app.put_button().is_sensitive());
     app.put(2);
-    pump(500);
+    pump(800);
     assert!(app.shows("Only on this computer"), "still writing");
     assert!(!app.put_button().is_sensitive());
     pump(18000);

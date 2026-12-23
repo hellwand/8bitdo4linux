@@ -2162,7 +2162,8 @@ pub fn put_button(ctl: &Rc<Ctl>) -> gtk::MenuButton {
         let entries = slots.map(|(slot, title)| {
             let c = Rc::downgrade(&c);
             entry(title, move || {
-                let Some(c) = c.upgrade() else { return };
+                // `save_all` would wait for a running request and then write a second time.
+                let Some(c) = c.upgrade().filter(|c| c.can_put()) else { return };
                 c.save_all(move |c| {
                     let Some(e) = c.entry() else { return };
                     put_on(c, &e, slot, move |c| {

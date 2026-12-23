@@ -123,7 +123,9 @@ factory commands.
 controllers and, per controller, edits the three profiles: button mapping (click a button on the
 controller picture), sticks and triggers, vibration, lighting, motion control and macros. It can also calibrate sticks and triggers, test vibration and reset
 the controller. Settings pages are edited locally and written with **Apply** (or dropped with
-**Revert**); a dot in the sidebar marks unsaved changes.
+**Revert**); a dot in the sidebar marks unsaved changes. The bar at the bottom shows the controller's
+state on the left and next to it what is not saved yet, was just saved or could not be saved. Only what
+takes longer than half a second shows a thin progress line on its upper edge.
 
 A controller opens with its profiles. Opening one makes it the active profile and shows its pages. That
 needs no flash write and lasts until power-off, unless something is saved meanwhile: every save, also
