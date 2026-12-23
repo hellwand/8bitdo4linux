@@ -254,6 +254,7 @@ fn start(ctl: &Rc<Ctl>, plan: Restore, lost: Vec<Kept>, seen: Vec<Value>) {
                 let why = error.unwrap_or_else(|| "Reading back showed something else than was written.".to_owned());
                 let parts = [
                     ("Restored", &o.done),
+                    ("Empty, or still as before", &o.unsure),
                     ("Not complete: empty, or with incomplete macros", &o.broken),
                     ("Still as before", &o.untouched),
                 ];

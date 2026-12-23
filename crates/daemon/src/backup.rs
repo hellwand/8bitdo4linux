@@ -215,6 +215,7 @@ pub fn restore(socket: &Path, a: RestoreArgs) -> Result<(), String> {
     let reason = error.unwrap_or_else(|| "reading back showed something else than was written".into());
     let parts = [
         ("restored", &o.done),
+        ("empty, or still as before", &o.unsure),
         ("NOT complete (empty, or with incomplete macros)", &o.broken),
         ("still as before", &o.untouched),
     ];

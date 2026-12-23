@@ -1356,13 +1356,19 @@ fn a_restore_that_breaks_off_anywhere_leaves_no_half_profile_that_looks_whole() 
                     want.macros.marker = bare.macros.marker;
                     want == bare
                 };
-                let k = [&old, &file].into_iter().filter_map(|b| b.slots[s].as_ref()).find(is);
+                let unsure = o.unsure.contains(&s);
+                let k = [&old, &file]
+                    .into_iter()
+                    .take(if unsure { 1 } else { 2 })
+                    .filter_map(|b| b.slots[s].as_ref())
+                    .find(is);
                 let k = k.unwrap_or_else(|| panic!("{at}: a mixture"));
                 for (j, want) in k.steps.iter().enumerate() {
                     let r = &slot.macros.records[j];
                     if want.is_empty() {
                         assert!(!r.is_used() && !r.is_incomplete(), "{at}: macro {j} of nowhere");
                     } else if r.is_incomplete() {
+                        assert!(!unsure, "{at}: macro {j} is not as before");
                         incomplete += 1;
                     } else {
                         assert_eq!(usize::from(r.max_steps), want.len(), "{at}: macro {j} is gone unnoticed");

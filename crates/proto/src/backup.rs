@@ -322,6 +322,8 @@ impl Backup {
 pub struct Outcome {
     /// Slots that hold what is in the backup now. Those that did already are in none of the lists.
     pub done: Vec<usize>,
+    /// Slots whose first command failed: as before, or empty.
+    pub unsure: Vec<usize>,
     /// Slots that were begun: empty, or with macros that are shown as incomplete.
     pub broken: Vec<usize>,
     /// Slots that still hold what they did.
@@ -413,6 +415,8 @@ impl Restore {
             let own = || (0..self.of.len()).filter(|i| self.of[*i] == Some(n));
             let list = if own().all(|i| replies.get(i).is_some_and(good)) {
                 &mut o.done
+            } else if own().next().is_some_and(|i| replies.get(i) == Some(&None)) {
+                &mut o.unsure
             } else if own().any(|i| i < replies.len()) {
                 &mut o.broken
             } else {

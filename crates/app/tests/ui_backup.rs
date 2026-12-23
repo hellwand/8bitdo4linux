@@ -111,6 +111,16 @@ fn the_whole_controller_is_saved_and_restored() {
     assert_eq!(app.controller(), now);
     assert!(library::list(&library::dir()).0.is_empty(), "no copy of what is not lost");
 
+    // The first profile is refused: nobody knows whether some of it got through.
+    app.click("Restore\u{2026}");
+    choose(&file);
+    mock(&app, &["mock", "cut", "1"]);
+    app.answer("go");
+    let text = app.answer("close");
+    assert!(text.contains("\nEmpty, or still as before: profile 1\nStill as before: profile 2, profile 3\n"), "{text}");
+    mock(&app, &["mock", "cut", "off"]);
+    pump(1500);
+
     // It breaks off at the second macro of the first profile.
     app.click("Restore\u{2026}");
     choose(&file);

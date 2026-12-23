@@ -170,9 +170,12 @@ fn an_interrupted_restore_says_what_is_done_and_can_be_repeated() {
         // None; slot 0 twice, two macros; slot 1 twice; slot 2 deleted; the effect; the active one.
         let (slots, broken) = match n {
             0 => ("slot 0, 1, 2: still as before", None),
-            1..5 => ("slot 1, 2: still as before", Some(0)),
-            5 | 6 => ("slot 0: restored", Some(1)),
-            7 => ("slot 0, 1: restored", Some(2)),
+            // The first command for a slot was refused: it can also have got through halfway.
+            1 => ("slot 0: empty, or still as before\n  slot 1, 2: still as before", None),
+            2..5 => ("slot 1, 2: still as before", Some(0)),
+            5 => ("slot 0: restored\n  slot 1: empty, or still as before", None),
+            6 => ("slot 0: restored", Some(1)),
+            7 => ("slot 0, 1: restored\n  slot 2: empty, or still as before", None),
             _ => ("slot 0, 1, 2: restored", None),
         };
         assert!(text.contains(slots) && text.contains("again to repair it"), "{n}: {text}");

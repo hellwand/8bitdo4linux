@@ -227,16 +227,18 @@ fn a_profile_never_looks_finished_before_it_is() {
         let mut replies = vec![Some(&yes); n];
         replies.push(last);
         let o = r.outcome(&replies);
-        (o.done, o.broken, o.untouched, o.complete)
+        (o.done, o.unsure, o.broken, o.untouched, o.complete)
     };
-    assert_eq!(after(0, None), (vec![], vec![], vec![0, 1], false));
-    for n in 1..5 {
-        assert_eq!(after(n, None), (vec![], vec![0], vec![1], false), "{n}");
+    assert_eq!(after(0, None), (vec![], vec![], vec![], vec![0, 1], false));
+    // The first command for a slot may have been refused, or have emptied it already.
+    assert_eq!(after(1, None), (vec![], vec![0], vec![], vec![1], false));
+    for n in 2..5 {
+        assert_eq!(after(n, None), (vec![], vec![], vec![0], vec![1], false), "{n}");
     }
-    assert_eq!(after(5, None), (vec![0], vec![1], vec![], false));
-    assert_eq!(after(7, None), (vec![0, 1], vec![], vec![], false));
-    assert_eq!(after(7, Some(&yes)), (vec![0, 1], vec![], vec![], true));
-    assert_eq!(after(7, Some(&no)), (vec![0, 1], vec![], vec![], false));
+    assert_eq!(after(5, None), (vec![0], vec![1], vec![], vec![], false));
+    assert_eq!(after(7, None), (vec![0, 1], vec![], vec![], vec![], false));
+    assert_eq!(after(7, Some(&yes)), (vec![0, 1], vec![], vec![], vec![], true));
+    assert_eq!(after(7, Some(&no)), (vec![0, 1], vec![], vec![], vec![], false));
 }
 
 /// Restoring again after an interruption writes only what is missing: no flash writes for the rest.
