@@ -18,8 +18,8 @@ All notable changes to this project are documented in this file. The format foll
   does (the controller stores no separate brightness).
   Like the vendor app, the page saves each change by itself right after it (no Apply), so the
   controller shows it at once.
-  Every color button opens a color wheel with the vendor app's seven pure colors as presets: the
-  GTK palette mixes in other channels, which the lights show as pale tints.
+  Each color has its own color wheel on the page, with the vendor app's seven pure colors as
+  presets: the GTK palette mixes in other channels, which the lights show as pale tints.
 
 ### Fixed
 

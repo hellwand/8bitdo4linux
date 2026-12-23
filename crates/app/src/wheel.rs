@@ -1,4 +1,4 @@
-//! A colour button for LED colours: it opens a colour wheel (hue around, saturation towards the
+//! A colour picker for LED colours, shown on the page: a colour wheel (hue around, saturation towards the
 //! edge) and the vendor app's pure presets. The wheel picks full-brightness colours only: the
 //! lights mix red, green and blue additively, and how bright they shine is the Brightness slider's
 //! job (see `model::Lighting::brightness`).
@@ -52,8 +52,8 @@ pub fn rgb_to_hs((r, g, b): Rgb) -> (f64, f64) {
 const SIZE: i32 = 200;
 
 pub struct ColourPick {
-    pub button: gtk::MenuButton,
-    swatch: gtk::DrawingArea,
+    /// The wheel and the presets, as a card.
+    pub panel: gtk::Box,
     wheel: gtk::DrawingArea,
     rgb: Cell<Rgb>,
     /// Shown while dragging, committed on release.
@@ -65,14 +65,13 @@ pub struct ColourPick {
 
 impl ColourPick {
     pub fn new(name: &str) -> Rc<ColourPick> {
-        let swatch = gtk::DrawingArea::builder().content_width(36).content_height(20).build();
-        let button = gtk::MenuButton::builder().child(&swatch).valign(gtk::Align::Center).tooltip_text(name).build();
-        button.update_property(&[gtk::accessible::Property::Label(name)]);
-        let wheel = gtk::DrawingArea::builder().content_width(SIZE).content_height(SIZE).build();
-        wheel.update_property(&[gtk::accessible::Property::Label("Color wheel")]);
+        let wheel =
+            gtk::DrawingArea::builder().content_width(SIZE).content_height(SIZE).halign(gtk::Align::Center).build();
+        wheel.update_property(&[gtk::accessible::Property::Label(&format!("{name}: color wheel"))]);
+        let panel =
+            gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).css_classes(["card"]).build();
         let pick = Rc::new(ColourPick {
-            button,
-            swatch,
+            panel,
             wheel,
             rgb: Cell::new((255, 255, 255)),
             preview: Cell::new(None),
@@ -80,22 +79,14 @@ impl ColourPick {
             on_set: RefCell::new(None),
         });
 
-        let w = Rc::downgrade(&pick);
-        pick.swatch.set_draw_func(move |_, cr, width, height| {
-            let Some(p) = w.upgrade() else { return };
-            let (r, g, b) = p.preview.get().unwrap_or(p.rgb.get());
-            rounded(cr, 0.5, 0.5, f64::from(width) - 1.0, f64::from(height) - 1.0, 4.0);
-            cr.set_source_rgb(f64::from(r) / 255.0, f64::from(g) / 255.0, f64::from(b) / 255.0);
-            let _ = cr.fill_preserve();
-            cr.set_source_rgba(0.5, 0.5, 0.5, 0.5);
-            cr.set_line_width(1.0);
-            let _ = cr.stroke();
-        });
-
         let image = wheel_image();
         let w = Rc::downgrade(&pick);
-        pick.wheel.set_draw_func(move |_, cr, _, _| {
+        pick.wheel.set_draw_func(move |area, cr, _, _| {
             let Some(p) = w.upgrade() else { return };
+            // Custom drawing does not fade with the widget: dim it by hand while insensitive.
+            if !area.is_sensitive() {
+                cr.push_group();
+            }
             if let Some(img) = &image {
                 let _ = cr.set_source_surface(img, 0.0, 0.0);
                 let _ = cr.paint();
@@ -109,6 +100,10 @@ impl ColourPick {
             cr.set_source_rgb(0.0, 0.0, 0.0);
             cr.set_line_width(1.0);
             let _ = cr.stroke();
+            if !area.is_sensitive() {
+                let _ = cr.pop_group_to_source();
+                let _ = cr.paint_with_alpha(0.35);
+            }
         });
 
         let drag = gtk::GestureDrag::new();
@@ -136,7 +131,7 @@ impl ColourPick {
         });
         pick.wheel.add_controller(drag);
 
-        let presets = gtk::Box::builder().spacing(4).halign(gtk::Align::Center).build();
+        let presets = gtk::Box::builder().spacing(4).halign(gtk::Align::Center).margin_bottom(10).build();
         for (rgb, name) in crate::model::LED_PRESETS {
             let dot = gtk::DrawingArea::builder().content_width(18).content_height(18).build();
             dot.set_draw_func(move |_, cr, w, h| {
@@ -155,18 +150,9 @@ impl ColourPick {
             });
             presets.append(&b);
         }
-        let content = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(10)
-            .margin_top(8)
-            .margin_bottom(8)
-            .margin_start(8)
-            .margin_end(8)
-            .build();
-        content.append(&pick.wheel);
-        content.append(&gtk::Label::builder().label("Pure colors").css_classes(["caption", "dim-label"]).build());
-        content.append(&presets);
-        pick.button.set_popover(Some(&gtk::Popover::builder().child(&content).build()));
+        pick.wheel.set_margin_top(14);
+        pick.panel.append(&pick.wheel);
+        pick.panel.append(&presets);
         pick
     }
 
@@ -177,14 +163,12 @@ impl ColourPick {
         let h = (dy.atan2(dx) / (2.0 * PI)).rem_euclid(1.0);
         self.preview.set(Some(hs_to_rgb(h, s)));
         self.wheel.queue_draw();
-        self.swatch.queue_draw();
     }
 
     /// Sets the colour; `user` tells the change hook whether the user made the change.
     pub fn set(&self, rgb: Rgb, user: bool) {
         self.rgb.set(rgb);
         self.wheel.queue_draw();
-        self.swatch.queue_draw();
         if let Some(f) = self.on_set.borrow().as_ref() {
             f(rgb, user);
         }
@@ -229,15 +213,6 @@ fn wheel_image() -> Option<gtk::cairo::ImageSurface> {
         }
     }
     Some(img)
-}
-
-fn rounded(cr: &gtk::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
-    cr.new_sub_path();
-    cr.arc(x + w - r, y + r, r, -PI / 2.0, 0.0);
-    cr.arc(x + w - r, y + h - r, r, 0.0, PI / 2.0);
-    cr.arc(x + r, y + h - r, r, PI / 2.0, PI);
-    cr.arc(x + r, y + r, r, PI, 3.0 * PI / 2.0);
-    cr.close_path();
 }
 
 #[cfg(test)]
