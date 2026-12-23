@@ -581,7 +581,9 @@ pub fn input_event(t: f64) -> Value {
     json!({"event": "input", "device": DEVICE_ID, "connected": true,
         "left": [r3(0.55 * (t * 0.7).cos()), r3(0.55 * (t * 0.7).sin())],
         "right": [r3(0.05 + 0.02 * (t * 0.31).sin()), r3(-0.04 + 0.015 * (t * 0.23).cos())],
-        "lt": r3(0.35 + 0.3 * (t * 0.5).sin()), "rt": 0.0})
+        "lt": r3(0.35 + 0.3 * (t * 0.5).sin()), "rt": 0.0,
+        // A tap on A every second, for recording macros.
+        "buttons": if t.fract() < 0.2 { json!(["A"]) } else { json!([]) }, "ms": (t * 1000.0) as u64})
 }
 
 /// Streams [`input_event`] to `out` until `stop` is set or the client is gone.

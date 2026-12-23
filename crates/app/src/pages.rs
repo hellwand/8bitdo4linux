@@ -4,6 +4,7 @@ use crate::art::{Art, Pick, View};
 use crate::client::RpcError;
 use crate::commands;
 use crate::device::{CURRENT_SLOT, Ctl, EditPage, plain_row};
+use crate::macro_editor::{self, Draft};
 use crate::model::{self, MotionSettings, StickRanges};
 use adw::prelude::*;
 use eightbitdo_proto::macros::MacroFile;
@@ -33,7 +34,7 @@ pub fn build(ctl: &Rc<Ctl>) -> Vec<(&'static str, gtk::Widget)> {
 // ---------------------------------------------------------------------------------------------
 // Widget helpers
 
-fn group(title: &str, description: &str) -> adw::PreferencesGroup {
+pub fn group(title: &str, description: &str) -> adw::PreferencesGroup {
     let g = adw::PreferencesGroup::builder().title(title).build();
     if !description.is_empty() {
         g.set_description(Some(description));
@@ -45,7 +46,7 @@ fn switch_row(title: &str, subtitle: &str) -> adw::SwitchRow {
     adw::SwitchRow::builder().title(title).subtitle(subtitle).use_markup(false).build()
 }
 
-fn combo_row(title: &str, subtitle: &str, items: &[&str]) -> adw::ComboRow {
+pub fn combo_row(title: &str, subtitle: &str, items: &[&str]) -> adw::ComboRow {
     let m = gtk::StringList::new(items);
     adw::ComboRow::builder().title(title).subtitle(subtitle).use_markup(false).model(&m).build()
 }
@@ -261,7 +262,7 @@ fn columns_from(min_sp: f64, left: &[&gtk::Widget], right: &[&gtk::Widget]) -> g
     bin.upcast()
 }
 
-fn flat_button(icon: &str, tooltip: &str) -> gtk::Button {
+pub fn flat_button(icon: &str, tooltip: &str) -> gtk::Button {
     let b = gtk::Button::builder()
         .icon_name(icon)
         .tooltip_text(tooltip)
@@ -2036,23 +2037,29 @@ fn copy_dialog(ctl: &Rc<Ctl>, src: usize) {
 
 fn macros(ctl: &Rc<Ctl>) -> gtk::Widget {
     let g = group("Macros in this profile", "A macro replays recorded presses when its button is pressed.");
-    let g2 = group(
-        "Import a macro",
-        "Import a macro file (.ini) that the 8BitDo Ultimate Software saved on Windows. Recording macros is not available here.",
-    );
-    let upload = plain_row("Import macro file", "Choose a file, a name and the button that starts it.");
-    let btn = gtk::Button::builder().label("Choose File\u{2026}").valign(gtk::Align::Center).build();
-    upload.add_suffix(&btn);
-    upload.set_activatable_widget(Some(&btn));
-    g2.add(&upload);
-    {
+    let g2 = group("Add a macro", "A profile holds up to four macros.");
+    let action = |title: &str, subtitle: &str, label: &str, run: fn(&Rc<Ctl>)| {
+        let row = plain_row(title, subtitle);
+        let btn = gtk::Button::builder().label(label).valign(gtk::Align::Center).build();
+        row.add_suffix(&btn);
+        row.set_activatable_widget(Some(&btn));
+        g2.add(&row);
         let c = Rc::downgrade(ctl);
         btn.connect_clicked(move |_| {
-            if let Some(c) = c.upgrade() {
-                choose_macro_file(&c);
+            if let Some(c) = c.upgrade().filter(guarded) {
+                run(&c);
             }
         });
-    }
+    };
+    action("New macro", "Record it from the controller or build it step by step.", "Create\u{2026}", |c| {
+        macro_editor::open(c, Draft::new_macro());
+    });
+    action(
+        "Import macro file",
+        "A macro file (.ini) saved here or by the 8BitDo Ultimate Software on Windows.",
+        "Choose File\u{2026}",
+        choose_macro_file,
+    );
     let shown: Rc<RefCell<Vec<adw::ActionRow>>> = Rc::default();
     let empty = plain_row("No macros", "Nothing is bound in this profile yet.");
     empty.add_css_class("dim-label");
@@ -2070,13 +2077,27 @@ fn macros(ctl: &Rc<Ctl>) -> gtk::Widget {
             let row = plain_row(
                 &name,
                 &format!(
-                    "{} steps \u{b7} starts with {} \u{b7} repeats {}\u{d7}",
-                    r.max_steps,
+                    "{} \u{b7} starts with {} \u{b7} repeats {}\u{d7}",
+                    if r.max_steps == 1 { "1 step".to_owned() } else { format!("{} steps", r.max_steps) },
                     model::output_label(r.key_map),
                     r.cycles_num.max(1)
                 ),
             );
-            row.add_prefix(&gtk::Image::from_icon_name("media-playlist-repeat-symbolic"));
+            let buttons = [
+                ("document-edit-symbolic", "Edit the macro", edit_macro as fn(&Rc<Ctl>, usize)),
+                ("document-save-symbolic", "Save the macro as a file", export_macro),
+                ("user-trash-symbolic", "Delete the macro", delete_macro),
+            ];
+            for (icon, tip, run) in buttons {
+                let b = flat_button(icon, tip);
+                row.add_suffix(&b);
+                let c = Rc::downgrade(ctl);
+                b.connect_clicked(move |_| {
+                    if let Some(c) = c.upgrade().filter(guarded) {
+                        run(&c, i);
+                    }
+                });
+            }
             g.add(&row);
             shown.borrow_mut().push(row);
         }
@@ -2084,9 +2105,75 @@ fn macros(ctl: &Rc<Ctl>) -> gtk::Widget {
     columns(&[g_list.upcast_ref()], &[g2.upcast_ref()])
 }
 
+/// Reads macro `index` of the edited profile (its steps are not part of the profile) for `then`.
+fn read_macro(ctl: &Rc<Ctl>, index: usize, then: impl FnOnce(&Rc<Ctl>, Draft) + 'static) {
+    let cmds = vec![commands::macro_read(ctl.slot.get(), index)];
+    ctl.run("Reading the macro", cmds, true, move |ctl, res| {
+        let steps = match res.into_iter().next() {
+            Some(Ok(v)) => match commands::parse_macro_steps(&v) {
+                Ok(s) => s,
+                Err(m) => return ctl.toast(&m),
+            },
+            Some(Err(e)) => return ctl.toast_error(&e),
+            None => return,
+        };
+        let Some(r) = ctl.profile.borrow().as_ref().map(|p| p.macros.records[index]) else { return };
+        let draft = Draft {
+            index: Some(index),
+            name: r.name.text().unwrap_or_default(),
+            trigger: Some(r.key_map),
+            file: MacroFile { cycles: r.cycles_num, interval_ms: r.interval_ms, steps },
+        };
+        then(ctl, draft);
+    });
+}
+
+fn edit_macro(ctl: &Rc<Ctl>, index: usize) {
+    read_macro(ctl, index, |ctl, draft| {
+        macro_editor::open(ctl, draft);
+    });
+}
+
+fn export_macro(ctl: &Rc<Ctl>, index: usize) {
+    read_macro(ctl, index, |ctl, draft| {
+        let name = if draft.name.is_empty() { "macro" } else { &draft.name };
+        let dialog = gtk::FileDialog::builder()
+            .title("Save the macro")
+            .initial_name(format!("{}.ini", name.replace('/', "-")))
+            .build();
+        let c = ctl.clone();
+        dialog.save(Some(&ctl.window), gtk::gio::Cancellable::NONE, move |res| {
+            let Ok(file) = res else { return };
+            let Some(path) = file.path() else { return c.toast("Can only save to a local folder.") };
+            match std::fs::write(&path, draft.file.to_ini()) {
+                Ok(()) => c.toast("Macro saved as a file."),
+                Err(err) => c.toast(&format!("Could not save the file: {err}")),
+            }
+        });
+    });
+}
+
+fn delete_macro(ctl: &Rc<Ctl>, index: usize) {
+    let c = ctl.clone();
+    confirm_dialog(
+        ctl,
+        "Delete this macro?",
+        "It is removed from the controller. Save it as a file first if you want to keep it.",
+        "Delete",
+        true,
+        move || {
+            let cmds = vec![commands::macro_delete(c.slot.get(), index)];
+            c.run("Deleting the macro (this takes a few seconds)", cmds, true, |ctl, res| {
+                report(ctl, &res, "Macro deleted.");
+                ctl.load(false);
+            });
+        },
+    );
+}
+
 fn choose_macro_file(ctl: &Rc<Ctl>) {
-    if !guarded(ctl) {
-        return;
+    if macro_editor::free_index(ctl).is_none() {
+        return ctl.toast("This profile already has four macros. Delete one first.");
     }
     let filter = gtk::FileFilter::new();
     filter.set_name(Some("Macro files (.ini)"));
@@ -2106,116 +2193,11 @@ fn choose_macro_file(ctl: &Rc<Ctl>) {
         };
         match MacroFile::parse_ini(&bytes) {
             Ok(m) if m.steps.is_empty() => c.toast("This macro file has no steps."),
-            Ok(m) => upload_dialog(&c, &stem, m),
+            Ok(file) => {
+                let name = stem.chars().take(16).collect();
+                macro_editor::open(&c, Draft { index: None, name, trigger: None, file });
+            }
             Err(e) => c.toast(&format!("This is not a macro file: {e}")),
         }
     });
-}
-
-/// Screenshot helper: the upload dialog for a one-step macro, with `stem` as the file name.
-pub fn upload_dialog_demo(ctl: &Rc<Ctl>, stem: &str) {
-    let step = eightbitdo_proto::macros::MacroStep { ms: 50, keys: 0, trigger: 0, left_joy: 0x7F7F, right_joy: 0x7F7F };
-    upload_dialog(ctl, stem, MacroFile { cycles: 1, interval_ms: 0, steps: vec![step] });
-}
-
-fn upload_dialog(ctl: &Rc<Ctl>, stem: &str, file: MacroFile) {
-    let slot = ctl.slot.get();
-    let slots: Vec<String> = {
-        let prof = ctl.profile.borrow();
-        (0..eightbitdo_proto::profile::MACROS_PER_SLOT)
-            .map(|j| {
-                let used = prof.as_ref().map(model::used_macros).unwrap_or_default().into_iter().find(|(i, _)| *i == j);
-                match used {
-                    Some((_, r)) => format!("Macro {}: {} (replaces it)", j + 1, r.name.text().unwrap_or_default()),
-                    None => format!("Macro {} (free)", j + 1),
-                }
-            })
-            .collect()
-    };
-    let first_free = slots.iter().position(|s| s.ends_with("(free)")).unwrap_or(0);
-    let refs: Vec<&str> = slots.iter().map(String::as_str).collect();
-    let name = adw::EntryRow::builder()
-        .title("Name")
-        .use_markup(false)
-        .text(stem.chars().take(16).collect::<String>())
-        .build();
-    let trig_labels = model::output_labels(model::TRIGGER_CHOICES);
-    let trigger = combo_row(
-        "Starts with",
-        "The button that plays the macro.",
-        &trig_labels.iter().map(String::as_str).collect::<Vec<_>>(),
-    );
-    let which = combo_row("Store as", "", &refs);
-    which.set_selected(first_free as u32);
-    let list = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).build();
-    for r in [name.upcast_ref::<gtk::Widget>(), trigger.upcast_ref(), which.upcast_ref()] {
-        list.append(r);
-    }
-    let body = format!(
-        "{} {}, repeats {}\u{d7}. It is stored in profile {}.",
-        file.steps.len(),
-        if file.steps.len() == 1 { "step" } else { "steps" },
-        file.cycles.max(1),
-        slot + 1
-    );
-    let d = adw::MessageDialog::new(Some(&ctl.window), Some("Import macro"), Some(&body));
-    d.set_extra_child(Some(&list));
-    d.add_response("cancel", "Cancel");
-    d.add_response("upload", "Import");
-    d.set_response_appearance("upload", adw::ResponseAppearance::Suggested);
-    d.set_default_response(Some("upload"));
-    d.set_close_response("cancel");
-    // The dialog closes on any response, which would lose the chosen file: Upload stays disabled
-    // until the name is valid, and the entry says why.
-    let check = {
-        let (d, name) = (d.clone(), name.clone());
-        move || {
-            let err = model::macro_name_error(&name.text());
-            d.set_response_enabled("upload", err.is_none());
-            if err.is_some() {
-                name.add_css_class("error");
-            } else {
-                name.remove_css_class("error");
-            }
-            name.set_tooltip_text(err);
-        }
-    };
-    check();
-    name.connect_changed(move |_| check());
-    let c = ctl.clone();
-    d.connect_response(None, move |_, r| {
-        if r != "upload" {
-            return;
-        }
-        let text = name.text().to_string();
-        let trig = model::TRIGGER_CHOICES.get(trigger.selected() as usize).copied().unwrap_or(Output::P1);
-        let up = commands::upload_request(slot as u8, which.selected() as u8, &text, trig, file.clone());
-        // A macro lives in a profile: an empty slot gets its factory-default profile first.
-        let mut cmds = vec![commands::macro_upload(&up)];
-        let empty = !c.list.borrow().as_ref().and_then(|l| l.slots.get(slot)).is_some_and(|s| s.valid);
-        if empty {
-            cmds.insert(0, commands::profile_set(slot, &model::default_slot(slot)));
-        }
-        let first = usize::from(empty);
-        c.run("Importing the macro (this takes a few seconds)", cmds, true, move |ctl, res| {
-            if let Some(e) = res.iter().find_map(|r| r.as_ref().err()) {
-                ctl.toast_error(e);
-                return;
-            }
-            match res.into_iter().nth(first) {
-                Some(Ok(v)) => {
-                    let msg = match commands::parse_macro_uploaded(&v) {
-                        Ok(m) if m.verified => format!("Macro imported ({} steps).", m.steps),
-                        Ok(m) => format!("Macro imported ({} steps), but reading it back did not confirm it.", m.steps),
-                        Err(_) => "Macro imported.".into(),
-                    };
-                    ctl.toast(&msg);
-                    ctl.load(false);
-                }
-                Some(Err(e)) => ctl.toast_error(&e),
-                None => {}
-            }
-        });
-    });
-    d.present();
 }

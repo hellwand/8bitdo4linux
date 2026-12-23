@@ -128,6 +128,16 @@ pub struct InputSample {
     pub right: [f64; 2],
     pub lt: f64,
     pub rt: f64,
+    /// Buttons held down, as bits of a macro step.
+    #[serde(default, rename = "buttons", deserialize_with = "button_keys")]
+    pub keys: u16,
+    /// Time of the change in milliseconds, for differences only.
+    #[serde(default)]
+    pub ms: u64,
+}
+
+fn button_keys<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
+    Vec::<String>::deserialize(d).map(|names| crate::macro_steps::keys_from_names(&names))
 }
 
 pub fn parse_line(line: &str) -> Result<Frame, String> {
@@ -517,9 +527,9 @@ mod tests {
     #[test]
     fn input_events_parse_and_disconnected_is_none() {
         let f = parse_line(
-            r#"{"event":"input","device":"A","connected":true,"left":[0.5,-1.0],"right":[0.0,0.012],"lt":0.2,"rt":1.0}"#,
+            r#"{"event":"input","device":"A","connected":true,"left":[0.5,-1.0],"right":[0.0,0.012],"lt":0.2,"rt":1.0,"buttons":["A","Home"],"ms":77}"#,
         );
-        let want = InputSample { left: [0.5, -1.0], right: [0.0, 0.012], lt: 0.2, rt: 1.0 };
+        let want = InputSample { left: [0.5, -1.0], right: [0.0, 0.012], lt: 0.2, rt: 1.0, keys: 0x1000, ms: 77 };
         assert_eq!(f.unwrap(), Frame::Input(Some(want)));
         assert_eq!(parse_line(r#"{"event":"input","device":"A","connected":false}"#).unwrap(), Frame::Input(None));
     }

@@ -55,7 +55,7 @@ struct Shot {
     /// "menu", "about", "shortcuts", or the app action "quit", "apply", "revert": open/run that before the shot.
     open: Option<String>,
     wizard: Option<String>,
-    /// Render the macro upload dialog with this file name.
+    /// Render the macro editor for a macro with this name.
     macro_stem: Option<String>,
     slot: Option<usize>,
     size: Option<(i32, i32)>,
@@ -478,11 +478,8 @@ impl Ui {
             if let Some(stem) = macro_stem.as_deref()
                 && let Some(p) = ui.page.borrow().as_ref()
             {
-                crate::pages::upload_dialog_demo(&p.view.ctl, stem);
-                *ui.shot_target.borrow_mut() = gtk::Window::list_toplevels()
-                    .into_iter()
-                    .find_map(|w| w.downcast::<adw::MessageDialog>().ok())
-                    .map(|d| d.upcast());
+                *ui.shot_target.borrow_mut() =
+                    crate::macro_editor::open_demo(&p.view.ctl, stem).map(|w| w.upcast::<gtk::Widget>());
             }
             if apply && let Some(p) = ui.page.borrow().as_ref() {
                 p.view.ctl.apply();

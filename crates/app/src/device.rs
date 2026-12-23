@@ -297,7 +297,7 @@ pub struct Ctl {
     pub chrome_listeners: RefCell<Vec<Box<dyn Fn()>>>,
     /// The controller disappeared from the state (set by the window).
     pub gone: Cell<bool>,
-    busy: Cell<bool>,
+    pub busy: Cell<bool>,
     /// The status bar: constant height, its text is a live region.
     status: gtk::Label,
     status_icon: gtk::Image,

@@ -82,7 +82,7 @@ Everyone else gets one `access_denied` error line.
 8bitdo4linux status [--json]      # via the daemon
 8bitdo4linux status --direct      # one raw read of the hidraw, no daemon (root: it must hold the input nodes open)
 8bitdo4linux watch                # state events as JSON lines
-8bitdo4linux input [--device ID]  # live stick (-1..1) and trigger (0..1) positions as JSON lines, max 30/s
+8bitdo4linux input [--device ID]  # live sticks (-1..1), triggers (0..1) and buttons as JSON lines, max 30/s
 8bitdo4linux refresh              # sample now
 8bitdo4linux profile list|active  # slots, names, active slot
 8bitdo4linux profile activate 1|none [--persist]   # switch the active slot (until power-off; --persist saves it to flash)
@@ -91,6 +91,7 @@ Everyone else gets one `access_denied` error line.
 8bitdo4linux settings set 0 '{"sticks":{"left_start":38}}'   # JSON merge patch on a slot
 8bitdo4linux settings led get|dynamic|hotwheel|custom|off
 8bitdo4linux macro upload 0 1 jump P1 jump.ini   # slot index name trigger file; `macro read 0 1`
+8bitdo4linux macro delete 0 1     # slot index
 8bitdo4linux rumble test 128 128 500   # left, right (0-255), ms
 8bitdo4linux calibrate run both    # guided: start, rotate sticks + press triggers, Enter, save
 8bitdo4linux calibrate start sticks|triggers|both; ... calibrate save; ... calibrate abort
@@ -118,8 +119,7 @@ factory commands.
 
 `8bitdo4linux-app` (GTK4 + libadwaita) is a client of the daemon socket. It lists the connected
 controllers and, per controller, edits the three profiles: button mapping (click a button on the
-controller picture), sticks and triggers, vibration, lighting, motion control and macros (import of
-the vendor app's `.ini` files). It can also calibrate sticks and triggers, test vibration and reset
+controller picture), sticks and triggers, vibration, lighting, motion control and macros. It can also calibrate sticks and triggers, test vibration and reset
 the controller. Settings pages are edited locally and written with **Apply** (or dropped with
 **Revert**); a dot in the sidebar marks unsaved changes. A slot that was never written is edited
 from the factory defaults and created ("Profile N") by its first Apply. The lighting
@@ -128,6 +128,11 @@ right away, like the vendor app. The profile library on the Profiles page keeps 
 `~/.local/share/8bitdo4linux/profiles` (one JSON file each, the format of `profile get --json`;
 macros are not kept). The controller picture (front, back and top view; artwork and
 generator in `crates/app/data/art`) lights the profile LEDs as the controller does (profile 2: LEDs 1 and 2).
+
+The macro editor (Macros page) records a macro from the controller or builds it step by step: each
+step holds buttons, triggers and stick directions for a time. Recording keeps the length of every
+press; sticks are recorded in eight directions and triggers as pressed or not. A profile holds four
+macros of up to 200 steps. Macros can be saved as and loaded from the vendor app's `.ini` files.
 
 To try it without hardware or root, run the mock daemon, which keeps a profile set in memory:
 

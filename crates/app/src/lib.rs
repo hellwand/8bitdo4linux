@@ -9,6 +9,8 @@ pub mod device;
 pub mod leds;
 pub mod library;
 pub mod live;
+pub mod macro_editor;
+pub mod macro_steps;
 pub mod menu;
 pub mod model;
 pub mod pages;

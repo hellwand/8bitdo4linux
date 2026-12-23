@@ -577,6 +577,7 @@ impl Wizard {
                 right: [r * 0.9 * a.cos(), r * 0.9 * a.sin()],
                 lt: if full { 1.0 } else { 0.4 },
                 rt: if full { 0.95 } else { 0.0 },
+                ..Default::default()
             };
             self.cov.borrow_mut().feed(&s);
             self.sample.set(Some(s));
@@ -719,7 +720,7 @@ mod tests {
     }
 
     fn sample(left: [f64; 2], right: [f64; 2], lt: f64, rt: f64) -> InputSample {
-        InputSample { left, right, lt, rt }
+        InputSample { left, right, lt, rt, ..Default::default() }
     }
 
     /// Seen on the hardware: in the diagonals both axes report nearly 1.0, a radius of 1.41,
@@ -727,7 +728,7 @@ mod tests {
     #[test]
     fn coverage_stays_on_the_sticks_disc() {
         let mut c = Coverage::default();
-        c.feed(&InputSample { left: [0.98, 0.98], right: [-1.0, -1.0], lt: 0.0, rt: 0.0 });
+        c.feed(&InputSample { left: [0.98, 0.98], right: [-1.0, -1.0], ..Default::default() });
         assert!(c.stick_max.iter().all(|m| *m <= 1.0), "{:?}", c.stick_max);
         assert!(c.sectors.iter().flatten().all(|r| *r <= 1.0));
     }

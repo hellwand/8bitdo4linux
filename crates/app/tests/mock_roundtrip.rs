@@ -165,7 +165,7 @@ fn macro_upload_and_read_with_progress() {
     let used = model::used_macros(&p);
     assert_eq!(used.len(), 1);
     assert_eq!((used[0].0, used[0].1.key_map), (1, Output::P1));
-    assert_eq!(c::parse_macro_steps(&s.ok(c::macro_read(0, 1))).unwrap(), up.file.steps.len());
+    assert_eq!(c::parse_macro_steps(&s.ok(c::macro_read(0, 1))).unwrap().len(), up.file.steps.len());
     // contract violations
     let mut bad = up.clone();
     bad.index = 4;

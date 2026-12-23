@@ -6,6 +6,14 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- Macro editor: record a macro from the controller or build it step by step, with buttons, triggers,
+  stick directions and the length of each step. Macros on the controller can be edited, deleted and
+  saved as a file; importing a file opens it in the editor (#24).
+- `macro delete <slot> <index>` in the CLI and the daemon.
+- The live input (`input`) also reports the pressed buttons and the time of each change.
+
 ## [0.1.5] - 2026-12-23
 
 ### Changed

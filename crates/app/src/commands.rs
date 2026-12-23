@@ -1,7 +1,7 @@
 //! Socket commands of docs/profile-protocol.md ("Proposed socket commands"): request builders and
 //! reply parsers, GTK-free. Slots are 0-based on the wire; the UI shows them as 1..3.
 
-use eightbitdo_proto::macros::{MacroFile, MacroUpload};
+use eightbitdo_proto::macros::{MacroFile, MacroStep, MacroUpload};
 use eightbitdo_proto::profile::{GamepadMode, LedEffect, Slot};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -234,9 +234,10 @@ pub fn parse_active(v: &Value) -> Option<u16> {
     u16::try_from(n).ok()
 }
 
-/// Step list of `macro read` (for display only).
-pub fn parse_macro_steps(v: &Value) -> Result<usize, String> {
-    v.get("steps").and_then(Value::as_array).map(Vec::len).ok_or_else(|| "reply to macro read has no steps".into())
+/// The steps of `macro read`.
+pub fn parse_macro_steps(v: &Value) -> Result<Vec<MacroStep>, String> {
+    let steps = v.get("steps").ok_or("reply to macro read has no steps")?;
+    Vec::deserialize(steps).map_err(|e| format!("unexpected macro steps: {e}"))
 }
 
 /// Builds the upload request from a parsed file.
@@ -396,7 +397,8 @@ mod tests {
         assert!(w.verified);
         let m = parse_macro_uploaded(&json!({"slot":0,"index":1,"steps":39,"verified":true})).unwrap();
         assert_eq!((m.slot, m.index, m.steps, m.verified), (0, 1, 39, true));
-        assert_eq!(parse_macro_steps(&json!({"steps":[{},{}]})).unwrap(), 2);
+        let step = json!({"ms":50,"keys":4096,"trigger":0,"left_joy":32639,"right_joy":32639});
+        assert_eq!(parse_macro_steps(&json!({"steps":[step]})).unwrap()[0].keys, 0x1000);
     }
 
     #[test]

@@ -1,0 +1,263 @@
+//! Macro steps as the editor shows them, and recording them from the live input. No GTK.
+//!
+//! A step holds a set of buttons, both triggers and both stick positions for a time. The codes are
+//! the ones of the profile's output masks (see [`model::output_label`] for the crossed face
+//! buttons); over the dongle and the cable the triggers have their own field.
+
+use crate::client::InputSample;
+use crate::model;
+use eightbitdo_proto::macros::{MAX_STEPS, MacroStep};
+use eightbitdo_proto::profile::Output;
+
+/// Both axes of a stick in the middle.
+pub const CENTRE: u16 = 0x7F7F;
+
+/// The buttons a step can hold down, in the order of the editor, with the name the daemon's live
+/// input uses.
+pub const KEYS: [(Output, &str); 14] = [
+    (Output::B, "A"),
+    (Output::A, "B"),
+    (Output::Y, "X"),
+    (Output::X, "Y"),
+    (Output::Lb, "LB"),
+    (Output::Rb, "RB"),
+    (Output::L3, "L3"),
+    (Output::R3, "R3"),
+    (Output::Select, "Select"),
+    (Output::Start, "Start"),
+    (Output::Up, "Up"),
+    (Output::Down, "Down"),
+    (Output::Left, "Left"),
+    (Output::Right, "Right"),
+];
+
+/// Stick positions the editor offers (X in the low byte, Y in the high byte, 0 = left and up).
+pub const DIRECTIONS: [(u16, &str); 9] = [
+    (CENTRE, "Centered"),
+    (0x007F, "Up"),
+    (0x00FF, "Up right"),
+    (0x7FFF, "Right"),
+    (0xFFFF, "Down right"),
+    (0xFF7F, "Down"),
+    (0xFF00, "Down left"),
+    (0x7F00, "Left"),
+    (0x0000, "Up left"),
+];
+
+/// Bit of a button in [`MacroStep::keys`].
+pub fn key_bit(o: Output) -> u16 {
+    (o.raw() & 0xFFFF) as u16
+}
+
+/// Key bits for the button names of a live input event; names without a macro code are left out.
+pub fn keys_from_names<S: AsRef<str>>(names: &[S]) -> u16 {
+    KEYS.iter().filter(|(_, n)| names.iter().any(|x| x.as_ref() == *n)).fold(0, |k, (o, _)| k | key_bit(*o))
+}
+
+pub fn idle_step(ms: u16) -> MacroStep {
+    MacroStep { ms, keys: 0, trigger: 0, left_joy: CENTRE, right_joy: CENTRE }
+}
+
+/// LT and RT of a step (0..=255); the two key bits are how the other modes store them.
+pub fn triggers(s: &MacroStep) -> (u8, u8) {
+    let or_key = |v: u8, o: Output| if s.keys & key_bit(o) != 0 { 255 } else { v };
+    (or_key((s.trigger >> 8) as u8, Output::Lt), or_key(s.trigger as u8, Output::Rt))
+}
+
+pub fn set_triggers(s: &mut MacroStep, lt: u8, rt: u8) {
+    s.trigger = u16::from(lt) << 8 | u16::from(rt);
+    s.keys &= !(key_bit(Output::Lt) | key_bit(Output::Rt));
+}
+
+/// Position in [`DIRECTIONS`], or `None` for one in between (recorded by the vendor app).
+pub fn direction_index(joy: u16) -> Option<usize> {
+    DIRECTIONS.iter().position(|(d, _)| *d == joy)
+}
+
+/// What a step does: "A + LB, left stick up", or "Pause".
+pub fn describe(s: &MacroStep) -> String {
+    let mut held: Vec<&str> = KEYS.iter().filter(|(o, _)| s.keys & key_bit(*o) != 0).map(|(_, n)| *n).collect();
+    let (lt, rt) = triggers(s);
+    held.extend([(lt, "LT"), (rt, "RT")].iter().filter(|(v, _)| *v > 0).map(|(_, n)| *n));
+    let mut parts = Vec::new();
+    if !held.is_empty() {
+        parts.push(held.join(" + "));
+    }
+    for (joy, name) in [(s.left_joy, "left stick"), (s.right_joy, "right stick")] {
+        if joy != CENTRE {
+            let dir = direction_index(joy).map_or("moved".to_owned(), |i| DIRECTIONS[i].1.to_lowercase());
+            parts.push(format!("{name} {dir}"));
+        }
+    }
+    if parts.is_empty() {
+        return "Pause".into();
+    }
+    let text = parts.join(", ");
+    text[..1].to_uppercase() + &text[1..]
+}
+
+/// "1.25 s", for the length of a macro.
+pub fn duration_text(steps: &[MacroStep]) -> String {
+    let ms: u32 = steps.iter().map(|s| u32::from(s.ms)).sum();
+    format!("{:.2} s", f64::from(ms) / 1000.0)
+}
+
+/// Other macros of the profile that the same button starts, by name.
+pub fn trigger_taken(slot: &eightbitdo_proto::profile::Slot, trigger: Output, own: Option<usize>) -> Option<String> {
+    model::used_macros(slot)
+        .into_iter()
+        .find(|(i, r)| Some(*i) != own && r.key_map == trigger)
+        .map(|(i, r)| r.name.text().filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Macro {}", i + 1)))
+}
+
+/// Turns live samples into steps. Sticks count as pushed fully in one of eight directions beyond
+/// half way, triggers as pressed beyond half way: every small change of an analog value would
+/// otherwise be a step, and 200 of them are gone in seconds.
+#[derive(Debug, Default)]
+pub struct Recorder {
+    steps: Vec<MacroStep>,
+    /// What is held now, since when.
+    now: Option<(MacroStep, u64)>,
+}
+
+fn direction([x, y]: [f64; 2]) -> u16 {
+    if x.hypot(y) < 0.5 {
+        return CENTRE;
+    }
+    // Eighths of a turn, clockwise from up; screen coordinates, y grows downwards.
+    let i = (x.atan2(-y) / std::f64::consts::FRAC_PI_4).round().rem_euclid(8.0) as usize;
+    DIRECTIONS[1 + i].0
+}
+
+impl Recorder {
+    /// Adds a sample; false once the macro is full.
+    pub fn feed(&mut self, s: &InputSample) -> bool {
+        let mut held = idle_step(0);
+        held.keys = s.keys;
+        let full = |v: f64| if v > 0.5 { 255 } else { 0 };
+        set_triggers(&mut held, full(s.lt), full(s.rt));
+        (held.left_joy, held.right_joy) = (direction(s.left), direction(s.right));
+        match self.now {
+            // The recording starts with the first press.
+            None if held == idle_step(0) => {}
+            None => self.now = Some((held, s.ms)),
+            Some((before, _)) if before == held => {}
+            Some((before, since)) => {
+                self.push(before, s.ms.saturating_sub(since));
+                self.now = Some((held, s.ms));
+            }
+        }
+        self.steps.len() < MAX_STEPS
+    }
+
+    fn push(&mut self, held: MacroStep, mut ms: u64) {
+        while ms > 0 && self.steps.len() < MAX_STEPS {
+            let part = ms.min(u64::from(u16::MAX));
+            self.steps.push(MacroStep { ms: part as u16, ..held });
+            ms -= part;
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.steps.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.steps.is_empty() && self.now.is_none()
+    }
+
+    /// The recorded steps. Something still held gets a short step; a pause at the end is dropped.
+    pub fn finish(mut self) -> Vec<MacroStep> {
+        if let Some((held, _)) = self.now.take()
+            && held != idle_step(0)
+        {
+            self.push(held, 100);
+        }
+        self.steps
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(ms: u64, names: &[&str], left: [f64; 2], rt: f64) -> InputSample {
+        InputSample { left, right: [0.0, 0.0], lt: 0.0, rt, keys: keys_from_names(names), ms }
+    }
+
+    /// The face button codes are crossed in the firmware's table: "A" on the pad is the code the
+    /// vendor calls B. Getting this wrong would press the other button in the game.
+    #[test]
+    fn names_from_the_pad_become_the_codes_of_the_same_buttons() {
+        assert_eq!(keys_from_names(&["A"]), 0x1000);
+        assert_eq!(keys_from_names(&["X", "Up"]), 0x20 | 0x200);
+        assert_eq!(keys_from_names(&["Home"]), 0, "not available in macros");
+        for (o, n) in KEYS {
+            assert!(model::output_label(o).to_lowercase().contains(&n.to_lowercase()), "{n}");
+        }
+    }
+
+    #[test]
+    fn recording_keeps_the_times_and_drops_the_pauses_around_it() {
+        let mut r = Recorder::default();
+        let c = [0.0, 0.0];
+        for s in [
+            sample(1000, &[], c, 0.0),
+            sample(3000, &["A"], c, 0.0),
+            sample(3080, &["A"], [0.1, 0.0], 0.0), // drift, no step
+            sample(3120, &[], c, 0.0),
+            sample(3170, &["B"], c, 0.9),
+            sample(3200, &[], c, 0.0),
+        ] {
+            assert!(r.feed(&s));
+        }
+        let steps = r.finish();
+        let got: Vec<_> = steps.iter().map(|s| (s.ms, describe(s))).collect();
+        assert_eq!(got, [(120, "A".into()), (50, "Pause".into()), (30, "B + RT".to_owned())]);
+    }
+
+    #[test]
+    fn sticks_are_recorded_in_eight_directions() {
+        for ((x, y), want) in [
+            ((0.0, -1.0), "Up"),
+            ((0.7, -0.7), "Up right"),
+            ((1.0, 0.1), "Right"),
+            ((0.0, 1.0), "Down"),
+            ((-1.0, 0.0), "Left"),
+            ((-0.6, -0.6), "Up left"),
+            ((0.2, 0.2), "Centered"),
+        ] {
+            let i = direction_index(direction([x, y])).unwrap();
+            assert_eq!(DIRECTIONS[i].1, want, "{x} {y}");
+        }
+    }
+
+    #[test]
+    fn a_recording_ends_when_the_macro_is_full_and_splits_long_holds() {
+        let mut r = Recorder::default();
+        let names: [&[&str]; 2] = [&["A"], &[]];
+        let mut ms = 0;
+        while r.feed(&sample(ms, names[(ms / 10 % 2) as usize], [0.0, 0.0], 0.0)) {
+            ms += 10;
+            assert!(ms < 10_000);
+        }
+        assert_eq!(r.finish().len(), MAX_STEPS);
+
+        let mut r = Recorder::default();
+        r.feed(&sample(0, &["A"], [0.0, 0.0], 0.0));
+        r.feed(&sample(70_000, &[], [0.0, 0.0], 0.0));
+        assert_eq!(r.finish().iter().map(|s| u32::from(s.ms)).collect::<Vec<_>>(), [65535, 4465]);
+    }
+
+    #[test]
+    fn a_step_is_described_by_what_it_holds() {
+        let mut s = idle_step(100);
+        assert_eq!(describe(&s), "Pause");
+        s.left_joy = 0x7F00;
+        assert_eq!(describe(&s), "Left stick left");
+        s.left_joy = 0x5533;
+        s.keys = key_bit(Output::Lt); // as stored outside X-input
+        assert_eq!(describe(&s), "LT, left stick moved");
+        assert_eq!(triggers(&s), (255, 0));
+    }
+}
