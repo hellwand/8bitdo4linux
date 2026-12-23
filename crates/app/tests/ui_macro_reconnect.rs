@@ -42,11 +42,19 @@ fn the_editor_follows_its_controller() {
     assert!(says(&e, "Not saved: the controller is not connected."));
     app.start_daemon();
     pump(6000);
-    // Breaks off: what it left there is no reason to refuse the next attempt.
+    // Breaks off: what it left there is no reason to refuse the next attempt, nor the one after that, when
+    // another name was chosen and nothing was written.
     app.request(["mock", "break", "0"].map(str::to_owned).to_vec());
     app.click_in(&e, "Save");
     pump(2500);
     assert!(says(&e, "Not saved: ") && app.stored(0).macros.incomplete().len() == 1);
+    let name = find_in::<adw::EntryRow>(&e, |r| r.title() == "Name").unwrap();
+    name.set_text("Leap");
+    app.request(["mock", "refuse"].map(str::to_owned).to_vec());
+    app.click_in(&e, "Save");
+    pump(2500);
+    assert!(says(&e, "try again in 5 s"));
+    name.set_text("Jump");
     app.click_in(&e, "Save");
     pump(3000);
     assert!(!e.is_visible(), "saved");
@@ -70,6 +78,8 @@ fn the_editor_follows_its_controller() {
     assert!((0..2).all(|n| !names(&app, n).contains(&"Dash".into())));
     app.click_in(&e, "Save to this computer");
     assert!(!e.is_visible());
+    let listed = |title: &str| app.find::<adw::ActionRow>(|r| r.title() == title).is_some();
+    assert!(listed("Dash") && !listed("No macros yet"), "the list behind the window");
     let kept = library::macros(&library::macro_dir()).0;
     assert_eq!(kept.iter().map(|m| (m.name.as_str(), m.file.steps.len())).collect::<Vec<_>>(), [("Dash", 1)]);
 }

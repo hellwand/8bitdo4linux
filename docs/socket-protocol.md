@@ -100,9 +100,10 @@ Until then `profiles.unsaved` is `true` here too. `settings commit` saves what t
 
 To take back a write that failed, send `settings set` with the old values of every record it named, without
 `--live`, and repeat that until it succeeds. It works wherever the write broke off, also if only the answer to its
-commit was lost, and ends with a commit (`"saved":true`). If a `settings set` or `profile set` fails before it wrote
-anything, or finds no controller, the daemon no longer commits by itself what was waiting: it may be what the client
-wanted to replace. It then waits for another write, as above.
+commit was lost, and ends with a commit (`"saved":true`). If a `settings set` (without `--live` and `--no-commit`) or
+`profile set` fails before it wrote anything, or finds no controller, the daemon no longer commits by itself what was
+waiting: it may be what the client wanted to replace. It then waits for another write, as above. A `--live` write that
+wrote nothing changes nothing about an earlier one, which is still committed.
 
 - Every commit stores the whole working copy: also a profile switched with `profile activate` without
   `--persist`, which then stays active after power-off, and values somebody tried and forgot. To discard
@@ -161,7 +162,8 @@ Rules for every device command:
 - `bad_args` for slot/index/JSON/range violations, also for `settings set` on a slot without a profile,
   and if its `macros` name other steps than the controller has: a button must not end up on steps that are gone.
   The same goes for `profile set`: the JSON of a profile does not contain the steps of its macros. It can go back to its
-  own slot while the macros there are the same, also after `profile delete`. For another slot set `macros.marker` to 0,
+  own slot while the macros there are the same, also after `profile delete`. The daemon compares the number of steps,
+  the name, the repeats and the pause; another macro that has all of these in common is not noticed. For another slot set `macros.marker` to 0,
   which leaves the macros out, and add them with `macro upload`.
 - Long operations send `{"event":"progress","id":N,"phase":"write","done":12,"total":40}` before the
   response (`id` is the request's; phases: `read`, `write`, `write profile`, `write macro`,
@@ -197,9 +199,12 @@ Rules for every device command:
 - `charging`: `true`/`false` if known, else `null`.
 - `firmware`: controller firmware as `"major.minor"`, or `null`.
 - `profiles`: `null` until a profile command has read the controller's configuration, then
-  `{"active":0,"names":["GTA",null,null],"rev":2,"led":"Dynamic","unsaved":false}`. `unsaved` (missing
+  `{"active":0,"names":["GTA",null,null],"rev":2,"led":"Dynamic","unsaved":false,"active_saved":true}`. `unsaved` (missing
   up to daemon 0.1.5, which commits every write): the controller uses settings that are not in its flash
-  yet; its change does not raise `rev`. `active` is 0..2 or `null`; `led` is
+  yet; its change does not raise `rev`. `active_saved` (missing in earlier daemons) is `false` if the flash has another
+  active slot, which is back after power-off, as after `profile activate` without `--persist`; any commit makes it
+  `true`. It is `null` if the daemon does not know: for a controller that was there before the daemon, until the
+  first commit, and after a commit without an answer. `active` is 0..2 or `null`; `led` is
   the LED effect as last read or written (`null` before that); `names` has one entry per
   slot, `null` for a slot without a valid profile; `rev` increases after every write operation (also
   a failed one, which may have changed something, but not a failed read), so a `state` event follows each change even when

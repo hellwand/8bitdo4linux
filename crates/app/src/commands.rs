@@ -64,15 +64,6 @@ pub fn foreign_change(known: Option<u64>, reply: &Value) -> bool {
     matches!((known, revision(reply)), (Some(k), Some(r)) if r != k + own)
 }
 
-/// Did this reply end with a flash commit? That also keeps the profile that was only made active until
-/// the controller is switched off.
-pub fn committed(reply: &Value) -> bool {
-    let not = |key: &str| reply.get(key).and_then(Value::as_bool) == Some(false);
-    let write = reply.get("verified").is_some() && reply["plan"] != "empty";
-    // The LED effect is stored on its own.
-    write && reply.get("effect").is_none() && !not("saved") && !not("persisted")
-}
-
 pub fn profile_set(slot: usize, profile: &Slot) -> Args {
     vec!["profile".into(), "set".into(), slot.to_string(), serde_json::to_string(profile).expect("Slot serialises")]
 }
@@ -110,6 +101,12 @@ pub fn settings_commit() -> Args {
 /// a daemon that saves every change at once (up to 0.1.5).
 pub fn unsaved(summary: &Value) -> Option<bool> {
     summary.get("unsaved").and_then(Value::as_bool)
+}
+
+/// The same for the active slot: `Some(false)` if another one is active after the controller was switched
+/// off, `Some(None)` if the daemon does not know. `None` from a daemon that does not tell.
+pub fn active_saved(summary: &Value) -> Option<Option<bool>> {
+    summary.get("active_saved").map(Value::as_bool)
 }
 
 pub fn led_get() -> Args {
@@ -490,19 +487,6 @@ mod tests {
         assert!(foreign_change(Some(4), &write(1)), "the daemon was restarted");
         assert!(!foreign_change(None, &write(1)), "nothing known yet");
         assert!(!foreign_change(Some(4), &json!({"plan":"partial","writes":[],"verified":true})), "older daemon");
-    }
-
-    /// Why: only a flash commit keeps a profile that was made active for now. If another reply counted as
-    /// one, the list would hide that it is lost at power-off.
-    #[test]
-    fn only_a_flash_commit_keeps_the_active_profile() {
-        assert!(committed(&json!({"plan":"partial","writes":[],"verified":true,"saved":true})));
-        assert!(committed(&json!({"active":1,"persisted":true,"verified":true})));
-        assert!(!committed(&json!({"active":1,"persisted":false,"verified":true})));
-        assert!(!committed(&json!({"plan":"partial","writes":[],"verified":true,"saved":false})), "--live");
-        assert!(!committed(&json!({"plan":"empty","writes":[],"verified":true,"saved":true})), "nothing written");
-        assert!(!committed(&json!({"effect":"Off","verified":true})), "the LED effect");
-        assert!(!committed(&json!({"slot":0,"profile":{}})), "only read");
     }
 
     /// Why: `profile get all` replaces `profile list`; both must tell the same, also about an empty

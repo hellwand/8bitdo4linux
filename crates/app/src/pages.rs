@@ -2150,8 +2150,8 @@ fn profiles(ctl: &Rc<Ctl>) -> gtk::Widget {
             r.check.update_state(&[gtk::accessible::State::Hidden(!active)]);
             r.row.set_activatable(valid);
             r.create.set_visible(!valid);
-            r.activate.set_visible(valid && (!active || temporary));
-            let (label, tip) = if temporary {
+            r.activate.set_visible(valid && (!active || ctl.known.can_keep()));
+            let (label, tip) = if active {
                 ("Keep active", "Keep this the active profile when the controller is switched off")
             } else {
                 ("Activate", "Make this the active profile on the controller")

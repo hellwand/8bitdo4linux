@@ -450,7 +450,7 @@ impl Ui {
         p.view.ctl.close();
         let mut pages = vec![self.nav.find_page("devices").expect("root page")];
         let toast = |text| self.toasts.add_toast(adw::Toast::builder().title(text).timeout(0).build());
-        let mut unwritten = false;
+        let (mut unwritten, mut in_doubt) = (false, false);
         let editor = self.editor.borrow_mut().take();
         if let Some(v) = editor {
             if matches!(v.ctl.target, Target::File(_)) {
@@ -458,7 +458,7 @@ impl Ui {
                 pages.push(v.nav_page.clone());
                 *self.editor.borrow_mut() = Some(v);
             } else {
-                unwritten = v.has_unsaved();
+                (unwritten, in_doubt) = (v.has_unsaved(), v.ctl.in_doubt());
                 self.close_editor(v);
             }
         }
@@ -469,9 +469,9 @@ impl Ui {
             }
         }
         // Nothing can be written any more; at least say so.
-        if unwritten {
+        if unwritten && !in_doubt {
             toast("Controller disconnected. Unsaved changes were not written.");
-        } else if forgotten {
+        } else if in_doubt || forgotten {
             toast(crate::device::FORGOTTEN);
         }
         self.nav.replace(&pages);

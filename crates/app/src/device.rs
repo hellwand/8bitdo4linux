@@ -83,9 +83,9 @@ pub struct Known {
     rev: Cell<Option<u64>>,
     /// The controller shows settings it has not saved yet (see [`commands::unsaved`]).
     unsaved: Cell<Option<bool>>,
-    /// The slot that is active again after the controller was switched off, while the app has only
-    /// tried another one. `None`: nothing speaks against the active one.
-    stays: Cell<Option<Option<usize>>>,
+    /// Is the active profile still active after the controller was switched off (see
+    /// [`commands::active_saved`])?
+    active_saved: Cell<Option<Option<bool>>>,
     /// The last reading failed: what is known may be wrong.
     unread: Cell<bool>,
     /// Somebody else changed the controller: what is shown has to be read again (see `refresh`).
@@ -105,7 +105,12 @@ impl Known {
 
     /// Is the active profile gone when the controller is switched off?
     pub fn temporary(&self) -> bool {
-        self.stays.get().is_some_and(|s| s != self.active())
+        self.active_saved.get() == Some(Some(false))
+    }
+
+    /// Can it make sense to save which profile is active? Also if the daemon does not know.
+    pub fn can_keep(&self) -> bool {
+        self.active_saved.get().is_some_and(|s| s != Some(true))
     }
 
     /// Is it known what a slot holds, so that a profile can be put there?
@@ -152,7 +157,7 @@ impl Known {
         self.led.take();
         self.rev.set(None);
         self.unsaved.set(None);
-        self.stays.set(None);
+        self.active_saved.set(None);
         self.unread.set(false);
         self.stale.set(false);
     }
@@ -227,6 +232,44 @@ type Hook = Box<dyn Fn(&Rc<Ctl>)>;
 type Shown = (Option<Slot>, Option<LedEffect>);
 type CmdHook = Box<dyn Fn(&Rc<Ctl>) -> Result<Vec<Args>, String>>;
 
+/// The stored values that the failed writes of a page were to replace. Nobody knows how far those got, and
+/// whatever is saved next would save them too.
+#[derive(Default, Clone)]
+struct Undo {
+    records: serde_json::Map<String, Value>,
+    led: Option<LedEffect>,
+}
+
+impl Undo {
+    /// A write that failed again changes nothing about what was there before the first one.
+    fn note(&mut self, stored: &Shown, sent: &[Args]) {
+        let slot = serde_json::to_value(&stored.0).unwrap_or(Value::Null);
+        for c in sent {
+            let words: Vec<&str> = c.iter().map(String::as_str).collect();
+            let records = match words.as_slice() {
+                ["settings", "set", _, patch] => serde_json::from_str(patch).unwrap_or_default(),
+                ["settings", "led", _] => {
+                    self.led = self.led.or(stored.1);
+                    continue;
+                }
+                ["macro", ..] => serde_json::Map::from_iter([("macros".to_owned(), Value::Null)]),
+                _ => continue,
+            };
+            for (k, _) in records {
+                if let Some(old) = slot.get(&k) {
+                    self.records.entry(k).or_insert_with(|| old.clone());
+                }
+            }
+        }
+    }
+
+    fn commands(&self) -> Vec<Args> {
+        let records = Some(&self.records).filter(|r| !r.is_empty());
+        let set = records.map(|r| commands::settings_set(CURRENT_SLOT, &Value::Object(r.clone())));
+        set.into_iter().chain(self.led.map(commands::led_set)).collect()
+    }
+}
+
 /// A settings page with local edits.
 pub struct EditPage {
     pub key: &'static str,
@@ -252,8 +295,10 @@ pub struct EditPage {
     /// The last write failed: an instant page then shows Apply and Revert like any other, or its
     /// edits could be neither saved nor dropped.
     write_failed: Cell<bool>,
-    /// Why, if the daemon said so.
+    /// Why, for "Not " in the status bar: "saved: …", or "undone: …" if Revert failed too.
     error: RefCell<String>,
+    /// What Revert has to send then.
+    undo: RefCell<Undo>,
     pending: RefCell<Option<glib::SourceId>>,
 }
 
@@ -289,6 +334,7 @@ impl EditPage {
             added: RefCell::default(),
             write_failed: Cell::new(false),
             error: RefCell::default(),
+            undo: RefCell::default(),
             pending: RefCell::new(None),
         });
         ctl.edit_pages.borrow_mut().push(p.clone());
@@ -419,6 +465,7 @@ impl EditPage {
         self.dirty.set(false);
         self.write_failed.set(false);
         self.error.take();
+        self.undo.take();
         *self.unchanged.borrow_mut() = self.build_commands(ctl).ok();
         *self.base.borrow_mut() = ctl.shown();
     }
@@ -481,15 +528,22 @@ impl EditPage {
         }
         let led = if new.1 == old.1 { now.1 } else { new.1 };
 
-        let (failed, error) = (self.write_failed.get(), self.error.take());
+        let (failed, error, undo) = (self.write_failed.get(), self.error.take(), self.undo.take());
         self.reload(ctl);
         *self.added.borrow_mut() = added;
         ctl.show((profile, led));
         self.fill(ctl);
         ctl.show(now);
         self.dirty.set(self.build_commands(ctl).ok() != *self.unchanged.borrow());
+        // The failed write has got there, but it is not saved: that still takes Apply or Revert.
+        if failed && !ctl.is_file() && ctl.known.forgets() {
+            self.dirty.set(true);
+        }
         self.write_failed.set(failed && self.dirty.get());
-        *self.error.borrow_mut() = error;
+        if self.write_failed.get() {
+            *self.error.borrow_mut() = error;
+            *self.undo.borrow_mut() = undo;
+        }
         if self.dirty.get() && self.saves_itself() {
             self.schedule_write(400);
         }
@@ -721,9 +775,10 @@ impl Ctl {
         if before == Some(true) && !known.forgets() {
             // All that was pending, maybe also from a profile that was open before this one.
             self.show_saved("Saved to the controller.".to_owned());
-            if known.stays.take().is_some() {
-                self.known_changed();
-            }
+        }
+        let active = commands::active_saved(summary);
+        if known.active_saved.replace(active) != active {
+            self.known_changed();
         }
     }
 
@@ -759,7 +814,7 @@ impl Ctl {
         let mut failed = pages.iter().filter(|p| p.dirty.get() && p.write_failed.get() && !p.error.borrow().is_empty());
         let error = failed.find(|p| p.key == key || !self.cur_dirty.get()).map(|p| {
             let what = if p.key == key { "Not".to_owned() } else { format!("{} not", section_title(p.key)) };
-            format!("{what} saved: {}", p.error.borrow())
+            format!("{what} {}", p.error.borrow())
         });
         let pending =
             self.known.forgets() && !self.is_file() || pages.iter().any(|p| p.dirty.get() && p.saves_itself());
@@ -828,9 +883,6 @@ impl Ctl {
                             ctl.known.rev.set(commands::revision(v).or(ctl.known.rev.get()));
                             if let (true, Some(saved)) = (ctl.live(), v.get("saved").and_then(Value::as_bool)) {
                                 ctl.known.unsaved.set(Some(!saved));
-                            }
-                            if commands::committed(v) {
-                                ctl.known.stays.set(None);
                             }
                         }
                         if let Some(t) = then.take() {
@@ -976,7 +1028,6 @@ impl Ctl {
                 };
                 *ctl.known.led.borrow_mut() = it.next().and_then(Result::ok).and_then(|v| commands::parse_led(&v).ok());
                 *ctl.known.list.borrow_mut() = Some(list);
-                ctl.known.stays.set(None); // somebody else may have saved
                 *ctl.known.slots.borrow_mut() = slots;
                 if ctl.show_known() {
                     then(ctl);
@@ -1086,7 +1137,6 @@ impl Ctl {
         if let Some(a) = summary.get("active")
             && self.known.set_active(a.as_u64().map(|n| n as usize).filter(|n| *n < 3))
         {
-            self.known.stays.set(None);
             self.known_changed();
         }
         if check_news && self.is_news(summary) {
@@ -1182,15 +1232,79 @@ impl Ctl {
             d.set_close_response("cancel");
             let (c, go) = (c.clone(), Cell::new(Some(go)));
             d.connect_response(None, move |_, r| {
-                if r == "discard" {
-                    asked.iter().for_each(|p| p.reload(&c));
-                    c.update_chrome();
-                }
-                if let Some(go) = go.take().filter(|_| r != "cancel") {
-                    c.save_all(go);
-                }
+                let Some(go) = go.take().filter(|_| r != "cancel") else { return };
+                if r == "discard" { c.discard(asked.clone(), go) } else { c.save_all(go) }
             });
             d.present();
+        });
+    }
+
+    /// Drops the edits of these pages, then leaves. If a failed write cannot be taken back, that is asked
+    /// about: the controller may not answer for long, and the page must not be a trap.
+    fn discard(self: &Rc<Self>, pages: Vec<Rc<EditPage>>, go: impl FnOnce(&Rc<Ctl>) + 'static) {
+        self.take_back(pages.clone(), move |c, done| {
+            let Err(m) = done else { return c.save_all(go) };
+            let body = format!("The controller may still use them. Reason: {m}");
+            let d = adw::MessageDialog::new(Some(&c.window), Some("Your changes could not be undone"), Some(&body));
+            d.add_response("cancel", "Stay");
+            d.add_response("leave", "Leave anyway");
+            d.add_response("again", "Try again");
+            d.set_response_appearance("leave", adw::ResponseAppearance::Destructive);
+            d.set_response_appearance("again", adw::ResponseAppearance::Suggested);
+            d.set_default_response(Some("cancel"));
+            d.set_close_response("cancel");
+            let (c, go) = (c.clone(), Cell::new(Some(go)));
+            d.connect_response(None, move |_, r| {
+                let Some(go) = go.take().filter(|_| r != "cancel") else { return };
+                if r == "again" {
+                    return c.discard(pages.clone(), go);
+                }
+                pages.iter().for_each(|p| p.reload(&c));
+                c.update_chrome();
+                c.save_all(go);
+            });
+            d.present();
+        });
+    }
+
+    /// Drops the edits of these pages. After a failed write that takes a write too: the stored values go back
+    /// to the controller. If that fails, the pages stay as they are, and `then` gets the reason.
+    fn take_back(self: &Rc<Self>, pages: Vec<Rc<EditPage>>, then: impl FnOnce(&Rc<Ctl>, Result<(), String>) + 'static) {
+        let undo: Vec<Args> = pages.iter().flat_map(|p| p.undo.borrow().commands()).collect();
+        let drop_edits = |c: &Rc<Ctl>, pages: &[Rc<EditPage>]| {
+            pages.iter().for_each(|p| p.reload(c));
+            c.update_chrome();
+        };
+        if undo.is_empty() {
+            drop_edits(self, &pages);
+            return then(self, Ok(()));
+        }
+        let cmds = undo.iter().map(|c| self.fill_slot(c.clone())).collect();
+        self.run("Undoing your changes", cmds, false, move |ctl, res| {
+            // The profile was deleted meanwhile, or a macro of it: there is nothing to go back to.
+            let refused = |e: &&RpcError| e.code() == Some("bad_args");
+            let errors = || res.iter().filter_map(|r| r.as_ref().err());
+            let unsure = |v: &Value| commands::unconfirmed(v) || v["saved"] == false;
+            let failed = errors().find(|e| !refused(e)).map(RpcError::message).or_else(|| {
+                let unsure = res.iter().flatten().any(unsure);
+                unsure.then(|| "The controller did not confirm the old settings.".to_owned())
+            });
+            if let Some(m) = failed {
+                for p in pages.iter().filter(|p| !p.undo.borrow().commands().is_empty()) {
+                    *p.error.borrow_mut() = format!("undone: {m}");
+                }
+                ctl.update_chrome();
+                return then(ctl, Err(m));
+            }
+            if errors().next().is_some() {
+                ctl.known.stale.set(true);
+                ctl.toast_lasting("Your changes could not be undone: the profile has changed meanwhile. Check it.");
+            } else {
+                ctl.adopt(&undo);
+                ctl.show_saved("Your changes are undone.".to_owned());
+            }
+            drop_edits(ctl, &pages);
+            then(ctl, Ok(()));
         });
     }
 
@@ -1230,8 +1344,11 @@ impl Ctl {
         if self.busy.get() {
             return;
         }
-        let before = self.known.active();
         self.known.set_active(slot);
+        let saved = &self.known.active_saved;
+        if persist && saved.get().is_some() {
+            saved.set(Some(Some(true))); // shown at once, too
+        }
         self.known_changed();
         // The flash write takes seconds, and what is clicked meanwhile would be dropped.
         if !persist {
@@ -1245,15 +1362,19 @@ impl Ctl {
                 let what = ctl.active_name().unwrap_or_default();
                 match res.first() {
                     Some(Ok(v)) if !commands::unconfirmed(v) => {
-                        if !persist {
-                            return ctl.known.stays.set(ctl.known.stays.get().or(Some(before)));
+                        if persist {
+                            ctl.toast(&format!("{what} is active."));
                         }
-                        ctl.toast(&format!("{what} is active."));
-                        return ctl.known_changed();
+                        return;
                     }
                     Some(Ok(_)) => ctl.toast(&format!("{what} activated, but the controller did not confirm it.")),
                     Some(Err(e)) => ctl.toast_error(e),
                     None => {}
+                }
+                // Not known before the next state event, unless one has told already.
+                let saved = &ctl.known.active_saved;
+                if persist && saved.get() == Some(Some(true)) {
+                    saved.set(Some(None));
                 }
                 ctl.load();
             },
@@ -1329,10 +1450,17 @@ impl Ctl {
     /// Drops the visible page's edits (the Revert button).
     pub fn revert(self: &Rc<Self>) {
         self.with_edits(|c, page| {
-            page.reload(c);
-            c.update_chrome();
-            c.refresh();
+            c.take_back(vec![page], |c, done| {
+                if done.is_ok() {
+                    c.refresh();
+                }
+            });
         });
+    }
+
+    /// Has a write failed of which nobody knows how far it got?
+    pub fn in_doubt(&self) -> bool {
+        self.edit_pages.borrow().iter().any(|p| !p.undo.borrow().commands().is_empty())
     }
 
     /// Whether Apply and Revert (buttons, Ctrl+S, Ctrl+Z) can act now.
@@ -1361,9 +1489,10 @@ impl Ctl {
         if self.outdated() {
             let quiet = self.quiet.get();
             // Reading forgets a failed write that has reached the controller; it still has to be saved.
-            let failed = page.write_failed.get();
+            let (failed, undo) = (page.write_failed.get(), page.undo.borrow().clone());
             return self.load_then(move |c| {
                 page.write_failed.set(failed);
+                *page.undo.borrow_mut() = undo;
                 c.quiet.set(quiet);
                 c.apply_page(page, next);
             });
@@ -1400,7 +1529,7 @@ impl Ctl {
             page.write_failed.set(saved.is_err());
             if let Err(m) = saved {
                 self.toast(&m);
-                *page.error.borrow_mut() = m;
+                *page.error.borrow_mut() = format!("saved: {m}");
                 return self.update_chrome();
             }
             page.dirty.set(false);
@@ -1419,12 +1548,17 @@ impl Ctl {
             let macros = sent.iter().any(|c| c[0] == "macro");
             if let Some(e) = failed {
                 ctl.toast_error(e);
+                // A refused command wrote nothing.
+                let refused = |r: &Result<_, RpcError>| matches!(r, Err(e) if e.code() == Some("bad_args"));
+                let written = res.iter().position(refused).unwrap_or(sent.len());
+                page.undo.borrow_mut().note(&ctl.shown(), &sent[..written]);
                 ctl.known.stale.set(ctl.known.stale.get() || macros);
-                *page.error.borrow_mut() = e.message();
+                *page.error.borrow_mut() = format!("saved: {}", e.message());
                 ctl.update_chrome();
                 return;
             }
             let unverified = res.iter().filter_map(|r| r.as_ref().ok()).any(commands::unconfirmed);
+            page.undo.take();
             // Edited meanwhile (a page that saves by itself): those edits have their own write.
             page.dirty.set(page.edits.get() != edits);
             ctl.adopt(&sent);
@@ -2274,6 +2408,31 @@ mod tests {
             "Profile\u{a0}1\u{a0}active \u{b7} 2.4\u{a0}GHz\u{a0}dongle \u{b7} Battery\u{a0}61%"
         );
         assert_eq!(info_line(&["", "USB cable", ""]), "USB\u{a0}cable");
+    }
+
+    /// Why: Revert after a failed write sends this. A record that is missing, or that already has the values
+    /// of the failed write, would keep what the user has thrown away.
+    #[test]
+    fn undo_has_what_every_failed_write_was_to_replace() {
+        let old = model::default_slot(0);
+        let shown = |s: &Slot| (Some(s.clone()), Some(LedEffect::Hotwheel));
+        let set = |v| commands::settings_set(CURRENT_SLOT, &v);
+        let mut undo = Undo::default();
+        assert!(undo.commands().is_empty());
+        undo.note(&shown(&old), &[set(serde_json::json!({"rumble": {"left": 0.1}}))]);
+        // Tried again after reading what the first one has left there, with a macro to be added.
+        let mut torn = old.clone();
+        torn.rumble.left = 0.1;
+        let upload = vec!["macro".to_owned(), "upload".to_owned(), String::new()];
+        let again = [set(serde_json::json!({"rumble": {"left": 0.2}, "map": {}})), upload];
+        undo.note(&shown(&torn), &again);
+        undo.note(&shown(&torn), &[commands::led_set(LedEffect::Off)]);
+        let all = undo.commands();
+        assert_eq!(all[1], commands::led_set(LedEffect::Hotwheel));
+        let patch: Value = serde_json::from_str(&all[0][3]).unwrap();
+        let old = serde_json::to_value(&old).unwrap();
+        let records = ["rumble", "map", "macros"].map(|k| (k.to_owned(), old[k].clone()));
+        assert_eq!(patch, Value::Object(serde_json::Map::from_iter(records)));
     }
 
     /// After Apply on Buttons (its flag is cleared first) the reload must not overwrite the

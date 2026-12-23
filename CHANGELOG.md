@@ -63,7 +63,8 @@ All notable changes to this project are documented in this file. The format foll
   Triggers, Vibration, Macros, Lighting and Motion. Its name is always above them. Overview, Firmware
   and Maintenance are under "Controller".
 - The list of profiles says when a profile is active only until the controller is switched off, as after
-  opening it, and "Keep active" saves that choice (#103).
+  opening it, and "Keep active" saves that choice (#103). The daemon tells whether it is saved
+  (`profiles.active_saved` in its state), so this is also right after a restart of the app.
 - If the controller switches to another profile while you edit, the page stays as it is, says so, and
   saves to the profile you opened (#82).
 - Leaving a profile with unsaved changes asks once for all pages, and Apply saves all of them. Creating
@@ -102,8 +103,12 @@ All notable changes to this project are documented in this file. The format foll
   read back. If saving breaks off, the button does its normal job and the Macros page shows the macro as incomplete, to
   write it again or delete it. Found in the controller's firmware, not seen on a controller (#94).
 - **`profile set` could put a button on macro steps that are not there**, for example when a profile with macros
-  was copied to another slot. The JSON of a profile does not contain the steps. Such a profile is refused now, with
-  the way to write it without its macros. The app was not affected (#103).
+  was copied to another slot, or on another macro. The JSON of a profile does not contain the steps. If the macro in
+  that place has another number of steps, name, repeats or pause, the profile is refused now, with the way to write
+  it without its macros. The app was not affected (#103).
+- Revert and Discard after a failed Apply only reset the page: the controller could keep the changes and save them
+  later. The stored settings are written back now. If that fails too, the app says so, and you can try again or
+  leave the page anyway (#103).
 - Daemon: after a save that broke off and a restart of the daemon, saving the same settings again was reported as
   saved although they were gone after switching the controller off (#103).
 - Daemon: deleting a macro again after the deletion had broken off failed with "has no macro", and the macro came back

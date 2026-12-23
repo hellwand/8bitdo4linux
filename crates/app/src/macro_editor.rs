@@ -5,7 +5,7 @@ use crate::client::{self, InputSample, InputWatch};
 use crate::commands;
 use crate::device::{Ctl, plain_row};
 use crate::library::{self, Macro};
-use crate::macro_library::MacroLibrary;
+use crate::macro_library::{self, MacroLibrary};
 use crate::macro_steps::{self as steps, DIRECTIONS, KEYS, Recorder, key_bit};
 use crate::model;
 use crate::pages::{combo_row, flat_button, group};
@@ -52,8 +52,8 @@ fn macro_at(p: &Slot, index: usize) -> Option<MacroRecord> {
 }
 
 /// Is `now` still the profile `was` that the macro in place `index` was made for? A slot may hold another
-/// one after the controller was away. `tried`: what an earlier attempt to save has maybe left there.
-fn same_profile(was: &Slot, now: &Slot, index: usize, tried: Option<&MacroUpload>) -> bool {
+/// one after the controller was away. `tried`: what earlier attempts to save have maybe left there.
+fn same_profile(was: &Slot, now: &Slot, index: usize, tried: &[MacroUpload]) -> bool {
     let own = macro_at(now, index);
     let left = |up: &MacroUpload| {
         own.is_none_or(|r| {
@@ -63,7 +63,7 @@ fn same_profile(was: &Slot, now: &Slot, index: usize, tried: Option<&MacroUpload
     };
     was.name == now.name
         && (0..MACROS_PER_SLOT).filter(|i| *i != index).all(|i| macro_at(was, i) == macro_at(now, i))
-        && (own == macro_at(was, index) || tried.is_some_and(left))
+        && (own == macro_at(was, index) || tried.iter().any(left))
 }
 
 pub const FULL: &str = "This profile already has four macros. Delete one first.";
@@ -114,8 +114,8 @@ struct Editor {
     problem: gtk::Label,
     /// Shown when the macro could not be saved to its profile: the steps must not be lost.
     keep: gtk::Button,
-    /// The last attempt to save it to the controller.
-    tried: RefCell<Option<MacroUpload>>,
+    /// The attempts to save it to the controller. All of them: the last one may not have got there.
+    tried: RefCell<Vec<MacroUpload>>,
     recording: RefCell<Option<Recording>>,
 }
 
@@ -812,13 +812,13 @@ impl Editor {
             }
             Some(slot) => slot.ok().flatten(),
         };
-        let (was, tried) = (self.profile.as_ref(), self.tried.borrow().clone());
-        if !was.zip(known.as_ref()).is_some_and(|(was, now)| same_profile(was, now, self.index, tried.as_ref())) {
+        let both = self.profile.as_ref().zip(known.as_ref());
+        if !both.is_some_and(|(was, now)| same_profile(was, now, self.index, &self.tried.borrow())) {
             return self
                 .not_saved("the profile on the controller is not the same any more. Save the macro to this computer.");
         }
         let cmds = vec![commands::macro_upload(&up)];
-        *self.tried.borrow_mut() = Some(up);
+        self.tried.borrow_mut().push(up);
         ctl.run("Saving the macro (this takes a few seconds)", cmds, true, move |ctl, res| {
             e.win.set_sensitive(true);
             if let Some(err) = res.iter().find_map(|r| r.as_ref().err()) {
@@ -849,6 +849,7 @@ impl Editor {
         if let Err(m) = library::save_macro(&library::macro_dir(), &name, &file) {
             return self.show_problem(&m);
         }
+        macro_library::refresh_shown();
         if let Goal::Profile(c) = &self.goal {
             c.toast(&format!("Saved \"{name}\" to this computer."));
         }

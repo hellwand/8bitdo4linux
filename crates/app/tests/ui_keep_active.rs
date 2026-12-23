@@ -48,10 +48,23 @@ fn a_profile_that_is_active_for_now_can_be_kept() {
     app.back();
     assert!(says(gta).starts_with("Active on the controller"));
 
-    // The controller's own button switches: nothing is known about that.
+    // Read again because of a change elsewhere: that saves nothing.
     app.open(racing);
     app.back();
+    assert!(says(racing).starts_with(UNTIL_OFF));
+    app.request(["settings", "led", "off"].map(str::to_owned).to_vec());
+    pump(2500);
+    assert!(says(racing).starts_with(UNTIL_OFF) && app.shows("Keep active"));
+
+    // The one in the flash is active again, whoever chose it.
     app.request(eightbitdo4linux_app::commands::profile_activate(Some(0), false));
     pump(1500);
-    assert!(!app.shows(UNTIL_OFF));
+    assert!(!app.shows(UNTIL_OFF) && !app.shows("Keep active"));
+
+    // A daemon that cannot know says neither, but it can be saved.
+    app.request(["mock", "restart"].map(str::to_owned).to_vec());
+    pump(1500);
+    assert!(says(gta).starts_with("Active on the controller"));
+    app.click("Keep active");
+    assert!(!app.shows("Keep active"));
 }

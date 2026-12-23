@@ -27,6 +27,16 @@ pub struct MacroLibrary {
     in_profile: bool,
 }
 
+thread_local! {
+    static ALL: RefCell<Vec<Weak<MacroLibrary>>> = RefCell::default();
+}
+
+/// Reads the visible lists again, after a macro was saved by a window that does not know them.
+pub fn refresh_shown() {
+    let all: Vec<_> = ALL.with_borrow(|all| all.iter().filter_map(Weak::upgrade).collect());
+    all.iter().filter(|l| l.group.is_mapped()).for_each(MacroLibrary::refresh);
+}
+
 /// "3 steps · 0.25 s · repeats 1×"
 pub fn describe(f: &MacroFile) -> String {
     let steps = if f.steps.len() == 1 { "1 step".to_owned() } else { format!("{} steps", f.steps.len()) };
@@ -84,6 +94,10 @@ impl MacroLibrary {
             if let Some(l) = l.upgrade() {
                 l.refresh();
             }
+        });
+        ALL.with_borrow_mut(|all| {
+            all.retain(|l| l.strong_count() > 0);
+            all.push(Rc::downgrade(&lib));
         });
         lib
     }

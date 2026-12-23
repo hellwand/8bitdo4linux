@@ -26,7 +26,9 @@
 //! then leaves the macro incomplete. `["mock","input","<input event JSON>"]` streams that instead of the synthetic input,
 //! `["mock","rumble"]` returns the strengths of all `rumble hold` so far, and which had `--full`,
 //! `["mock","delay","ms"]` makes the next command take that long,
-//! `["mock","tear"]` makes the next `settings set` reach the controller but fail without a commit.
+//! `["mock","tear"]` makes the next `settings set` reach the controller but fail without a commit,
+//! `["mock","refuse"]` refuses the next `settings set` or `macro upload` with `device_busy`,
+//! `["mock","restart"]` makes it forget what the flash holds, like a daemon that was restarted.
 
 use eightbitdo_proto::macros::{MAX_STEPS, MacroUpload};
 use eightbitdo_proto::plan::{self, Diff};
@@ -49,6 +51,8 @@ fn bad(msg: impl Into<String>) -> Fail {
 
 pub struct Mock {
     pub config: Config,
+    /// The active slot that the flash holds, if it is known.
+    pub stored: Option<u16>,
     pub led: LedEffect,
     /// Counts the writes, like the daemon; also in every reply.
     pub rev: u64,
@@ -67,6 +71,8 @@ pub struct Mock {
     /// Set by `mock tear`; `torn` like in the daemon.
     pub tear: bool,
     pub torn: bool,
+    /// Set by `mock refuse`.
+    pub refuse: bool,
     /// Set by `mock delay`.
     pub delay: Duration,
     /// Set by `mock break`.
@@ -122,8 +128,10 @@ impl Default for Mock {
 
 impl Mock {
     pub fn new() -> Mock {
+        let config = fixture();
         Mock {
-            config: fixture(),
+            stored: Some(config.cur_slot),
+            config,
             led: LedEffect::Hotwheel,
             macro_steps: HashMap::new(),
             calibration: None,
@@ -136,6 +144,7 @@ impl Mock {
             commits: 0,
             tear: false,
             torn: false,
+            refuse: false,
             delay: Duration::ZERO,
             break_after: None,
             lost_writes: std::env::var("MOCK_UNVERIFIED").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
@@ -165,6 +174,7 @@ impl Mock {
     /// Commits everything to the flash.
     pub fn flash(&mut self) {
         self.commits += 1;
+        self.stored = Some(self.config.cur_slot);
         self.unsaved = false;
         self.torn = false;
         self.commit_at = None;
@@ -176,6 +186,7 @@ impl Mock {
         let next = (1..=SLOT_COUNT).map(|k| (cur + k) % SLOT_COUNT).find(|&i| self.config.slots[i].marker.is_enabled());
         if let Some(n) = next {
             self.config.cur_slot = n as u16;
+            self.stored = Some(n as u16);
         }
     }
 
@@ -195,6 +206,7 @@ impl Mock {
         });
         if std::env::var_os("MOCK_NO_LIVE").is_none() {
             v["unsaved"] = json!(self.unsaved || self.torn);
+            v["active_saved"] = json!(self.stored.map(|s| s == self.config.cur_slot));
         }
         v
     }
@@ -251,6 +263,11 @@ impl Mock {
         let live = matches!(last, Some("--live" | "--no-commit")) && std::env::var_os("MOCK_NO_LIVE").is_none();
         let plain: Vec<String> = args.iter().filter(|a| !live || Some(a.as_str()) != last).cloned().collect();
         std::thread::sleep(std::mem::take(&mut self.delay));
+        let what = (args.first().map(String::as_str), args.get(1).map(String::as_str));
+        let refusable = matches!(what, (Some("settings"), Some("set")) | (Some("macro"), Some("upload")));
+        if refusable && std::mem::take(&mut self.refuse) {
+            return Err(("device_busy", "the controller linked just now; try again in 5 s (mock)".into()));
+        }
         let mut r = self.answer(&plain, progress);
         // Every save commits everything; settings with `--live` or `--no-commit` do not.
         let write = args.first().is_some_and(|a| a == "settings") && args.get(1).is_some_and(|a| a == "set");
@@ -628,6 +645,14 @@ impl Mock {
             }
             ["mock", "delay", ms] => {
                 self.delay = Duration::from_millis(ms.parse().map_err(|_| bad("a number"))?);
+                Ok(json!({}))
+            }
+            ["mock", "refuse"] => {
+                self.refuse = true;
+                Ok(json!({}))
+            }
+            ["mock", "restart"] => {
+                self.stored = None;
                 Ok(json!({}))
             }
             ["mock", "tear"] => {
