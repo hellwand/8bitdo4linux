@@ -31,6 +31,7 @@
 //! `["mock","refuse"]` refuses the next `settings set` or `macro upload` with `device_busy`,
 //! `["mock","cut","n"]` lets n more writing commands through and refuses all others until `["mock","cut","off"]`,
 //! `["mock","switch"]` moves the controller's switch between 2.4G and BT; both positions have the same profiles here,
+//! `["mock","several"]` refuses commands without `--device` from then on, as if a second controller had come,
 //! `["mock","pause","ms"]` is MOCK_SLOW_MS from then on,
 //! `["mock","restart"]` makes it forget what the flash holds, like a daemon that was restarted.
 
@@ -85,6 +86,8 @@ pub struct Mock {
     pub break_after: Option<u64>,
     /// Set by `mock cut`.
     pub cut_after: Option<u64>,
+    /// Set by `mock several`.
+    pub several: bool,
     /// Milliseconds per progress step.
     pub pause: u64,
     /// So many writes are still to get lost.
@@ -159,6 +162,7 @@ impl Mock {
             delay: Duration::ZERO,
             break_after: None,
             cut_after: None,
+            several: false,
             pause: std::env::var("MOCK_SLOW_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(120),
             lost_writes: std::env::var("MOCK_UNVERIFIED").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
         }
@@ -338,6 +342,8 @@ impl Mock {
                 SECOND_ID => return Err(("no_device", "the controller is not linked (mock)".into())),
                 other => return Err(("no_device", format!("no device {other}"))),
             }
+        } else if self.several && args.first().is_some_and(|a| a != "mock") {
+            return Err(bad("several controllers connected; add --device <id>"));
         }
         let a: Vec<&str> = args.iter().map(String::as_str).collect();
         self.tick();
@@ -683,6 +689,10 @@ impl Mock {
             }
             ["mock", "cut", n] => {
                 self.cut_after = n.parse().ok();
+                Ok(json!({}))
+            }
+            ["mock", "several"] => {
+                self.several = true;
                 Ok(json!({}))
             }
             ["mock", "switch"] => {

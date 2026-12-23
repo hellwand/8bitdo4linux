@@ -52,11 +52,14 @@ impl Controller {
 
     /// Runs the command line in the folder of the test: success, and what it says.
     fn run(&self, args: &[&str]) -> (bool, String) {
+        // The mock daemon gets a second controller after some seconds.
+        self.run_exactly(&[args, &["--device", "A1B2C3D4E5"]].concat())
+    }
+
+    fn run_exactly(&self, args: &[&str]) -> (bool, String) {
         let mut c = Command::new(env!("CARGO_BIN_EXE_8bitdo4linux"));
         c.current_dir(&self.dir).env("XDG_DATA_HOME", self.dir.join("data"));
-        // The mock daemon gets a second controller after some seconds.
-        let device = ["--device", "A1B2C3D4E5"];
-        let o = c.arg("--socket").arg("s.sock").args(args).args(device).output().unwrap();
+        let o = c.arg("--socket").arg("s.sock").args(args).output().unwrap();
         let text = [o.stdout, o.stderr].concat();
         (o.status.success(), String::from_utf8(text).unwrap())
     }
@@ -230,6 +233,23 @@ fn bluetooth_leaves_the_macros_out_and_says_so() {
     c.ask(&["mock", "switch"]);
     let text = c.ok(&["restore", "bt.json", "--dry-run"]);
     assert!(text.contains("for Bluetooth, but the switch on the controller is at the one for 2.4 GHz"), "{text}");
+}
+
+/// Why: another controller can take the place of the only one at any time. What is left of the restore must
+/// not go to it: it was neither compared nor saved.
+#[test]
+fn without_device_everything_goes_to_the_controller_that_was_found_first() {
+    let c = Controller::new("device");
+    c.upload(0, 0, 3);
+    c.ok(&["backup", "all.json"]);
+    let before = c.contents();
+    c.change_everything();
+    c.ask(&["mock", "several"]);
+    for args in [&["backup", "other.json"][..], &["restore", "all.json", "--confirm"]] {
+        let (ok, text) = c.run_exactly(args);
+        assert!(ok, "{args:?}: {text}");
+    }
+    assert_eq!(c.contents(), before);
 }
 
 /// Why: an empty file under the name that was asked for looks like a backup, and trying again is refused.

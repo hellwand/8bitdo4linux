@@ -51,8 +51,9 @@ fn args(words: &[&str]) -> Vec<String> {
     words.iter().map(|w| w.to_string()).collect()
 }
 
-/// Reads all that belongs into a backup.
-fn read(socket: &Path, device: Option<&str>) -> Result<Backup, String> {
+/// Reads all that belongs into a backup. Also returns the id of the controller, for all that follows: without
+/// one the daemon takes whichever is there.
+fn read(socket: &Path, device: Option<&str>) -> Result<(Backup, String), String> {
     let status = request(socket, args(&["status"]), None, false)?;
     let all = status["devices"].as_array().map_or(&[][..], Vec::as_slice);
     let d = match (device, all) {
@@ -61,12 +62,15 @@ fn read(socket: &Path, device: Option<&str>) -> Result<Backup, String> {
         (None, []) => return Err("no 8BitDo controller found".into()),
         (None, _) => return Err("several controllers are connected; choose one with --device".into()),
     };
-    let call = |a| request(socket, a, device, true);
+    let id = d["id"].as_str().ok_or("the controller has no id")?;
+    let call = |a| request(socket, a, Some(id), true);
     let reading = Reading::start(&call(args(&["profile", "get", "all"]))?, None)?;
     let steps = reading.commands().into_iter().map(call).collect::<Result<Vec<_>, _>>()?;
     let contents = reading.finish(&steps)?;
     let led = call(args(&["settings", "led", "get"]))?;
-    Backup::new(contents, &led, d["model"].as_str().unwrap_or_default(), d["firmware"].as_str(), SystemTime::now())
+    let model = d["model"].as_str().unwrap_or_default();
+    let b = Backup::new(contents, &led, model, d["firmware"].as_str(), SystemTime::now())?;
+    Ok((b, id.to_owned()))
 }
 
 /// Writes a new file: all of it or nothing, and never over another one.
@@ -126,7 +130,7 @@ pub fn backup(socket: &Path, a: BackupArgs) -> Result<(), String> {
     if a.file.symlink_metadata().is_ok() {
         return Err(with_path(&a.file)(io::ErrorKind::AlreadyExists.into()));
     }
-    let b = read(socket, a.device.as_deref())?;
+    let (b, _) = read(socket, a.device.as_deref())?;
     b.check().map_err(|e| format!("nothing was saved, because this could not be restored: {e}"))?;
     write_new(&a.file, &b.to_text()).map_err(with_path(&a.file))?;
     println!("saved the profiles for {} to {}", b.store.text(), a.file.display());
@@ -165,10 +169,9 @@ fn keep_copy(now: &Backup) -> Result<PathBuf, String> {
 }
 
 pub fn restore(socket: &Path, a: RestoreArgs) -> Result<(), String> {
-    let device = a.device.as_deref();
     let file = File::open(&a.file).map_err(with_path(&a.file))?;
     let file = Backup::read(file).map_err(|e| format!("{}: {e}", a.file.display()))?;
-    let now = read(socket, device)?;
+    let (now, device) = read(socket, a.device.as_deref())?;
     let plan = Restore::new(&now, &file)?;
     show(&now, &file, &plan);
     let other = now.store != file.store;
@@ -198,7 +201,7 @@ pub fn restore(socket: &Path, a: RestoreArgs) -> Result<(), String> {
     }
     let (mut replies, mut error) = (Vec::new(), None);
     for c in plan.commands() {
-        match request(socket, c.clone(), device, true) {
+        match request(socket, c.clone(), Some(&device), true) {
             Ok(v) => replies.push(Some(v)),
             Err(e) => {
                 replies.push(None);
