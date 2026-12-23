@@ -53,19 +53,14 @@ fn a_profile_on_this_computer_never_writes_to_the_controller() {
     // replaced, and then that slot's profile is open on the same page.
     let edit = app.edit("sticks");
     let racing = app.stored(1);
-    let put = |action: &str| {
-        let b = app.find::<gtk::MenuButton>(|b| b.label().is_some_and(|l| l == "Put on controller")).expect("button");
-        b.popup();
-        b.activate_action(action, None).unwrap();
-        b.popdown();
-        pump(3000);
-    };
-    put("menu.a0-1");
+    app.put(1);
+    pump(3000);
     let question = app.answer("cancel");
     assert!(question.contains("Replace \"Profile 2: Racing\"?"), "{question}");
     assert_eq!(app.stored(1), racing);
     assert_ne!(file().sticks, saved.sticks, "the edit is saved to the file");
-    put("menu.a0-2");
+    app.put(2);
+    pump(3000);
     assert_eq!(app.stored(2).sticks, file().sticks);
     assert!(app.shows("Profile 3 on the controller \u{b7} Active"));
     assert_eq!(app.find::<gtk::Scale>(|_| true).map(|s| s.value()), Some(edit), "on the same page");

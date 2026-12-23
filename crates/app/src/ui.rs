@@ -36,6 +36,8 @@ struct Ui {
     revert_action: gio::SimpleAction,
     /// Controllers in the last state (0 without a daemon connection).
     last_count: std::cell::Cell<usize>,
+    /// The controller that was opened last.
+    last_id: RefCell<Option<String>>,
     /// Cleared once the user goes back to the list themselves; then the list stays.
     auto_open: std::cell::Cell<bool>,
 }
@@ -277,6 +279,7 @@ fn build(app: &adw::Application, weak: Weak<Ui>) -> Ui {
         apply_action: gio::SimpleAction::new("apply", None),
         revert_action: gio::SimpleAction::new("revert", None),
         last_count: Default::default(),
+        last_id: Default::default(),
         auto_open: std::cell::Cell::new(true),
     };
     ui.show_problem_text("Connecting", "Waiting for the 8bitdo4linux daemon.", true);
@@ -346,12 +349,14 @@ impl Ui {
         }
         // A profile that stayed open without a controller gets the one that comes: its page goes
         // below the profile.
+        let ids: Vec<_> = devices.iter().map(|d| d.id.as_str()).collect();
+        let id = coming_back(&ids, self.last_id.borrow().as_deref()).map(str::to_owned);
         if self.page.borrow().is_none()
             && self.shot.is_none()
-            && let [d] = devices
+            && let Some(id) = id
             && (self.editor().is_some() || should_auto_open(self.auto_open.get(), before, devices.len()))
         {
-            self.open_device(&d.id.clone());
+            self.open_device(&id);
         }
         if let Some(shot) = &self.shot
             && !self.shot_scheduled.get()
@@ -550,6 +555,7 @@ impl Ui {
         // Fixed for this page: it closes when the connection to the daemon ends.
         menu::show_daemon_version(&view.version, daemon.as_deref());
         let (ctl, nav_page) = (view.ctl.clone(), view.nav_page.clone());
+        *self.last_id.borrow_mut() = Some(id.to_owned());
         *self.page.borrow_mut() = Some(OpenDevice { id: id.to_owned(), profiles: dev.profiles.clone(), view });
         if let Some(e) = self.editor.borrow().as_ref() {
             e.update(Some(&dev), multi);
@@ -747,6 +753,15 @@ fn should_auto_open(allowed: bool, before: usize, now: usize) -> bool {
     allowed && before == 0 && now == 1
 }
 
+/// The controller for a profile that is open without one: the one it was opened with (after a restart
+/// of the daemon several may come at once), or else the only one.
+fn coming_back<'a>(ids: &[&'a str], last: Option<&str>) -> Option<&'a str> {
+    match ids {
+        [id] => Some(id),
+        _ => ids.iter().find(|id| Some(**id) == last).copied(),
+    }
+}
+
 /// The command that starts the daemon, selectable and with a Copy button (the page is for people
 /// who have no daemon yet, and the command needs a terminal).
 fn start_command() -> gtk::Widget {
@@ -793,7 +808,7 @@ fn problem_text(p: &Problem) -> (&'static str, String) {
 
 #[cfg(test)]
 mod tests {
-    use super::should_auto_open;
+    use super::{coming_back, should_auto_open};
 
     #[test]
     fn one_controller_opens_directly() {
@@ -814,5 +829,14 @@ mod tests {
         assert!(!should_auto_open(true, 2, 1));
         // A state update with the same single controller is not an appearance.
         assert!(!should_auto_open(true, 1, 1));
+    }
+
+    #[test]
+    fn an_open_profile_gets_its_own_controller_back() {
+        // "Put on controller" writes to it: with several, never to one the user did not open.
+        assert_eq!(coming_back(&["a", "b"], Some("b")), Some("b"));
+        assert_eq!(coming_back(&["a", "b"], None), None);
+        assert_eq!(coming_back(&["a", "b"], Some("c")), None);
+        assert_eq!(coming_back(&["a"], Some("c")), Some("a"), "the only one is no choice");
     }
 }

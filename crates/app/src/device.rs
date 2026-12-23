@@ -494,7 +494,7 @@ impl Ctl {
 
     /// Whether a profile can be written into a slot now.
     pub fn can_put(&self) -> bool {
-        self.connected.get() && self.known.list.borrow().is_some()
+        self.connected.get() && !self.busy.get() && self.known.list.borrow().is_some()
     }
 
     pub fn device_arg(&self) -> Option<String> {
@@ -1032,7 +1032,10 @@ impl Ctl {
         }
         self.known.set_active(slot);
         self.known_changed();
-        self.quiet.set(Some(*self.current.borrow()));
+        // The flash write takes seconds, and what is clicked meanwhile would be dropped.
+        if !persist {
+            self.quiet.set(Some(*self.current.borrow()));
+        }
         self.run(
             "Switching the active profile",
             vec![commands::profile_activate(slot, persist)],

@@ -98,9 +98,11 @@ pub fn today() -> String {
     gtk::glib::DateTime::now_local().and_then(|d| d.format("%Y-%m-%d")).map_or_else(|_| String::new(), Into::into)
 }
 
-/// Writes the file of a profile again.
+/// Writes the file of a profile again. The old one is replaced only once the new one is complete: it
+/// is the only copy.
 pub fn write(path: &Path, slot: &Slot, saved: Option<&str>) -> Result<(), String> {
-    std::fs::write(path, to_text(slot, saved)).map_err(|e| format!("Cannot save the profile: {e}"))
+    gtk::glib::file_set_contents(path, to_text(slot, saved).as_bytes())
+        .map_err(|e| format!("Cannot save the profile: {e}"))
 }
 
 /// Saves a profile as a new library file and returns its path.
@@ -189,6 +191,20 @@ mod tests {
         assert_eq!(list(&d).0.len(), 2);
         assert!(import(&d, "{\"no\": 1}", "x").is_err(), "not a profile");
         assert!(import(&d, "nonsense", "x").is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Every Apply writes the only copy of the profile again. A full disk or a crash meanwhile must
+    /// leave the old one: a second link to it shows whether it was written into.
+    #[test]
+    fn writing_again_never_touches_the_old_file() {
+        let d = tmp("again");
+        let path = save(&d, &named("Old"), "2026-12-23").unwrap();
+        let old = std::fs::read_to_string(&path).unwrap();
+        std::fs::hard_link(&path, d.join("link")).unwrap();
+        write(&path, &named("New"), None).unwrap();
+        assert_eq!(list(&d).0[0].name(), "New");
+        assert_eq!(std::fs::read_to_string(d.join("link")).unwrap(), old);
         let _ = std::fs::remove_dir_all(&d);
     }
 

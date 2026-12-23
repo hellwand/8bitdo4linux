@@ -20,6 +20,7 @@ pub struct App {
     pub win: gtk::Window,
     mock: Child,
     path: PathBuf,
+    env: &'static [(&'static str, &'static str)],
 }
 
 impl Drop for App {
@@ -32,12 +33,17 @@ impl Drop for App {
 impl App {
     /// Starts the daemon and the app; `file` is a profile that is only on this computer.
     pub fn start(file: Option<&str>) -> App {
+        Self::start_with(file, &[])
+    }
+
+    /// [`App::start`] with settings for the mock daemon.
+    pub fn start_with(file: Option<&str>, env: &'static [(&'static str, &'static str)]) -> App {
         if let Some(name) = file {
             let mut s = model::default_slot(0);
             s.name = eightbitdo_proto::profile::Name::new(name).unwrap();
             library::save(&library::dir(), &s, "2026-12-01").unwrap();
         }
-        let mock = Self::daemon();
+        let mock = Self::daemon(env);
         let path = PathBuf::from(std::env::var("EIGHTBITDO4LINUX_SOCKET").unwrap());
         adw::init().unwrap();
         let app = adw::Application::builder().application_id("test.app").build();
@@ -45,11 +51,12 @@ impl App {
         ui::activate(&app);
         pump(3000);
         let win = app.windows().into_iter().next().expect("main window");
-        App { win, mock, path }
+        App { win, mock, path, env }
     }
 
-    fn daemon() -> Child {
-        let mock = Command::new(std::env::var("MOCK").expect("MOCK")).env("MOCK_STABLE", "1").spawn().unwrap();
+    fn daemon(env: &[(&str, &str)]) -> Child {
+        let mut mock = Command::new(std::env::var("MOCK").expect("MOCK"));
+        let mock = mock.env("MOCK_STABLE", "1").envs(env.iter().copied()).spawn().unwrap();
         std::thread::sleep(Duration::from_secs(1));
         mock
     }
@@ -60,7 +67,7 @@ impl App {
     }
 
     pub fn start_daemon(&mut self) {
-        self.mock = Self::daemon();
+        self.mock = Self::daemon(self.env);
     }
 
     pub fn request(&self, args: commands::Args) -> Value {
@@ -137,6 +144,20 @@ impl App {
         let b = self.find::<gtk::Button>(|b| b.label().is_some_and(|l| l == label));
         b.unwrap_or_else(|| panic!("no button {label}")).emit_clicked();
         pump(1500);
+    }
+
+    /// The button "Put on controller" of the opened profile.
+    pub fn put_button(&self) -> gtk::MenuButton {
+        let b = self.find::<gtk::MenuButton>(|b| b.label().is_some_and(|l| l == "Put on controller"));
+        b.expect("Put on controller")
+    }
+
+    /// Chooses a slot in its menu.
+    pub fn put(&self, slot: usize) {
+        let b = self.put_button();
+        b.popup();
+        b.activate_action(&format!("menu.a0-{slot}"), None).unwrap();
+        b.popdown();
     }
 
     pub fn back(&self) {

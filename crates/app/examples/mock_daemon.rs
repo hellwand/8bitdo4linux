@@ -326,6 +326,10 @@ impl Mock {
                 if std::env::var_os("MOCK_FAIL_WRITES").is_some() {
                     return Err(("device_error", "the controller did not acknowledge the write (mock)".into()));
                 }
+                if !rest.is_empty() {
+                    let pause: u64 = std::env::var("MOCK_SLOW_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
+                    std::thread::sleep(Duration::from_millis(pause)); // the flash write
+                }
                 self.config.cur_slot = n;
                 Ok(json!({"active": (n < 3).then_some(n), "persisted": !rest.is_empty(), "verified": true}))
             }
