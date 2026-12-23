@@ -1,5 +1,5 @@
-//! GTK regression test: on the Vibration page LT, RT and A of the controller, and the buttons of the
-//! page, run the motors at the level of the sliders for as long as they are held, and nothing is
+//! GTK regression test: on the Vibration page LT and RT of the controller, and the buttons of the page,
+//! run the motors at the level of the sliders for as long as they are held, and nothing is
 //! written for that. Motors that keep running, or run behind another page, would be a nuisance.
 //!
 //! Needs a display that gives the window the focus (`weston --backend=headless --fake-seat`) and the
@@ -112,6 +112,12 @@ fn motors_run_only_while_held_and_in_front() {
     assert_eq!((holds().last(), running()), (Some(&[0, 0]), 0), "stopped on release");
     pump(600);
     assert_eq!(holds().len(), n, "and silent afterwards");
+
+    // A does nothing here: it is remapped too easily, and LT with RT already runs both motors.
+    hold(0.0, 0.0, &["A"]);
+    pump(400);
+    assert_eq!((holds().len(), running()), (n, 0), "A runs no motor");
+    hold(0.0, 0.0, &[]);
 
     // The page's own buttons.
     let mut buttons = Vec::<gtk::Button>::new();

@@ -1,5 +1,5 @@
-//! "Try it" on the Vibration page: while LT, RT or A is held on the controller, or a button here, the
-//! motors run at the level their slider shows, saved or not. Nothing is written for that.
+//! "Try it" on the Vibration page: while LT (left motor) or RT (right motor) is held on the controller, or a
+//! button here, the motors run at the level their slider shows, saved or not. Nothing is written for that.
 //!
 //! The app repeats `rumble hold` while something is held; the daemon stops the motors when the
 //! repeats stay away, so a crash of the app cannot leave them running. One request at a time: the next
@@ -56,21 +56,20 @@ fn reported_as(active: Option<&Slot>, b: Button) -> Option<Output> {
     }
 }
 
-/// LT, RT and A, as the live input shows them.
-fn buttons(active: Option<&Slot>) -> [Option<Output>; 3] {
-    [Button::Lt, Button::Rt, Button::A].map(|b| reported_as(active, b))
+/// LT and RT, as the live input shows them.
+fn buttons(active: Option<&Slot>) -> [Option<Output>; 2] {
+    [Button::Lt, Button::Rt].map(|b| reported_as(active, b))
 }
 
 /// Which motors the held buttons run. `was`: the triggers held before (LT, RT as reported).
-fn motors(buttons: [Option<Output>; 3], s: &InputSample, was: &mut [bool; 2]) -> [bool; 2] {
+fn motors(buttons: [Option<Output>; 2], s: &InputSample, was: &mut [bool; 2]) -> [bool; 2] {
     *was = [(s.lt, was[0]), (s.rt, was[1])].map(|(v, w)| v > if w { RELEASE } else { PRESS });
-    let held = buttons.map(|o| match o {
+    buttons.map(|o| match o {
         Some(Output::Lt) => was[0],
         Some(Output::Rt) => was[1],
         Some(o) => s.keys & macro_steps::key_bit(o) != 0,
         None => false,
-    });
-    [held[0] || held[2], held[1] || held[2]]
+    })
 }
 
 /// What stands under a motor: how to run it, and why it may feel weaker than the slider or not run.
@@ -88,6 +87,11 @@ fn motor_text(button: &str, seen: bool, level: u8, stored: f32) -> String {
         _ => String::new(),
     };
     how + &limit
+}
+
+/// What stands under "Both motors".
+fn both_text(seen: [bool; 2]) -> &'static str {
+    if seen == [true; 2] { "Hold LT and RT together, or the button here." } else { "Hold the button here." }
 }
 
 struct Row {
@@ -234,7 +238,7 @@ impl VibrationTest {
         for (i, button) in ["LT", "RT"].into_iter().enumerate() {
             self.rows[i].row.set_subtitle(&motor_text(button, seen[i], levels[i], stored[i]));
         }
-        self.rows[2].row.set_subtitle(&motor_text("A", seen[2], 1, 1.0));
+        self.rows[2].row.set_subtitle(both_text(seen));
         let on = [want[0] > 0, want[1] > 0, want[0] > 0 && want[1] > 0];
         for (r, on) in self.rows.iter().zip(on) {
             r.state.set_text(if on { "Running" } else { "" });
@@ -396,14 +400,13 @@ mod tests {
     }
 
     #[test]
-    fn lt_and_rt_run_one_motor_each_and_a_both() {
+    fn lt_and_rt_run_one_motor_each_and_together_both() {
         let b = buttons(None);
         let run = |s: InputSample| motors(b, &s, &mut [false; 2]);
         assert_eq!(run(sample(1.0, 0.0, &[])), [true, false]);
         assert_eq!(run(sample(0.0, 1.0, &[])), [false, true]);
         assert_eq!(run(sample(1.0, 1.0, &[])), [true, true]);
-        assert_eq!(run(sample(0.0, 0.0, &["A"])), [true, true]);
-        assert_eq!(run(sample(0.0, 0.0, &["B", "LB"])), [false, false]);
+        assert_eq!(run(sample(0.0, 0.0, &["A", "B", "LB"])), [false, false], "no other button counts");
     }
 
     /// A finger resting at the threshold must not chop the vibration.
@@ -418,18 +421,18 @@ mod tests {
     #[test]
     fn remapped_buttons_are_followed_and_unseen_ones_reported() {
         let mut p = model::default_slot(0);
-        assert_eq!(buttons(Some(&p)), [Some(Output::Lt), Some(Output::Rt), Some(Output::A)]);
-        p.map.set(Button::A, Output::Disabled);
+        assert_eq!(buttons(Some(&p)), [Some(Output::Lt), Some(Output::Rt)]);
+        p.map.set(Button::Rt, Output::Disabled);
         p.map.set(Button::Lt, Output::Rb);
         let b = buttons(Some(&p));
-        assert_eq!(b, [Some(Output::Rb), Some(Output::Rt), None]);
+        assert_eq!(b, [Some(Output::Rb), None]);
         assert_eq!(motors(b, &sample(0.0, 0.0, &["RB"]), &mut [false; 2]), [true, false]);
-        assert!(motor_text("A", false, 1, 1.0).contains("A is changed in the active profile"));
+        assert!(motor_text("RT", false, 1, 1.0).contains("RT is changed in the active profile"));
 
         let mut p = model::default_slot(0);
         p.special.marker = Marker::ENABLED;
         p.special.features |= feature::SWAP_TRIGGERS;
-        assert_eq!(buttons(Some(&p))[..2], [Some(Output::Rt), Some(Output::Lt)]);
+        assert_eq!(buttons(Some(&p)), [Some(Output::Rt), Some(Output::Lt)]);
     }
 
     #[test]
@@ -438,5 +441,7 @@ mod tests {
         assert!(motor_text("LT", true, 3, 0.0).contains("saved as off"));
         assert!(motor_text("LT", true, 4, 0.4).contains("level 2"));
         assert_eq!(motor_text("LT", true, 2, 0.4), "Hold LT, or the button here.");
+        assert!(both_text([true; 2]).contains("LT and RT together"));
+        assert!(!both_text([true, false]).contains("RT"), "holding both cannot work then");
     }
 }

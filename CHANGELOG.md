@@ -18,8 +18,8 @@ All notable changes to this project are documented in this file. The format foll
 - The app says so when the running daemon is a different build, for example after an update without a
   restart of the service (#83).
 - Vibration: feel each motor at the level its slider shows, before saving it. Hold LT for the left motor,
-  RT for the right one or A for both, on the controller or with the buttons of the page. A level above
-  the one saved in the active profile is only felt after saving; the page says so (#81).
+  RT for the right one or both together, on the controller or with the buttons of the page. A level
+  above the one saved in the active profile is only felt after saving; the page says so (#81).
 - `rumble hold` in the daemon's socket: runs the motors until it is not repeated any more (#81).
 
 ### Changed
