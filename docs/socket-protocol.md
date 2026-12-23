@@ -58,7 +58,7 @@ Calibration (stick and trigger centre/range on the controller's second chip) and
 | args | result |
 |---|---|
 | `["calibrate","start","<both\|sticks\|triggers>"]` | `{"stage":"moving","target":"both"}`. Sends `81 04 60 00 <0\|1\|2> 00 00 00 FF FF`; the ack comes only after the chip sampled 32 rest positions, so it is awaited up to 15 s, with `{"event":"progress","id":N,"stage":"centering"}` once at the start and then every second. Opens a calibration session |
-| `["calibrate","save"]` | `{"saved":true,"target":"both"}`. Sends `81 04 61 00 <arg> 00 00 00 FF FF` for the session's target (ack status 05 = success); closes the session. `bad_args` without a session |
+| `["calibrate","save"]` | `{"saved":true,"target":"both"}`. Sends `81 04 61 00 <arg> 00 00 00 FF FF` for the session's target (the firmware answers `02 04 04 00 <status> 00`, with the status where the command byte belongs; status 05 = success); closes the session. `bad_args` without a session |
 | `["calibrate","abort"]` | `{"aborted":true}` (`false` if no session was open). Ends the session in the daemon only and sends nothing: the firmware has no abort command. The controller may stay in calibration mode (sticks held neutral) until it is saved, calibrated again or power-cycled |
 | `["reset","--confirm"]` | `{"slots_cleared":3,"led":"Dynamic","macros_erased":1,"motion":"off","verified":true}`, see [profile-protocol.md](profile-protocol.md). The literal `--confirm` is required (`bad_args` otherwise). Does not touch the stick calibration |
 

@@ -11,6 +11,13 @@ All notable changes to this project are documented in this file. The format foll
 - The app shows its version at the bottom of the controller list and of the sidebar, also without a
   controller.
 
+### Fixed
+
+- Calibration over the 2.4 GHz dongle: saving worked all along, but the controller's firmware
+  answers with its status in place of the command byte (`02 04 04 00 05 00`), so the daemon took
+  it for no answer at all. That layout is recognised now, and the app no longer asks for the USB
+  cable (#57; saved over the dongle on the hardware).
+
 ## [0.1.3] - 2026-12-23
 
 ### Added

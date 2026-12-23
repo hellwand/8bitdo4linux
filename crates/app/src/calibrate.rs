@@ -206,23 +206,6 @@ pub fn open(ctl: &Rc<Ctl>) {
         ctl.toast("Apply or revert your unsaved changes first.");
         return;
     }
-    // Over the 2.4 GHz dongle the controller's answer to "save" never arrives (#57; the cable
-    // gets it): do not start a session that cannot be confirmed.
-    if !ctl.cable.get() {
-        let d = adw::MessageDialog::new(
-            Some(&ctl.window),
-            Some("Connect the USB cable"),
-            Some(
-                "Calibration needs the controller connected with a USB cable; over the 2.4 GHz \
-                 dongle saving cannot be confirmed.\n\nWithout a computer: hold LB + RB + View + Menu \
-                 for 8 seconds (the status LED blinks), leave the sticks alone for a moment, rotate both sticks \
-                 along their edge and press both triggers fully, then press the four buttons again.",
-            ),
-        );
-        d.add_response("ok", "OK");
-        d.present();
-        return;
-    }
     open_at(ctl, None);
 }
 

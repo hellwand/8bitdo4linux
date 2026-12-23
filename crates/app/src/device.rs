@@ -245,8 +245,6 @@ pub struct Ctl {
     busy_text: RefCell<String>,
     /// Connection and battery of the idle line (set by [`DeviceView::update`]).
     device_info: RefCell<(String, String)>,
-    /// Connected with a USB cable (calibration needs it, see calibrate::open).
-    pub cable: Cell<bool>,
     cur_dirty: Cell<bool>,
     recently_saved: Cell<bool>,
     saved_gen: Cell<u32>,
@@ -1158,7 +1156,6 @@ impl DeviceView {
             status_end,
             busy_text: RefCell::new(String::new()),
             device_info: RefCell::new((String::new(), String::new())),
-            cable: Cell::new(false),
             cur_dirty: Cell::new(false),
             recently_saved: Cell::new(false),
             saved_gen: Cell::new(0),
@@ -1335,7 +1332,6 @@ impl DeviceView {
         self.nav_page.set_title(&name);
         self.overview.update(d);
         self.firmware.set_description(Some(&firmware_text(d.firmware.as_deref())));
-        self.ctl.cable.set(d.connection == Connection::Cable);
         *self.ctl.device_info.borrow_mut() = (
             connection_text(&d.connection).to_owned(),
             d.battery_percent.map_or_else(String::new, |_| format!("Battery {}", Battery::text(d))),

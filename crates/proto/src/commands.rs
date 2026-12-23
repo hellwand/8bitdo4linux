@@ -34,6 +34,11 @@ pub enum Ack {
     /// Channel-4 reply to the calibration commands: like `Controller`, but the length byte [2] is
     /// 04 or 05, because the dongle's ack carries the co-processor's status there (firmware analysis).
     ControllerStatus { cmd: u8, sub: u8 },
+    /// The ack to calibrate save (`61`). Firmware 1.09/1.10 builds it with the helper at 0x11428,
+    /// which copies the status over the command word: the controller answers
+    /// `02 04 04 00 <status> 00`, the `61` is gone (captured over the dongle: `02 04 04 00 05 00`,
+    /// 17 ms after the request). The documented `02 04 <status> 00 61 00` is accepted as well.
+    CalibrateSaved,
     /// Channel-5 reply `02 05 .. .. <cmd>` (dongle-local).
     Dongle { cmd: u8 },
     /// The odd answer to `81 05 00 21 01`: `02 22 <fw> ..`.
@@ -49,6 +54,15 @@ impl Ack {
             }
             Ack::ControllerStatus { cmd, sub } => {
                 reply.len() >= 6 && matches!(reply[2], 0x04 | 0x05) && reply[3] == 0 && is_reply(reply, cmd, sub)
+            }
+            Ack::CalibrateSaved => {
+                reply.len() >= 6
+                    && reply[0] == IN_ID
+                    && reply[1] == 0x04
+                    && reply[3] == 0
+                    && reply[5] == 0
+                    && ((matches!(reply[2], 0x04 | 0x05) && reply[4] == 0x61)
+                        || (reply[2] == 0x04 && matches!(reply[4], 0x04 | 0x05)))
             }
             Ack::Dongle { cmd } => reply.len() >= 5 && reply[0] == IN_ID && reply[1] == CH_DONGLE && reply[4] == cmd,
             Ack::ColourVersion => reply.len() >= 2 && reply[0] == IN_ID && reply[1] == 0x22,
@@ -314,7 +328,7 @@ pub fn calibrate_start(target: CalTarget) -> Request {
 /// the normal success answer (the co-processor reply has no payload). [V code]
 pub fn calibrate_save(target: CalTarget) -> Request {
     let mut r = simple(0x61, 0, u16::from(target.arg()), true).slow();
-    r.ack = Ack::ControllerStatus { cmd: 0x61, sub: 0 };
+    r.ack = Ack::CalibrateSaved;
     r
 }
 
@@ -552,11 +566,24 @@ mod calibrate_tests {
 
     #[test]
     fn status_ack_accepts_04_and_05_only_for_its_command() {
+        let ack = calibrate_start(CalTarget::Triggers).ack;
+        assert!(ack.matches(&[0x02, 0x04, 0x05, 0x00, 0x60, 0x00]), "captured over the dongle");
+        assert!(ack.matches(&[0x02, 0x04, 0x04, 0x00, 0x60, 0x00]));
+        assert!(!ack.matches(&[0x02, 0x04, 0x05, 0x00, 0x61, 0x00]));
+        assert!(!ack.matches(&[0x02, 0x04, 0x06, 0x00, 0x60, 0x00]));
+    }
+
+    /// The save ack as the firmware really sends it: its helper overwrites the `61` with the
+    /// status, so waiting for `61` missed every save (the calibration was saved anyway; #57).
+    #[test]
+    fn save_ack_is_recognised_in_the_firmwares_shifted_layout() {
         let ack = calibrate_save(CalTarget::Both).ack;
-        assert!(ack.matches(&[0x02, 0x04, 0x05, 0x00, 0x61, 0x00]));
-        assert!(ack.matches(&[0x02, 0x04, 0x04, 0x00, 0x61, 0x00]));
-        assert!(!ack.matches(&[0x02, 0x04, 0x05, 0x00, 0x60, 0x00]));
-        assert!(!ack.matches(&[0x02, 0x04, 0x06, 0x00, 0x61, 0x00]));
+        assert!(ack.matches(&[0x02, 0x04, 0x04, 0x00, 0x05, 0x00]), "captured over the dongle");
+        assert!(ack.matches(&[0x02, 0x04, 0x04, 0x00, 0x04, 0x00]));
+        assert!(ack.matches(&[0x02, 0x04, 0x05, 0x00, 0x61, 0x00]), "the documented layout still counts");
+        assert!(!ack.matches(&[0x02, 0x04, 0x05, 0x00, 0x60, 0x00]), "not the start ack");
+        assert!(!ack.matches(&[0x02, 0x04, 0x04, 0x00, 0x06, 0x00]), "no other status");
+        assert!(!ack.matches(&[0x02, 0x05, 0x04, 0x00, 0x05, 0x00]), "not a dongle reply");
     }
 }
 
