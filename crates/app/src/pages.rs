@@ -70,6 +70,71 @@ const MACROS_HEADING: &str = "Macros";
 /// The same for the macros of the library: they are copied into the profile.
 const LIBRARY_HEADING: &str = "Macros on this computer";
 
+/// The entry behind the functions of an extra button that opens [`several_dialog`].
+const SEVERAL: &str = "Several buttons\u{2026}";
+
+/// Toggle buttons that flow into rows, for the buttons of the controller.
+pub fn toggles(labels: &[&str]) -> (gtk::FlowBox, Vec<gtk::ToggleButton>) {
+    let flow = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .min_children_per_line(4)
+        .max_children_per_line(8)
+        .homogeneous(true)
+        .column_spacing(6)
+        .row_spacing(6)
+        .margin_top(12)
+        .margin_bottom(12)
+        .build();
+    let toggle = |label: &&str| {
+        let b = gtk::ToggleButton::builder().label(*label).build();
+        flow.append(&b);
+        // The toggle takes the focus, not the box around it.
+        if let Some(c) = b.parent() {
+            c.set_focusable(false);
+        }
+        b
+    };
+    let all = labels.iter().map(toggle).collect();
+    (flow, all)
+}
+
+/// Asks what `b` presses together, starting with `now`; `f` gets the new value.
+fn several_dialog(window: &adw::ApplicationWindow, b: Button, now: Output, f: impl Fn(Output) + 'static) {
+    let all = model::combination(now);
+    let labels: Vec<String> = all.iter().map(|(o, _)| model::part_label(*o)).collect();
+    let (flow, buttons) = toggles(&labels.iter().map(String::as_str).collect::<Vec<_>>());
+    flow.set_max_children_per_line(4);
+    let d = adw::MessageDialog::new(
+        Some(window),
+        Some(&format!("Buttons for {}", model::button_short(b))),
+        Some("All of them are pressed together, LT and RT fully."),
+    );
+    d.set_extra_child(Some(&flow));
+    d.add_response("cancel", "Cancel");
+    d.add_response("set", "Set");
+    d.set_response_appearance("set", adw::ResponseAppearance::Suggested);
+    d.set_default_response(Some("set"));
+    d.set_close_response("cancel");
+    d.set_response_enabled("set", all.iter().any(|(_, on)| *on));
+    for (b, (_, on)) in buttons.iter().zip(&all) {
+        b.set_active(*on);
+    }
+    for b in &buttons {
+        let (d, buttons) = (d.downgrade(), buttons.iter().map(|b| b.downgrade()).collect::<Vec<_>>());
+        b.connect_toggled(move |_| {
+            if let Some(d) = d.upgrade() {
+                let any = buttons.iter().filter_map(|b| b.upgrade()).any(|b| b.is_active());
+                d.set_response_enabled("set", any);
+            }
+        });
+    }
+    d.connect_response(Some("set"), move |_, _| {
+        let pressed = all.iter().zip(&buttons).filter(|(_, b)| b.is_active());
+        f(Output::from_raw(pressed.fold(0, |raw, ((o, _), _)| raw | o.raw())));
+    });
+    d.present();
+}
+
 /// The entries of an open dropdown. The stock ones cut their text short in narrow rows; these are
 /// as wide as the longest text.
 fn full_text_list(row: &adw::ComboRow, longest: usize) -> gtk::SignalListItemFactory {
@@ -625,13 +690,17 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
     }
     // The list is the editor: every row has its own "Acts as" dropdown.
     let labels = model::output_labels(model::OUTPUT_CHOICES);
+    let mut with_several = labels.clone();
+    with_several.push(SEVERAL.to_owned());
+    let extra = [Button::P1, Button::P2, Button::P3, Button::P4];
     let mut choices_by_button: Vec<Option<Rc<ChoiceCombo>>> = vec![None; BUTTON_COUNT];
     let mut dots_by_button: Vec<Option<gtk::Button>> = vec![None; BUTTON_COUNT];
     let mut groups: Vec<adw::PreferencesGroup> = Vec::new();
     for (title, members) in model::BUTTON_GROUPS {
         let g = group(title, "");
         for b in *members {
-            let choice = ChoiceCombo::new(model::button_short(*b), &labels);
+            let choice =
+                ChoiceCombo::new(model::button_short(*b), if extra.contains(b) { &with_several } else { &labels });
             choice.row.add_css_class("compact-row");
             let mark = FactoryMark::on(&choice.row, false);
             g.add(&choice.row);
@@ -897,7 +966,17 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
             let (Some(ctl), Some(c)) = (ctl1.upgrade(), combo.upgrade()) else { return };
             let used: Vec<usize> = st1.macros.borrow().used().into_iter().map(|(i, _)| i).collect();
             let new = i.checked_sub(c.first_of_library(used.len())).and_then(|n| st1.offered(&ctl).into_iter().nth(n));
-            if let Some(o) = model::OUTPUT_CHOICES.get(i) {
+            if extra.contains(&b) && i == model::OUTPUT_CHOICES.len() {
+                let (c, page, st, refresh) = (Rc::downgrade(&ctl), page1.clone(), st1.clone(), refresh1.clone());
+                let now = st1.outputs.borrow()[b.index()];
+                several_dialog(&ctl.window, b, now, move |o| {
+                    let Some(ctl) = c.upgrade() else { return };
+                    st.outputs.borrow_mut()[b.index()] = o;
+                    choose_macro(&ctl, &page, &st, b, None);
+                    page.mark();
+                    refresh();
+                });
+            } else if let Some(o) = model::OUTPUT_CHOICES.get(i) {
                 st1.outputs.borrow_mut()[b.index()] = *o;
                 choose_macro(&ctl, &page1, &st1, b, None);
                 page1.mark();

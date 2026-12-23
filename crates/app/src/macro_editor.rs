@@ -8,7 +8,7 @@ use crate::library::{self, Macro};
 use crate::macro_library::{self, MacroLibrary};
 use crate::macro_steps::{self as steps, DIRECTIONS, KEYS, Recorder, key_bit};
 use crate::model;
-use crate::pages::{combo_row, flat_button, group};
+use crate::pages::{combo_row, flat_button, group, toggles};
 use adw::prelude::*;
 use eightbitdo_proto::macros::{MAX_STEPS, MacroFile, MacroStep, MacroUpload};
 use eightbitdo_proto::profile::{MACROS_PER_SLOT, MacroRecord, Output, Slot, is_endless};
@@ -238,27 +238,9 @@ fn open_for(goal: Goal, index: usize, draft: Draft) -> adw::Window {
     let detail = group("Selected step", "What is held down, and for how long.");
     let ms = spin("Length", "In milliseconds.", 1.0, 65_535.0, 10.0);
     detail.add(&ms);
-    let flow = gtk::FlowBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .min_children_per_line(4)
-        .max_children_per_line(8)
-        .homogeneous(true)
-        .column_spacing(6)
-        .row_spacing(6)
-        .margin_top(12)
-        .margin_bottom(12)
-        .build();
-    let toggle = |label: &str| {
-        let b = gtk::ToggleButton::builder().label(label).build();
-        flow.append(&b);
-        // The toggle takes the focus, not the box around it.
-        if let Some(c) = b.parent() {
-            c.set_focusable(false);
-        }
-        b
-    };
-    let keys: Vec<_> = KEYS.iter().map(|(_, n)| toggle(n)).collect();
-    let triggers = ["LT", "RT"].map(toggle);
+    let labels: Vec<&str> = KEYS.iter().map(|(_, n)| *n).chain(["LT", "RT"]).collect();
+    let (flow, mut keys) = toggles(&labels);
+    let triggers = keys.split_off(KEYS.len()).try_into().expect("LT and RT");
     detail.add(&flow);
     let sticks = ["Left stick", "Right stick"].map(|t| {
         let r = combo_row(t, "", &DIRECTIONS.map(|(_, n)| n));

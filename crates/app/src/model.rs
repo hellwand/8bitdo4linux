@@ -74,6 +74,39 @@ pub const OUTPUT_CHOICES: &[Output] = &[
     Output::Disabled,
 ];
 
+/// What a button can press together with others, in the order of the dialog. Left out are outputs that the
+/// controller sends in no combination, or that silence the whole button ([`Output::parts`], from the code of
+/// firmware 1.10), and P1 to R4, which games in X-input never see.
+pub const COMBINABLE: &[Output] = &[
+    Output::A,
+    Output::B,
+    Output::X,
+    Output::Y,
+    Output::Lb,
+    Output::Rb,
+    Output::Lt,
+    Output::Rt,
+    Output::L3,
+    Output::R3,
+    Output::Select,
+    Output::Start,
+    Output::Up,
+    Output::Down,
+    Output::Left,
+    Output::Right,
+    Output::Home,
+];
+
+/// What the dialog for several buttons shows for a button that is set to `now`, with what is pressed.
+/// A combination keeps everything it has, also what is not offered; another function that cannot be
+/// combined is no start for one.
+pub fn combination(now: Output) -> Vec<(Output, bool)> {
+    let parts = now.parts();
+    let start: &[Output] = if parts.len() > 1 || COMBINABLE.contains(&parts[0]) { &parts } else { &[] };
+    let more = start.iter().filter(|o| !COMBINABLE.contains(o));
+    COMBINABLE.iter().chain(more).map(|o| (*o, start.contains(o))).collect()
+}
+
 /// Buttons that may start a macro or enable motion control (the vendor app's list).
 pub const TRIGGER_CHOICES: &[Output] = &[
     Output::A,
@@ -149,7 +182,7 @@ pub fn output_label(o: Output) -> String {
 }
 
 /// Name of an output in a combination: a list has little room for it.
-fn part_label(o: Output) -> String {
+pub fn part_label(o: Output) -> String {
     let short = match o {
         Output::Lb => "LB",
         Output::Rb => "RB",
@@ -789,6 +822,22 @@ mod tests {
         assert_eq!(output_label(Output::Other(0x4240)), "LT + Up + Right");
         assert_eq!(output_label(Output::Other(0x8000_2000)), "A + Unknown (0x80000000)");
         assert_eq!(output_label(Output::Other(0x2000)), "A", "a plain value written as a number");
+    }
+
+    /// Why: Share, Turbo or a stick direction would silence the button, so they must not be offered; but
+    /// what a combination of another program has must be seen and kept.
+    #[test]
+    fn the_dialog_offers_what_works_and_hides_nothing() {
+        assert_eq!(COMBINABLE.iter().fold(0, |all, o| all | o.raw()), 0x2_FFFF);
+        let pressed =
+            |now| -> Vec<Output> { combination(now).into_iter().filter(|(_, on)| *on).map(|(o, _)| o).collect() };
+        assert_eq!(pressed(Output::A), [Output::A]);
+        for none in [Output::Disabled, Output::Share, Output::P1, Output::Other(0x8000_0000)] {
+            assert_eq!((pressed(none), combination(none).len()), (vec![], COMBINABLE.len()), "{none:?}");
+        }
+        for raw in [0x3000, 0x1_2000, 0x8000_2000, 0x0800_2001] {
+            assert_eq!(pressed(Output::Other(raw)).iter().fold(0, |all, o| all | o.raw()), raw, "{raw:#x}");
+        }
     }
 
     /// Why: files, scripts and other versions of the daemon and the app use this form.
