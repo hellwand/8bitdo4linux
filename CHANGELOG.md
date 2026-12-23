@@ -22,6 +22,7 @@ All notable changes to this project are documented in this file. The format foll
   the Buttons page now shows it, and the orange dots reset it.
 - Buttons: a button that starts a macro shows the macro instead of its unused mapping, and the
   entries of the dropdowns are no longer cut off.
+- A setting changed and put back to the stored value no longer counts as an unsaved change.
 - Lighting: every save locked the page for a moment, which took the focus and ended a drag. It saves
   in the background now, and a change made during a save is saved as well.
 - Macro files of the vendor app: the triggers did not play (RT) or played the wrong one (LT).

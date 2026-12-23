@@ -152,6 +152,8 @@ pub struct EditPage {
     /// Writes every change by itself shortly after the last one, like the vendor app's lighting
     /// page; no Apply needed.
     instant: Cell<bool>,
+    /// What Apply would send right after loading: the same again means that nothing is changed.
+    unchanged: RefCell<Option<Vec<Args>>>,
     /// Counts the edits: a write that ends knows whether the page moved on meanwhile.
     edits: Cell<u32>,
     /// The last write failed: an instant page then shows Apply and Revert like any other, or its
@@ -174,6 +176,7 @@ impl EditPage {
             reload: RefCell::new(None),
             commands: RefCell::new(None),
             instant: Cell::new(false),
+            unchanged: RefCell::new(None),
             edits: Cell::new(0),
             write_failed: Cell::new(false),
             pending: RefCell::new(None),
@@ -222,6 +225,8 @@ impl EditPage {
         self.edits.set(self.edits.get().wrapping_add(1));
         if self.instant.get() {
             self.schedule_write(400);
+        } else {
+            self.recheck_soon();
         }
         if self.dirty.get() {
             return;
@@ -230,6 +235,24 @@ impl EditPage {
         if let Some(c) = self.ctl.upgrade() {
             c.update_chrome();
         }
+    }
+
+    /// Drops the "unsaved" state again if the edit put everything back to what is stored. Later, when
+    /// all handlers of the edit have run: the page is only then consistent.
+    fn recheck_soon(self: &Rc<Self>) {
+        let w = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            let Some(p) = w.upgrade() else { return };
+            let Some(c) = p.ctl.upgrade() else { return };
+            // After a failed write nobody knows what the controller holds.
+            if !p.dirty.get() || p.write_failed.get() || c.busy.get() {
+                return;
+            }
+            if p.unchanged.borrow().is_some() && p.build_commands(&c).ok() == *p.unchanged.borrow() {
+                p.dirty.set(false);
+                c.update_chrome();
+            }
+        });
     }
 
     /// Writes the page after `ms` without further changes; waits while another write runs.
@@ -264,6 +287,7 @@ impl EditPage {
         self.loading.set(false);
         self.dirty.set(false);
         self.write_failed.set(false);
+        *self.unchanged.borrow_mut() = self.build_commands(ctl).ok();
     }
 
     fn build_commands(&self, ctl: &Rc<Ctl>) -> Result<Vec<Args>, String> {
