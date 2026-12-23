@@ -641,7 +641,7 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
         let prof = ctl.profile.borrow();
         for (i, r) in rows.iter().enumerate() {
             let name = prof.as_ref().and_then(|p| model::macro_on(p, Button::ALL[i]));
-            r.set_subtitle(&name.map_or(String::new(), |n| format!("Plays macro \"{n}\" instead")));
+            r.set_subtitle(&name.map_or(String::new(), |n| format!("Macro: {n}")));
         }
     }));
     for (i, c) in choices.iter().enumerate() {
