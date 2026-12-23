@@ -10,6 +10,8 @@ Configure 8BitDo controllers on Linux, without the vendor's Windows software. Fi
   the PC.
 - **More profiles on the computer:** keep and edit as many as you like, also without the controller,
   and put one on the controller when you need it; import and export them as files.
+- **Macros:** record them from the controller or build them step by step, put them on any button, and
+  keep any number of them on the computer.
 - **Lighting:** the stick ring effect, its colors on color wheels, brightness, Fire Ring speed, and
   each of the 24 lights for the Custom effect.
 - **Controller settings:** motion control, a vibration test per motor from the controller, guided stick and trigger
@@ -29,7 +31,7 @@ and bootloader commands are never sent.
 </p>
 
 <p align="center">
-<img src="docs/screenshots/profiles-dark.png" width="47%" alt="The Profiles page in a dark theme: the factory default and the three slots on the controller, below them the profiles that are only on this computer">
+<img src="docs/screenshots/profiles-dark.png" width="47%" alt="The Profiles page in a dark theme: the factory default and the three slots on the controller, below them the profiles and macros that are only on this computer">
 &nbsp;&nbsp;&nbsp;
 <img src="docs/screenshots/lighting.png" width="47%" alt="The Lighting page in a dark theme: the controller picture with the lit stick rings and the effect on the left, color wheels for ring and background, brightness and speed on the right">
 </p>
