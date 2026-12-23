@@ -36,10 +36,16 @@ all five captured device images.
 
 Colours are `0x00RRGGBB` stored little-endian, wire bytes `BB GG RR 00` (`ff 00 00 00` is blue). [V]
 Feature bits (`profile::feature`): 0x1 invert LX, 0x8 invert RY, 0x80 swap triggers [V captured];
-0x2 invert LY, 0x4 invert RX [H]; 0x10 swap sticks [V code]; 0x100..0x4000 and 0x10000+ [H]/[?];
-0x8000 vibration. Output masks: see `profile::Output` (Turbo 0x800000/0x1000000, stick directions,
+0x2 invert LY, 0x4 invert RX [H]; 0x10 swap sticks, 0x100 swap left stick and
+D-pad [V code]; 0x200..0x4000 and 0x10000+ [H]/[?]; 0x8000 vibration, never looked at by firmware 1.10 [V code].
+Output masks: see `profile::Output` (Turbo 0x800000/0x1000000, stick directions,
 Swap 0x8000000 are known values). Unknown masks and bits are preserved
 (`Output::Other`).
+
+With 0x100 the left stick only presses D-pad directions, from about half way, and the D-pad moves the left stick
+fully; what is mapped to the D-pad and its macros do nothing meanwhile [V code, firmware 1.10; not tried by us].
+The vendor app switches 0x10, 0x1 and 0x2 off with it, and it off with those. The triggers have no vibration of their
+own: rumble drives two motors only, and the X-input vibration range has no effect either [V code].
 
 A button map entry can have several output bits: the button then presses all of them [V code, firmware 1.10; not
 tried by us]. That holds for all 22 inputs. In the JSON it is the number, `{"Other": 12288}` for A + B (0x3000);
@@ -248,6 +254,6 @@ calibration lives on the second chip and is not touched. Result:
    vendor app and our versions up to 0.1.5 write the number of macros. When it reads a profile, the vendor
    app shows macros up to `total_cnt` too and skips records without a key, so a gap does it no harm. [V code]
    A hidden record ("Saving a macro") counts as a used one.
-4. Feature bits other than 0x1, 0x8, 0x80 are unconfirmed; Turbo/Swap output values are untested. [H]
+4. Feature bits other than 0x1, 0x8, 0x80 are not confirmed on a controller; Turbo/Swap output values are untested. [H]
 5. Whether the LED effect is per slot or global; `20 01` reply semantics (byte 18 vs byte 6). [?]
 6. Partial writes outside the app's 12 writer shapes (e.g. a whole mapping record) are not used on purpose; the device was only tested with the app's shapes.

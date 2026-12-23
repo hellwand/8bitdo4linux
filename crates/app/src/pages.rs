@@ -995,7 +995,28 @@ fn sticks(ctl: &Rc<Ctl>) -> gtk::Widget {
     let (lx, ly) = (inv("Invert horizontal", ""), inv("Invert vertical", ""));
     let (rx, ry) = (inv("Invert horizontal", ""), inv("Invert vertical", ""));
     let swap_sticks = inv("Swap left and right stick", "");
+    let swap_dpad = inv(
+        "Swap left stick and D-pad",
+        "The left stick presses the D-pad directions and the D-pad moves the left stick. Functions and macros of the \
+         D-pad do not work then. Not together with swapped sticks or an inverted left stick.",
+    );
     let swap_trig = inv("Swap LT and RT", "");
+    // As in the vendor app: what is switched on switches off what it does not go together with.
+    let apart: [(&adw::SwitchRow, &[&adw::SwitchRow]); 4] = [
+        (&swap_dpad, &[&lx, &ly, &swap_sticks]),
+        (&lx, &[&swap_dpad]),
+        (&ly, &[&swap_dpad]),
+        (&swap_sticks, &[&swap_dpad]),
+    ];
+    for (r, others) in apart {
+        let (p, others) = (page.clone(), others.iter().map(|o| o.downgrade()).collect::<Vec<_>>());
+        r.connect_active_notify(move |r| {
+            // Not while a profile is shown: one that has both, from another program, stays as it is.
+            if r.is_active() && !p.loading() {
+                others.iter().filter_map(|o| o.upgrade()).for_each(|o| o.set_active(false));
+            }
+        });
+    }
 
     // Three columns fit beside each other only with narrower sliders.
     for r in [&ls_s, &ls_e, &rs_s, &rs_e, &lt_s, &lt_e, &rt_s, &rt_e] {
@@ -1024,6 +1045,7 @@ fn sticks(ctl: &Rc<Ctl>) -> gtk::Widget {
     gr.add(&ry);
     let gs = group("Sticks", "");
     gs.add(&swap_sticks);
+    gs.add(&swap_dpad);
     // The live bars and the swap on top, then one group per trigger with the same two rows as a stick.
     let gb = group("Triggers", "");
     gb.add(&live.triggers([&lt_s.scale, &lt_e.scale, &rt_s.scale, &rt_e.scale]));
@@ -1090,7 +1112,8 @@ fn sticks(ctl: &Rc<Ctl>) -> gtk::Widget {
     bin.add_breakpoint(medium);
     bin.add_breakpoint(narrow);
     bin.set_child(Some(&scroll));
-    let w = Rc::new((ls_s, ls_e, rs_s, rs_e, lt_s, lt_e, rt_s, rt_e, lx, ly, rx, ry, swap_sticks, swap_trig));
+    let w =
+        Rc::new((ls_s, ls_e, rs_s, rs_e, lt_s, lt_e, rt_s, rt_e, lx, ly, rx, ry, swap_sticks, swap_trig, swap_dpad));
     let w1 = w.clone();
     let w2 = w;
     page.set_hooks(
@@ -1113,6 +1136,7 @@ fn sticks(ctl: &Rc<Ctl>) -> gtk::Widget {
             w1.11.set_active(f.has(feature::INVERT_RIGHT_Y));
             w1.12.set_active(f.has(feature::SWAP_STICKS));
             w1.13.set_active(f.has(feature::SWAP_TRIGGERS));
+            w1.14.set_active(f.has(feature::STICK_AS_DPAD));
         },
         move |ctl| {
             let w = &w2;
@@ -1130,6 +1154,7 @@ fn sticks(ctl: &Rc<Ctl>) -> gtk::Widget {
                     (feature::INVERT_RIGHT_Y, w.11.is_active()),
                     (feature::SWAP_STICKS, w.12.is_active()),
                     (feature::SWAP_TRIGGERS, w.13.is_active()),
+                    (feature::STICK_AS_DPAD, w.14.is_active()),
                 ],
             );
             // One merge patch: ranges and feature bits go in a single write transaction.

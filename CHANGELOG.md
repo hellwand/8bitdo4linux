@@ -24,6 +24,8 @@ All notable changes to this project are documented in this file. The format foll
   `restore`. Before restoring, the file is checked and you see what will be replaced; what is replaced is kept on this
   computer first. After an interruption you are told which profiles are done, and restoring again repairs the rest.
   Pairings and calibration are not in the file. Not tried on a controller yet (#100).
+- Sticks and Triggers: a switch that swaps the left stick and the D-pad (#98).
+
 ### Fixed
 
 - A button that presses several others at once, set up with another program, is shown as "A + B" instead of

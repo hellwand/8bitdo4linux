@@ -520,7 +520,8 @@ pub mod feature {
     pub const SWAP_STICKS: u32 = 0x10;
     /// Swap LT/RT. [V capture]
     pub const SWAP_TRIGGERS: u32 = 0x80;
-    /// Stick acts as D-pad. [H]
+    /// Exchanges the left stick and the D-pad. The vendor app switches [`SWAP_STICKS`] and the inversion
+    /// of the left stick off with it, and the other way round. [V code, firmware 1.10]
     pub const STICK_AS_DPAD: u32 = 0x100;
     /// Trigger "Android" mode. [H]
     pub const ANDROID_TRIGGER: u32 = 0x200;
@@ -534,7 +535,7 @@ pub mod feature {
     pub const FOUR_WAY: u32 = 0x2000;
     /// [?] trigger sleep.
     pub const TRIGGER_SLEEP: u32 = 0x4000;
-    /// Vibration option; cleared by "clear rumble". [V code]
+    /// Vibration option; cleared by "clear rumble". The firmware (1.10) never looks at it. [V code]
     pub const VIBRATION: u32 = 0x8000;
 }
 
