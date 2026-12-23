@@ -4,7 +4,7 @@ use crate::art::Art;
 use crate::client::{self, ClientEvent, Device, Problem, State};
 use crate::device::{Battery, Ctl, DeviceView, Known, Open, Target, connection_text, display_name};
 use crate::pages::{self, Library};
-use crate::{library, menu};
+use crate::{fields, library, menu};
 use adw::prelude::*;
 use gtk::{gio, glib};
 use serde_json::Value;
@@ -119,6 +119,7 @@ pub fn activate(app: &adw::Application) {
     if let Some(settings) = gtk::Settings::default() {
         settings.set_gtk_overlay_scrolling(false);
     }
+    fields::watch();
     let ui = Rc::new_cyclic(|weak| build(app, weak.clone()));
     install_actions(app, &ui);
     let weak = Rc::downgrade(&ui);
