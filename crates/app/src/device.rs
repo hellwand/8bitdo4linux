@@ -67,6 +67,9 @@ pub enum Target {
 /// Opens a profile, on the page with this key if one is given.
 pub type Open = Rc<dyn Fn(Target, Option<&'static str>)>;
 
+/// Finds the open page of the controller with this id, see [`Ctl::now`].
+pub type Find = Rc<dyn Fn(&str) -> Option<Rc<Ctl>>>;
+
 /// What is known of the controller. Its page and the profile opened from there share it, so neither
 /// has to read again what the other wrote.
 #[derive(Default)]
@@ -502,6 +505,7 @@ pub struct Ctl {
     pub target: Target,
     pub known: Rc<Known>,
     pub open: Open,
+    pub find: RefCell<Option<Find>>,
     pub dev_id: RefCell<String>,
     pub model: String,
     /// More than one controller connected: requests then carry `--device <id>`.
@@ -617,6 +621,16 @@ impl Ctl {
             }
             _ => self.name(),
         }
+    }
+
+    /// The page to send requests to: this one, or after a disconnect the one that the same controller got
+    /// when it came back. For windows that stay open meanwhile (macro editor, calibration).
+    pub fn now(self: &Rc<Self>) -> Option<Rc<Ctl>> {
+        if self.connected.get() {
+            return Some(self.clone());
+        }
+        let find = self.find.borrow().clone()?;
+        find(&self.dev_id.borrow())
     }
 
     /// Whether a profile can be written into a slot now.
@@ -1109,7 +1123,7 @@ impl Ctl {
     }
 
     /// Runs `f` as soon as no request runs.
-    fn when_idle(self: &Rc<Self>, f: impl FnOnce(&Rc<Ctl>) + 'static) {
+    pub fn when_idle(self: &Rc<Self>, f: impl FnOnce(&Rc<Ctl>) + 'static) {
         if !self.busy.get() {
             return f(self);
         }
@@ -1682,6 +1696,7 @@ impl DeviceView {
             target,
             known,
             open,
+            find: RefCell::default(),
             dev_id: RefCell::default(),
             model: dev.map(|d| d.model.clone()).unwrap_or_default(),
             multi: Cell::new(multi),

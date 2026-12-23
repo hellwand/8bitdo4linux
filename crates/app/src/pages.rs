@@ -8,6 +8,7 @@ use crate::device::{CURRENT_SLOT, Ctl, EditPage, Open, Target, plain_row};
 use crate::library::{self, Steps};
 use crate::macro_editor::{self, Draft};
 use crate::macro_library::{MacroLibrary, choose_ini};
+use crate::macro_steps;
 use crate::model::{self, MotionSettings, StickRanges};
 use crate::vibration_test::VibrationTest;
 use adw::prelude::*;
@@ -457,7 +458,7 @@ impl ButtonsState {
         let same = |r: &MacroRecord, l: &library::Macro| {
             r.name.text().as_deref() == Some(&l.name)
                 && usize::from(r.max_steps) == l.file.steps.len()
-                && (r.cycles_num.max(1), r.interval_ms) == (l.file.cycles.max(1), l.file.interval_ms)
+                && (r.cycles_num, r.interval_ms) == (l.file.cycles, l.file.interval_ms)
         };
         let all = self.library.borrow();
         all.iter().filter(|l| !m.used().iter().any(|(_, r)| same(r, l))).cloned().collect()
@@ -2784,13 +2785,13 @@ fn macros(ctl: &Rc<Ctl>) -> gtk::Widget {
             let row = plain_row(
                 &name,
                 &format!(
-                    "{} \u{b7} {} \u{b7} repeats {}\u{d7}",
+                    "{} \u{b7} {} \u{b7} {}",
                     if r.max_steps == 1 { "1 step".to_owned() } else { format!("{} steps", r.max_steps) },
                     match r.key_map {
                         Output::Disabled => "no start button".to_owned(),
                         o => format!("starts with {}", model::output_label(o)),
                     },
-                    r.cycles_num.max(1)
+                    macro_steps::repeats_text(r.cycles_num)
                 ),
             );
             let act = |f: fn(&Rc<Ctl>, usize)| {

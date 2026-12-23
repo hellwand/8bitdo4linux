@@ -131,7 +131,8 @@ impl Coverage {
 }
 
 struct Wizard {
-    ctl: Rc<Ctl>,
+    /// The page of the controller; another one after it was gone and came back.
+    ctl: RefCell<Rc<Ctl>>,
     stack: gtk::Stack,
     target: Cell<CalTarget>,
     /// A session is open (or being opened) on the daemon and must be aborted if the window closes.
@@ -248,7 +249,7 @@ pub fn open_at(ctl: &Rc<Ctl>, step: Option<&str>) -> adw::Window {
         trigger_box.attach(&areas[2 + i], 1, i as i32, 1, 1);
     }
     let w = Rc::new(Wizard {
-        ctl: ctl.clone(),
+        ctl: RefCell::new(ctl.clone()),
         stack: stack.clone(),
         target: Cell::new(CalTarget::Both),
         session: Cell::new(Session::Idle),
@@ -403,9 +404,10 @@ impl Wizard {
         progress: impl Fn(&Progress) + 'static,
         then: impl FnOnce(&Rc<Wizard>, Result<Value, RpcError>) + 'static,
     ) {
-        let dev = self.ctl.device_arg();
+        let ctl = self.ctl.borrow().clone();
+        let dev = ctl.device_arg();
         let cmds = cmds.into_iter().map(|c| commands::with_device(c, dev.as_deref())).collect();
-        let rx = client::spawn_job(self.ctl.path.clone(), cmds, true);
+        let rx = client::spawn_job(ctl.path.clone(), cmds, true);
         let w = self.clone();
         glib::spawn_future_local(async move {
             let mut then = Some(then);
@@ -426,10 +428,30 @@ impl Wizard {
     }
 
     fn begin(self: &Rc<Self>) {
-        let t = self.target.get();
+        let now = self.ctl.borrow().now();
+        let Some(ctl) = now else {
+            return self.show_message(
+                "dialog-error-symbolic",
+                "Calibration did not start",
+                "The controller is not connected. Connect it, then try again.",
+                true,
+            );
+        };
+        *self.ctl.borrow_mut() = ctl.clone();
         // Marked before the reply: closing the window now must still end the session.
         self.session.set(Session::Starting);
         self.stack.set_visible_child_name("centering");
+        // Its page may just have opened: a session would make the reading fail.
+        let w = self.clone();
+        ctl.when_idle(move |_| {
+            if w.session.get() == Session::Starting {
+                w.send_start();
+            }
+        });
+    }
+
+    fn send_start(self: &Rc<Self>) {
+        let t = self.target.get();
         let c = self.centering.clone();
         self.job(
             vec![commands::calibrate_start(t)],
@@ -477,7 +499,8 @@ impl Wizard {
     /// Subscribes to the positions for the drawing. They are drawn as they arrive: during
     /// calibration the controller may report unusual values.
     fn watch_input(self: &Rc<Self>) {
-        let Ok((watch, rx)) = client::watch_input(&self.ctl.path, self.ctl.device_arg().as_deref()) else { return };
+        let ctl = self.ctl.borrow().clone();
+        let Ok((watch, rx)) = client::watch_input(&ctl.path, ctl.device_arg().as_deref()) else { return };
         *self.watch.borrow_mut() = Some(watch);
         let w = Rc::downgrade(self);
         glib::spawn_future_local(async move {
@@ -584,7 +607,7 @@ impl Wizard {
 
     fn on_tick(self: &Rc<Self>) -> glib::ControlFlow {
         let Some(deadline) = self.deadline.get() else { return glib::ControlFlow::Break };
-        if !self.ctl.connected.get() {
+        if !self.ctl.borrow().connected.get() {
             self.stop_timer();
             self.session.set(Session::Idle);
             self.show_message(
@@ -641,7 +664,7 @@ impl Wizard {
                             &format!("The {what} use the new calibration."),
                             false,
                         );
-                        w.ctl.toast("Calibration saved.");
+                        w.ctl.borrow().toast("Calibration saved.");
                     }
                     Ok(_) => {
                         w.stop_timer();

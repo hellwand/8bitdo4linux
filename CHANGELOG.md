@@ -117,6 +117,12 @@ All notable changes to this project are documented in this file. The format foll
 - Apply and Revert did nothing if clicked while the controller was still busy with something else. They
   are carried out right after it now (#103).
 - Profiles on this computer could not be opened while a connected controller could not be read (#103).
+- Calibration: after the controller had disconnected, "Try again" could never work, and it blocked the
+  controller for two minutes (#103).
+- A macro that repeats without end was shown as repeating once, and saved like that by the app (#103).
+- The macro editor saves to its profile again after the controller was away. If that is not possible, the
+  macro can be saved to this computer. A new macro no longer takes the place of an incomplete one, and
+  closing the window during a recording asks first (#103).
 - Macro files of the vendor app: the triggers did not play (RT) or played the wrong one (LT).
 - Profiles: creating, renaming, copying or deleting a profile was reported as done even if reading
   it back did not confirm it.

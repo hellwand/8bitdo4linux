@@ -30,7 +30,8 @@ pub struct MacroLibrary {
 /// "3 steps · 0.25 s · repeats 1×"
 pub fn describe(f: &MacroFile) -> String {
     let steps = if f.steps.len() == 1 { "1 step".to_owned() } else { format!("{} steps", f.steps.len()) };
-    format!("{steps} \u{b7} {} \u{b7} repeats {}\u{d7}", macro_steps::duration_text(&f.steps), f.cycles.max(1))
+    let (length, repeats) = (macro_steps::duration_text(&f.steps), macro_steps::repeats_text(f.cycles));
+    format!("{steps} \u{b7} {length} \u{b7} {repeats}")
 }
 
 impl MacroLibrary {

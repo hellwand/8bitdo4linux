@@ -102,6 +102,11 @@ pub fn duration_text(steps: &[MacroStep]) -> String {
     format!("{:.2} s", f64::from(ms) / 1000.0)
 }
 
+/// How often a macro plays per press; 0 cycles means that it does not end.
+pub fn repeats_text(cycles: u32) -> String {
+    if cycles == 0 { "repeats without end".to_owned() } else { format!("repeats {cycles}\u{d7}") }
+}
+
 /// Other macros of the profile that the same button starts, by name. Any number of macros can be
 /// without a start button (`Disabled`).
 pub fn trigger_taken(slot: &eightbitdo_proto::profile::Slot, trigger: Output, own: Option<usize>) -> Option<String> {

@@ -11,7 +11,7 @@ use crate::model;
 use crate::pages::{combo_row, flat_button, group};
 use adw::prelude::*;
 use eightbitdo_proto::macros::{MAX_STEPS, MacroFile, MacroStep, MacroUpload};
-use eightbitdo_proto::profile::{MACROS_PER_SLOT, Output, Slot};
+use eightbitdo_proto::profile::{MACROS_PER_SLOT, MacroRecord, Output, Slot};
 use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -37,12 +37,33 @@ impl Draft {
     }
 }
 
-/// Where a new macro goes: the first free place of the edited profile.
+/// Where a new macro goes: the first free place of the edited profile. An incomplete macro keeps its
+/// place, it can be written again.
 pub fn free_index(ctl: &Ctl) -> Option<usize> {
     let prof = ctl.profile.borrow();
-    let used: Vec<usize> =
-        prof.as_ref().map(model::used_macros).unwrap_or_default().into_iter().map(|(i, _)| i).collect();
-    (0..MACROS_PER_SLOT).find(|i| !used.contains(i))
+    let Some(p) = prof.as_ref() else { return Some(0) };
+    (0..MACROS_PER_SLOT).find(|i| macro_at(p, *i).is_none())
+}
+
+/// The macro in a place of the profile, also an incomplete one.
+fn macro_at(p: &Slot, index: usize) -> Option<MacroRecord> {
+    let (used, incomplete) = (p.macros.used(), p.macros.incomplete());
+    used.iter().chain(&incomplete).find(|(i, _)| *i == index).map(|(_, r)| **r)
+}
+
+/// Is `now` still the profile `was` that the macro in place `index` was made for? A slot may hold another
+/// one after the controller was away. `tried`: what an earlier attempt to save has maybe left there.
+fn same_profile(was: &Slot, now: &Slot, index: usize, tried: Option<&MacroUpload>) -> bool {
+    let own = macro_at(now, index);
+    let left = |up: &MacroUpload| {
+        own.is_none_or(|r| {
+            let complete = (usize::from(r.max_steps), r.key_map) == (up.file.steps.len(), up.trigger);
+            r.name.text().as_deref() == Some(&up.name) && (r.is_incomplete() || complete)
+        })
+    };
+    was.name == now.name
+        && (0..MACROS_PER_SLOT).filter(|i| *i != index).all(|i| macro_at(was, i) == macro_at(now, i))
+        && (own == macro_at(was, index) || tried.is_some_and(left))
 }
 
 pub const FULL: &str = "This profile already has four macros. Delete one first.";
@@ -55,6 +76,9 @@ enum Goal {
     /// The macros on this computer: a new one, or this one again.
     Library(Rc<MacroLibrary>, Option<Macro>),
 }
+
+const GONE: &str =
+    "the controller is not connected. Connect it and choose Save again, or save the macro to this computer.";
 
 struct Editor {
     goal: Goal,
@@ -88,6 +112,10 @@ struct Editor {
     add: gtk::Button,
     record: gtk::ToggleButton,
     problem: gtk::Label,
+    /// Shown when the macro could not be saved to its profile: the steps must not be lost.
+    keep: gtk::Button,
+    /// The last attempt to save it to the controller.
+    tried: RefCell<Option<MacroUpload>>,
     recording: RefCell<Option<Recording>>,
 }
 
@@ -171,8 +199,10 @@ fn open_for(goal: Goal, index: usize, draft: Draft) -> adw::Window {
         r
     };
     // A file may hold more than the editor offers: keep it.
-    let (cycles, pause) = (f64::from(draft.file.cycles.max(1)), f64::from(draft.file.interval_ms));
-    let repeat = spin("Repeat", "How often it plays per press.", 1.0, cycles.max(999.0), 1.0);
+    let (cycles, pause) = (f64::from(draft.file.cycles), f64::from(draft.file.interval_ms));
+    let endless = draft.file.cycles == 0;
+    let often = if endless { "0: it repeats without end." } else { "How often it plays per press." };
+    let repeat = spin("Repeat", often, if endless { 0.0 } else { 1.0 }, cycles.max(999.0), 1.0);
     repeat.set_value(cycles);
     let interval = spin("Pause between repeats", "In milliseconds.", 0.0, pause.max(60_000.0), 10.0);
     interval.set_value(pause);
@@ -235,6 +265,12 @@ fn open_for(goal: Goal, index: usize, draft: Draft) -> adw::Window {
 
     let problem =
         gtk::Label::builder().wrap(true).xalign(0.0).css_classes(["error"]).margin_start(12).margin_end(12).build();
+    let keep = gtk::Button::builder()
+        .label("Save to this computer")
+        .halign(gtk::Align::Start)
+        .margin_start(12)
+        .visible(false)
+        .build();
     let side = |ws: &[&gtk::Widget]| {
         let b = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -261,7 +297,7 @@ fn open_for(goal: Goal, index: usize, draft: Draft) -> adw::Window {
     left.append(&list_group);
     left.append(&side(&[list.upcast_ref()]));
     body.append(&left);
-    body.append(&side(&[problem.upcast_ref(), settings.upcast_ref(), detail.upcast_ref()]));
+    body.append(&side(&[problem.upcast_ref(), keep.upcast_ref(), settings.upcast_ref(), detail.upcast_ref()]));
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
     toolbar.set_content(Some(&body));
@@ -302,6 +338,8 @@ fn open_for(goal: Goal, index: usize, draft: Draft) -> adw::Window {
         add,
         record,
         problem,
+        keep,
+        tried: RefCell::default(),
         recording: RefCell::new(None),
     });
     e.connect();
@@ -401,6 +439,12 @@ impl Editor {
         self.save.connect_clicked(move |_| {
             if let Some(e) = w.upgrade() {
                 e.save();
+            }
+        });
+        let w = Rc::downgrade(self);
+        self.keep.connect_clicked(move |_| {
+            if let Some(e) = w.upgrade() {
+                e.save_here();
             }
         });
     }
@@ -553,7 +597,9 @@ impl Editor {
         // A new macro starts without a name; that is no mistake to point at yet.
         let show = taken.is_some() || self.changed.get() || !all.is_empty();
         let problem = taken.or(name);
-        self.save.set_sensitive(problem.is_none() && !all.is_empty() && !recording);
+        let can_save = problem.is_none() && !all.is_empty() && !recording;
+        self.save.set_sensitive(can_save);
+        self.keep.set_sensitive(can_save);
         self.problem.set_text(problem.as_deref().unwrap_or(""));
         self.problem.set_visible(problem.is_some() && show);
         self.add.set_sensitive(!recording && all.len() < MAX_STEPS);
@@ -568,7 +614,10 @@ impl Editor {
 
     fn start_recording(self: &Rc<Self>) {
         let (path, device) = match &self.goal {
-            Goal::Profile(c) => (c.path.clone(), c.device_arg()),
+            Goal::Profile(c) => {
+                let c = c.now().unwrap_or_else(|| c.clone());
+                (c.path.clone(), c.device_arg())
+            }
             Goal::Library(l, _) => (client::socket_path(), l.device_arg()),
         };
         let (watch, rx) = match client::watch_input(&path, device.as_deref()) {
@@ -648,6 +697,7 @@ impl Editor {
         if before.is_none() {
             self.list.set_visible(true);
             self.check();
+            self.changed.set(true);
         }
         true
     }
@@ -676,7 +726,6 @@ impl Editor {
         }
         let last = at + new.len() - 1;
         self.steps.borrow_mut().splice(at..at, new);
-        self.changed.set(true);
         self.rebuild(Some(last));
     }
 
@@ -700,13 +749,18 @@ impl Editor {
         d.present();
     }
 
-    fn save(self: &Rc<Self>) {
-        let name = self.name.text().trim().to_owned();
+    /// Name and content as they are in the window.
+    fn content(&self) -> (String, MacroFile) {
         let file = MacroFile {
             cycles: self.repeat.value().round() as u32,
             interval_ms: self.interval.value().round() as u32,
             steps: self.steps.borrow().clone(),
         };
+        (self.name.text().trim().to_owned(), file)
+    }
+
+    fn save(self: &Rc<Self>) {
+        let (name, file) = self.content();
         let ctl = match &self.goal {
             Goal::Profile(c) => c,
             Goal::Library(l, old) => {
@@ -734,19 +788,42 @@ impl Editor {
             ctl.saved_macro.set(Some(self.index));
             return ctl.after_load();
         }
-        let cmds = vec![commands::macro_upload(&up)];
-        if ctl.busy.get() {
-            return self.show_problem("The controller is busy. Try again in a moment.");
-        }
-        if !ctl.connected.get() {
-            return self.show_problem("Not saved: the controller was disconnected.");
-        }
+        // The controller may have been gone since the window opened.
+        let Some(now) = ctl.now() else { return self.not_saved(GONE) };
         self.win.set_sensitive(false);
         let e = self.clone();
+        now.when_idle(move |c| e.upload(c, up, false));
+    }
+
+    /// Saves the macro to the controller, only if its profile is still there. `read`: it was read for that.
+    fn upload(self: &Rc<Self>, ctl: &Rc<Ctl>, up: MacroUpload, read: bool) {
+        if !ctl.connected.get() {
+            return self.not_saved(GONE);
+        }
+        let e = self.clone();
+        let known = match ctl.known.slot(usize::from(up.slot)) {
+            None if !read => {
+                ctl.load();
+                return ctl.when_idle(move |c| e.upload(c, up, true));
+            }
+            None => {
+                return self
+                    .not_saved("the controller could not be read. Try again, or save the macro to this computer.");
+            }
+            Some(slot) => slot.ok().flatten(),
+        };
+        let (was, tried) = (self.profile.as_ref(), self.tried.borrow().clone());
+        if !was.zip(known.as_ref()).is_some_and(|(was, now)| same_profile(was, now, self.index, tried.as_ref())) {
+            return self
+                .not_saved("the profile on the controller is not the same any more. Save the macro to this computer.");
+        }
+        let cmds = vec![commands::macro_upload(&up)];
+        *self.tried.borrow_mut() = Some(up);
         ctl.run("Saving the macro (this takes a few seconds)", cmds, true, move |ctl, res| {
             e.win.set_sensitive(true);
             if let Some(err) = res.iter().find_map(|r| r.as_ref().err()) {
-                return e.show_problem(&format!("Not saved: {}", err.message()));
+                ctl.known.outdate(); // it may have been written in part
+                return e.not_saved(&err.message());
             }
             let sure = !res.iter().filter_map(|r| r.as_ref().ok()).any(commands::unconfirmed);
             ctl.toast(if sure {
@@ -758,6 +835,24 @@ impl Editor {
             ctl.saved_macro.set(Some(e.index));
             ctl.load();
         });
+    }
+
+    fn not_saved(&self, why: &str) {
+        self.win.set_sensitive(true);
+        self.show_problem(&format!("Not saved: {why}"));
+        self.keep.set_visible(true);
+    }
+
+    /// Keeps the macro in the library instead.
+    fn save_here(&self) {
+        let (name, file) = self.content();
+        if let Err(m) = library::save_macro(&library::macro_dir(), &name, &file) {
+            return self.show_problem(&m);
+        }
+        if let Goal::Profile(c) = &self.goal {
+            c.toast(&format!("Saved \"{name}\" to this computer."));
+        }
+        self.close();
     }
 
     /// Closes the window after saving.

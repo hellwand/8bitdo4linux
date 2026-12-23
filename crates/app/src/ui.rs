@@ -2,7 +2,7 @@
 
 use crate::art::Art;
 use crate::client::{self, ClientEvent, Device, Problem, State};
-use crate::device::{Battery, Ctl, DeviceView, Known, Open, Target, connection_text, display_name};
+use crate::device::{Battery, Ctl, DeviceView, Find, Known, Open, Target, connection_text, display_name};
 use crate::pages::{self, Library};
 use crate::{fields, library, menu};
 use adw::prelude::*;
@@ -26,6 +26,7 @@ struct Ui {
     /// The opened profile, on top of the controller's page or (without a controller) of the list.
     editor: RefCell<Option<DeviceView>>,
     open: Open,
+    find: Find,
     /// The profiles on this computer, for the time without a controller.
     _library: Rc<Library>,
     state: RefCell<Option<State>>,
@@ -264,6 +265,8 @@ fn build(app: &adw::Application, weak: Weak<Ui>) -> Ui {
     }
     window.present();
 
+    let w = weak.clone();
+    let find: Find = Rc::new(move |id| w.upgrade()?.controller(id));
     let open: Open = Rc::new(move |target, section| {
         if let Some(ui) = weak.upgrade() {
             ui.open_profile(target, section);
@@ -290,6 +293,7 @@ fn build(app: &adw::Application, weak: Weak<Ui>) -> Ui {
         page: RefCell::new(None),
         editor: RefCell::new(None),
         open,
+        find,
         _library: library,
         state: RefCell::new(None),
         shot: parse_shot(),
@@ -394,6 +398,28 @@ impl Ui {
         self.editor.borrow().as_ref().map(|v| v.ctl.clone())
     }
 
+    /// The page of a connected controller for a window that was opened from an earlier one. That window
+    /// covers this one, so nobody else can open the page.
+    fn controller(self: &Rc<Self>, id: &str) -> Option<Rc<Ctl>> {
+        let is_open = |ui: &Ui| ui.page.borrow().as_ref().is_some_and(|p| p.id == id);
+        if !is_open(self) {
+            if self.editor().is_some_and(|c| matches!(c.target, Target::Slot(_))) {
+                return None; // of another controller
+            }
+            if !self.state.borrow().as_ref().is_some_and(|s| s.devices.iter().any(|d| d.id == id)) {
+                return None;
+            }
+            let other = self.page.borrow_mut().take();
+            if let Some(p) = other {
+                p.view.ctl.close();
+            }
+            self.open_device(id);
+            self.show_pages();
+        }
+        let editor = self.editor().filter(|c| matches!(c.target, Target::Slot(_)));
+        editor.or_else(|| self.page.borrow().as_ref().map(|p| p.view.ctl.clone()))
+    }
+
     /// New state of the open controller.
     fn update_device(&self, d: &Device, multi: bool) {
         if let Some(v) = self.editor.borrow().as_ref() {
@@ -475,6 +501,7 @@ impl Ui {
                 self.open.clone(),
             );
             menu::show_daemon_version(&view.version, state.as_ref().and_then(|s| s.daemon.as_deref()));
+            *view.ctl.find.borrow_mut() = Some(self.find.clone());
             view
         };
         // Ctrl+S / Ctrl+Z follow this page's unsaved state and the busy lock.
@@ -579,6 +606,7 @@ impl Ui {
         let view = DeviceView::new(&self.window, path, Some(&dev), multi, Target::Controller, known, self.open.clone());
         // Fixed for this page: it closes when the connection to the daemon ends.
         menu::show_daemon_version(&view.version, daemon.as_deref());
+        *view.ctl.find.borrow_mut() = Some(self.find.clone());
         let (ctl, nav_page) = (view.ctl.clone(), view.nav_page.clone());
         *self.last_id.borrow_mut() = Some(id.to_owned());
         *self.page.borrow_mut() = Some(OpenDevice { id: id.to_owned(), profiles: dev.profiles.clone(), view });
