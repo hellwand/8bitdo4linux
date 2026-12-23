@@ -87,6 +87,11 @@ pub fn live(mut settings_set: Args) -> Args {
     settings_set
 }
 
+/// Saves everything the controller holds.
+pub fn settings_commit() -> Args {
+    args(["settings", "commit"])
+}
+
 /// `profiles` of the state: does the controller show settings that it has not saved yet? `None` from
 /// a daemon that saves every change at once (up to 0.1.5).
 pub fn unsaved(summary: &Value) -> Option<bool> {

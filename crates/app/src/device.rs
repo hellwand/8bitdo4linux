@@ -507,7 +507,7 @@ impl Ctl {
     /// does not count.
     fn note_unsaved(self: &Rc<Self>, summary: Option<&Value>) {
         // Without a summary the daemon has met the controller anew, so quickly that the page is still
-        // open. Nobody saves those settings any more.
+        // open. Whether it still has those settings shows when it is read again.
         let Some(summary) = summary else {
             if self.forgets() {
                 self.unsaved.set(Some(false));
@@ -1205,22 +1205,29 @@ impl Ctl {
         if self.stale.get() {
             let (valid, quiet) = (self.slot_valid(), self.quiet.get());
             // Until it is written: a page that saves by itself needs Apply and Revert if this fails.
-            page.write_failed.set(true);
+            let failed = page.write_failed.replace(true);
             self.update_chrome();
             return self.load_then(false, move |c| {
                 if c.slot_valid() != valid {
                     return c.toast("The profile was created or deleted elsewhere. Check it, then apply again.");
                 }
-                page.write_failed.set(false);
+                page.write_failed.set(failed);
                 c.quiet.set(quiet);
                 c.apply_page(page, next);
             });
         }
+        let failed = page.write_failed.get();
         page.rebase(self);
-        let cmds = match page.build_commands(self) {
+        let mut cmds = match page.build_commands(self) {
             Ok(c) => c,
             Err(m) => return self.toast(&m),
         };
+        // The write that failed may have reached the controller: then nothing differs any more, but
+        // the daemon does not save it by itself.
+        if failed && self.forgets() && !cmds.iter().any(|c| c[1] == "set") {
+            cmds.push(commands::settings_commit());
+            page.dirty.set(true); // until that has worked
+        }
         if cmds.is_empty() {
             self.quiet.set(None);
             page.reload(self);

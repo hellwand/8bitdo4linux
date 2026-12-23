@@ -88,6 +88,17 @@ struct Raised {
     saved: Rumble,
 }
 
+/// What the working copy of a controller has that its flash has not, for when its link is lost: that
+/// happens, or the link changes to the cable, without the controller being switched off.
+#[derive(Debug, Clone)]
+struct Left {
+    raised: Option<Raised>,
+    unsaved: bool,
+    torn: bool,
+    commit_at: Option<Instant>,
+    flash: Option<Config>,
+}
+
 fn full(r: Rumble) -> Rumble {
     Rumble { left: 1.0, right: 1.0, ..r }
 }
@@ -193,6 +204,11 @@ struct Dev {
     torn: bool,
     /// When to commit it; `None` with `unsaved`: only together with something else.
     commit_at: Option<Instant>,
+    /// The configuration before the first write that `unsaved` or `torn` is about, if it is known.
+    flash: Option<Config>,
+    /// Back after a lost link with `unsaved` or `torn` from before. If the controller was switched
+    /// off, it has forgotten those settings: the next read tells, by comparing with `flash`.
+    relinked: bool,
 }
 
 impl Dev {
@@ -228,6 +244,8 @@ impl Dev {
             unsaved: false,
             torn: false,
             commit_at: None,
+            flash: None,
+            relinked: false,
         }
     }
 
@@ -328,6 +346,9 @@ impl Dev {
         }
         let res = self.exec(|d| {
             let known = d.image.take();
+            if !d.unsaved && !d.torn {
+                d.flash.clone_from(&known);
+            }
             let t = &mut Traced { t, reached: Reached::Nothing };
             let mut out = ops::run(op, known.as_ref(), t, sink);
             // A write is planned against the working copy. If that holds the values already, nothing
@@ -341,6 +362,15 @@ impl Dev {
                 out = Err(e);
             }
             d.track_commit(op, &out, t.reached, Instant::now());
+            if d.relinked
+                && op.only_reads()
+                && let Ok(Outcome { config: Some(c), .. }) = &out
+            {
+                d.relinked = false;
+                if d.flash.as_ref().is_some_and(|f| f.to_bytes() == c.to_bytes()) {
+                    (d.unsaved, d.torn, d.commit_at) = (false, false, None);
+                }
+            }
             d.image = match &out {
                 Ok(o) if o.config.is_some() => o.config.clone(),
                 // The effect is not part of the configuration, and the active slot is always read.
@@ -431,6 +461,7 @@ impl Dev {
             // Switched with the profile button, which commits the whole working copy.
             if usize::from(c.cur_slot) != r.slot && !self.torn {
                 self.unsaved = true;
+                self.flash = None; // the button has changed it
                 self.commit_at = Some(Instant::now() + COMMIT_DELAY);
             }
         }
@@ -454,6 +485,7 @@ impl Dev {
                 Reached::WorkingCopy => (self.torn, self.commit_at) = (true, None),
                 Reached::Commit => {
                     (self.unsaved, self.torn) = (true, false);
+                    self.flash = None; // it may have the new content already
                     self.commit_at = Some(now + COMMIT_BACKOFF);
                 }
                 Reached::Flash => (self.unsaved, self.torn) = (false, false),
@@ -464,6 +496,16 @@ impl Dev {
             self.commit_at = None;
         } else if out.is_ok() && matches!(op, Op::SettingsTry { hold: false, .. }) {
             self.commit_at = Some(now + COMMIT_DELAY);
+        }
+    }
+
+    fn left(&self) -> Left {
+        Left {
+            raised: self.raised,
+            unsaved: self.unsaved,
+            torn: self.torn,
+            commit_at: self.commit_at,
+            flash: self.flash.clone(),
         }
     }
 
@@ -479,13 +521,23 @@ impl Dev {
 
     fn commit(&mut self) {
         let r = match hidraw::open(&self.node) {
-            Ok(file) => self.run_op(&Op::SettingsCommit, &mut HidrawTransport(file), &mut |_, _, _| {}),
+            Ok(file) => self.save(&mut HidrawTransport(file)),
             Err(e) => Err(OpError::device(format!("open {}: {e}", self.node.display()))),
         };
         if let Err(e) = r {
             eprintln!("8bitdo4linux: {}: saving the settings failed: {}", self.id, e.msg);
             self.commit_at = Some(Instant::now() + COMMIT_BACKOFF);
         }
+    }
+
+    fn save(&mut self, t: &mut dyn Transport) -> Result<(), OpError> {
+        if self.relinked {
+            self.run_op(&Op::ProfileGet(ops::Which::All), t, &mut |_, _, _| {})?;
+            if !self.unsaved {
+                return Ok(());
+            }
+        }
+        self.run_op(&Op::SettingsCommit, t, &mut |_, _, _| {}).map(|_| ())
     }
 
     /// During a calibration session only `save` and `abort` are allowed.
@@ -540,7 +592,7 @@ impl Dev {
             firmware: self.last.as_ref().map(|r| r.firmware.clone()),
             colour: self.last.as_ref().map(|r| r.colour),
             hidraw: self.node.display().to_string(),
-            profiles: self.profiles.clone().map(|p| ProfilesSummary { unsaved: self.unsaved, ..p }),
+            profiles: self.profiles.clone().map(|p| ProfilesSummary { unsaved: self.unsaved || self.torn, ..p }),
             calibration: self.calibration.map(|c| CalibrationState { target: c.target.name(), since: c.since }),
         }
     }
@@ -554,9 +606,8 @@ pub struct Worker {
     devs: BTreeMap<String, Dev>,
     /// Per device id: settle time for its next link (grows when a query seems to drop the link).
     settle: BTreeMap<String, Duration>,
-    /// Levels to put back once their controller is there again: the link can be lost, or change to the
-    /// cable, without it being switched off.
-    raised: BTreeMap<String, Raised>,
+    /// Per device id: what to put back or to save once the controller is there again.
+    left: BTreeMap<String, Left>,
     opts: Options,
     rescan_at: Option<Instant>,
     next_full_rescan: Instant,
@@ -579,7 +630,7 @@ pub fn spawn(hub: Arc<Hub>, opts: Options) -> std::io::Result<Handle> {
         netlink,
         devs: BTreeMap::new(),
         settle: BTreeMap::new(),
-        raised: BTreeMap::new(),
+        left: BTreeMap::new(),
         opts,
         rescan_at: Some(Instant::now()),
         next_full_rescan: Instant::now() + FULL_RESCAN,
@@ -820,10 +871,12 @@ impl Worker {
         }
     }
 
-    /// A controller that is back may still have replaced levels.
+    /// A controller that is back may still have replaced levels and unsaved settings.
     fn adopt(&mut self, d: &mut Dev) {
-        d.raised = self.raised.remove(&d.id);
+        let Some(l) = self.left.remove(&d.id) else { return };
+        (d.raised, d.unsaved, d.torn, d.commit_at, d.flash) = (l.raised, l.unsaved, l.torn, l.commit_at, l.flash);
         d.rumble_until = d.raised.map(|_| d.ready_at);
+        d.relinked = d.unsaved || d.torn;
     }
 
     /// Gone: dropping the Dev closes its uhid fd, which destroys the virtual device, and ends
@@ -832,13 +885,13 @@ impl Worker {
     /// A known id on another hid device was gone in between (unseen when an operation blocked the
     /// worker): it starts over too, so its new input nodes are held before the first query.
     fn forget_missing(&mut self, found: &Found, now: Instant) {
-        let (settle, raised) = (&mut self.settle, &mut self.raised);
+        let (settle, left) = (&mut self.settle, &mut self.left);
         self.devs.retain(|id, d| {
             let keep = found.get(id).is_some_and(|(_, info)| info.sysdev == d.sysdev);
             if !keep {
                 eprintln!("8bitdo4linux: {id} disappeared");
-                if let Some(r) = d.raised {
-                    raised.insert(id.clone(), r);
+                if d.raised.is_some() || d.unsaved || d.torn {
+                    left.insert(id.clone(), d.left());
                 }
                 if d.calibration.is_some() {
                     eprintln!("8bitdo4linux: {id}: calibration session ended (device gone), nothing saved");
@@ -1371,10 +1424,58 @@ mod tests {
             let mut d = test_dev();
             w.adopt(&mut d);
             assert!(d.raised.is_some() && d.rumble_until == Some(d.ready_at));
-            w.raised.insert("X".into(), d.raised.unwrap());
+            w.left.insert("X".into(), d.left());
             f.sent.clear();
             d.stop_rumble(&mut f).unwrap();
             assert_eq!((levels(&f.obj), f.sent.iter().any(|r| r[2] == 0x01)), ((0.4, 0.0), !off));
+        }
+    }
+
+    /// Why: a link that is lost while the controller stays on must not turn a colour that everybody
+    /// sees into one that nobody saves. Switched off, the controller has its old colours back: calling
+    /// those saved, or erasing the flash for them, would be wrong.
+    #[test]
+    fn unsaved_settings_are_remembered_when_the_link_is_lost() {
+        let read = Op::ProfileGet(ops::Which::All);
+        for (off, broken) in [(false, false), (true, false), (false, true), (true, true)] {
+            let (mut d, mut f) = (test_dev(), Fake::new(IMG_02));
+            d.run_op(&read, &mut f, &mut |_, _, _| {}).unwrap();
+            if broken {
+                let mut whole = test_dev();
+                whole.image.clone_from(&d.image);
+                f.sent.clear();
+                whole.run_op(&speed(3, false), &mut f, &mut |_, _, _| {}).unwrap();
+                let write = f.sent.iter().position(|r| r[2] == 0x01).unwrap();
+                f = Fake::new(IMG_02);
+                f.answers_left = Some(write + 1);
+                d.run_op(&speed(3, false), &mut f, &mut |_, _, _| {}).unwrap_err();
+                f.answers_left = None;
+            } else {
+                d.run_op(&speed(3, false), &mut f, &mut |_, _, _| {}).unwrap();
+            }
+            assert_eq!((d.unsaved, d.torn, f.obj == f.flash), (!broken, broken, false));
+            let due = d.commit_at;
+            let mut w = test_worker();
+            w.devs.insert("X".into(), d);
+            w.forget_missing(&BTreeMap::new(), Instant::now());
+            if off {
+                f.obj = f.flash;
+            }
+            // Whoever reads first, a client or the commit by itself.
+            let (left, tried) = (w.left["X"].clone(), f.obj);
+            let mut d = test_dev();
+            w.adopt(&mut d);
+            assert_eq!(d.commit_at, due);
+            d.run_op(&read, &mut f, &mut |_, _, _| {}).unwrap();
+            assert_eq!(d.state().profiles.unwrap().unsaved, !off, "off: {off}, broken: {broken}");
+            assert_eq!((d.torn, d.commit_at), (broken && !off, due.filter(|_| !off)));
+            if !broken {
+                w.left.insert("X".into(), left);
+                let mut d = test_dev();
+                w.adopt(&mut d);
+                d.save(&mut f).unwrap();
+                assert_eq!((commits(&f), f.flash == tried, d.unsaved), (usize::from(!off), true, false));
+            }
         }
     }
 
@@ -1447,6 +1548,9 @@ mod tests {
         f.answers_left = Some(requests(&name()).iter().position(|r| r[2] == 0x01).unwrap());
         d.run_op(&Op::ProfileDelete(0), &mut f, &mut |_, _, _| {}).unwrap_err();
         assert!(d.unsaved && d.torn && !d.savable());
+        d.unsaved = false;
+        assert!(d.state().profiles.unwrap().unsaved, "the controller may show it, and nobody has saved it");
+        d.unsaved = true;
         w.devs.insert("X".into(), d);
         w.watched = true;
         w.commit_due();
@@ -1597,7 +1701,7 @@ mod tests {
             netlink: None,
             devs: BTreeMap::new(),
             settle: BTreeMap::new(),
-            raised: BTreeMap::new(),
+            left: BTreeMap::new(),
             opts: Options { uhid: false },
             rescan_at: None,
             next_full_rescan: Instant::now() + FULL_RESCAN,

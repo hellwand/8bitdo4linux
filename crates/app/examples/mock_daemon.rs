@@ -21,7 +21,8 @@
 //! recording macros), MOCK_VERSION=v reports another daemon version than the app's, MOCK_NO_LIVE=1 knows no
 //! `settings set --live` (a daemon up to 0.1.5). The state's `mock_commits` counts the flash commits.
 //! For tests only: `["mock","input","<input event JSON>"]` streams that instead of the synthetic input,
-//! `["mock","rumble"]` returns the strengths of all `rumble hold` so far, and which had `--full`.
+//! `["mock","rumble"]` returns the strengths of all `rumble hold` so far, and which had `--full`,
+//! `["mock","tear"]` makes the next `settings set` reach the controller but fail without a commit.
 
 use eightbitdo_proto::macros::{MAX_STEPS, MacroUpload};
 use eightbitdo_proto::plan::{self, Diff};
@@ -59,6 +60,9 @@ pub struct Mock {
     pub unsaved: bool,
     pub commit_at: Option<Instant>,
     pub commits: u64,
+    /// Set by `mock tear`; `torn` like in the daemon.
+    pub tear: bool,
+    pub torn: bool,
 }
 
 /// Shorter than the daemon's, for the tests.
@@ -119,6 +123,8 @@ impl Mock {
             unsaved: false,
             commit_at: None,
             commits: 0,
+            tear: false,
+            torn: false,
         }
     }
 
@@ -153,6 +159,7 @@ impl Mock {
     pub fn flash(&mut self) {
         self.commits += 1;
         self.unsaved = false;
+        self.torn = false;
         self.commit_at = None;
     }
 
@@ -180,7 +187,7 @@ impl Mock {
             "names": self.config.slots.iter().map(|s| if s.marker.is_enabled() { s.name.text() } else { None }).collect::<Vec<_>>(),
         });
         if std::env::var_os("MOCK_NO_LIVE").is_none() {
-            v["unsaved"] = json!(self.unsaved);
+            v["unsaved"] = json!(self.unsaved || self.torn);
         }
         v
     }
@@ -234,16 +241,20 @@ impl Mock {
         let mut r = self.answer(&plain, progress);
         // Every save commits everything; settings with `--live` or `--no-commit` do not.
         let write = args.first().is_some_and(|a| a == "settings") && args.get(1).is_some_and(|a| a == "set");
+        if write && r.is_ok() && std::mem::take(&mut self.tear) {
+            (self.torn, self.commit_at) = (true, None);
+            r = Err(("device_error", "the controller did not acknowledge the write (mock)".into()));
+        }
         if let Ok(v) = &mut r
             && v.get("verified").is_some()
         {
             let changed = v["plan"] != "empty";
             if live {
-                self.unsaved |= changed;
+                self.unsaved |= std::mem::take(&mut self.torn) || changed;
                 if self.unsaved && last == Some("--live") {
                     self.commit_at = Some(Instant::now() + COMMIT_DELAY);
                 }
-            } else if (changed || self.unsaved) && v["persisted"] != false {
+            } else if (changed || self.unsaved || self.torn) && v["persisted"] != false {
                 self.flash();
             }
             if write {
@@ -568,6 +579,10 @@ impl Mock {
             }
             ["mock", "input", event] => {
                 self.input = Some(serde_json::from_str(event).map_err(|e| bad(e.to_string()))?);
+                Ok(json!({}))
+            }
+            ["mock", "tear"] => {
+                self.tear = true;
                 Ok(json!({}))
             }
             ["mock", "rumble"] => Ok(json!({"holds": self.holds, "full": self.full})),

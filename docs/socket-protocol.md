@@ -96,14 +96,18 @@ SIGTERM or SIGINT (these two also for `--no-commit`). A commit without an answer
 
 After a write that broke off (`device_error`) the working copy may hold half of it. The daemon then commits
 nothing by itself until another write has gone through; switching the controller off brings the old content back.
+Until then `profiles.unsaved` is `true` here too. `settings commit` saves what the controller holds.
 
 - Every commit stores the whole working copy: also a profile switched with `profile activate` without
   `--persist`, which then stays active after power-off, and values somebody tried and forgot. To discard
   a value write the old one back.
 - A write whose values the working copy already has commits anyway if something is unsaved
   (`"plan":"empty"`, `"saved":true`).
-- If the controller is switched off or loses its link first, the change is gone (the old values are
-  back after power-on). The device disappears with `unsaved` still `true`, and the daemon logs it.
+- If the controller is switched off first, the change is gone (the old values are back after power-on).
+  The device disappears with `unsaved` still `true`, and the daemon logs it.
+- If only the link is lost, or changes to the cable, the controller keeps the change. The daemon compares
+  when the controller returns: `unsaved` is `true` again if the change is still there, and a `--live` one is
+  committed. A daemon restarted in between does not know about it.
 - A patch that needs more than partial writes is committed at once (`"saved":true`).
 - `settings led` is not part of this, see [profile-protocol.md](profile-protocol.md).
 
@@ -117,7 +121,9 @@ at these levels too.
 
 - They are never committed by the daemon: every other command, also the commit by itself and the end of
   the daemon, puts the saved levels back first. If that fails the command is refused with `device_error`,
-  and it is tried again after 60 s.
+  and it is tried again after 60 s. The exception: a daemon that is killed during a hold, or ends while the
+  controller is away after one, no longer knows that the levels were lent. If the controller stayed on, the
+  next commit stores them.
 - They do not count as `unsaved` and do not raise `rev`.
 - After a lost link the daemon puts them back when the controller returns. Switched off, it has forgotten them.
 - The profile button of the controller commits the whole working copy. If another profile is active
