@@ -41,7 +41,8 @@ pub struct App {
     pub win: gtk::Window,
     mock: Child,
     path: PathBuf,
-    env: &'static [(&'static str, &'static str)],
+    /// Settings for the next start of the daemon.
+    pub env: &'static [(&'static str, &'static str)],
 }
 
 impl Drop for App {

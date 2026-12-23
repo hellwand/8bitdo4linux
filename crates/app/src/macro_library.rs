@@ -58,7 +58,7 @@ impl MacroLibrary {
             if in_profile {
                 "Add one to this profile, or choose it for a button on the Buttons page. If you change one here, add it again: the copies in your profiles stay as they are."
             } else {
-                "Keep any number of macros here. To use one, open a profile and add it on the Macros page."
+                "To use one, open a profile and add it on its Macros page."
             },
         );
         let lib = Rc::new(MacroLibrary {

@@ -29,6 +29,7 @@ fn macros_are_made_and_used_without_a_controller() {
         press(&editor, "Save");
         button
     };
+    app.click("Profiles and macros");
     assert!(!make("New\u{2026}", "Jump"), "the start button belongs to a profile");
     assert_eq!(names(), ["Jump"]);
     assert!(app.shows("1 step"));

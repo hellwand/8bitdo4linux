@@ -1,4 +1,4 @@
-//! Window, device list and the empty states.
+//! Window, start page (without a controller), device list and the page of the profiles on this computer.
 
 use crate::art::Art;
 use crate::client::{self, ClientEvent, Device, Problem, State};
@@ -11,24 +11,32 @@ use serde_json::Value;
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
+const APP_NAME: &str = "8BitDo4Linux";
+
 struct Ui {
     window: adw::ApplicationWindow,
     nav: adw::NavigationView,
     /// Over every page.
     toasts: adw::ToastOverlay,
     stack: gtk::Stack,
-    status: adw::StatusPage,
-    /// What the status page adds to its text: a spinner or a command.
-    status_extra: adw::Bin,
+    /// The start page: what to do, or what is wrong.
+    title: gtk::Label,
+    text: gtk::Label,
+    spinner: gtk::Spinner,
+    /// A command that helps.
+    command: adw::Bin,
+    /// No answer from the daemon yet.
+    connecting: std::cell::Cell<bool>,
     list: gtk::ListBox,
     version: gtk::Label,
     page: RefCell<Option<OpenDevice>>,
-    /// The opened profile, on top of the controller's page or (without a controller) of the list.
+    /// The opened profile, on top of the controller's page or (without a controller) of the library's.
     editor: RefCell<Option<DeviceView>>,
     open: Open,
     find: Find,
-    /// The profiles on this computer, for the time without a controller.
+    /// The profiles and macros on this computer, for the time without a controller.
     _library: Rc<Library>,
+    library_page: adw::NavigationPage,
     state: RefCell<Option<State>>,
     shot: Option<Shot>,
     shot_scheduled: std::cell::Cell<bool>,
@@ -52,6 +60,7 @@ struct OpenDevice {
 /// Debug aid for reviewing the UI without a desktop: renders the window to a PNG and quits.
 /// `EIGHTBITDO4LINUX_SHOT="page=buttons;scheme=dark;view=back;select=P1;dirty=1;slot=1;size=700x800;out=/path.png"`
 /// (`slot`: the profile to edit, 0-based; `file=GTA`: one on this computer; `page=list`: the start page;
+/// `page=library`: the profiles and macros on this computer, without a controller;
 /// `sidebar=1`: the list of pages in a narrow window; `delay=5000`: ms before the picture)
 struct Shot {
     page: String,
@@ -215,7 +224,6 @@ fn install_actions(app: &adw::Application, ui: &Rc<Ui>) {
 }
 
 fn build(app: &adw::Application, weak: Weak<Ui>) -> Ui {
-    let status = adw::StatusPage::new();
     let list = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
         .css_classes(["boxed-list"])
@@ -230,10 +238,22 @@ fn build(app: &adw::Application, weak: Weak<Ui>) -> Ui {
         .child(&list)
         .build();
     let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&clamp).build();
-    let status_bin = pages::rows_page();
-    status_bin.set_child(Some(&status));
+    let label = |class: &str| {
+        let justify = gtk::Justification::Center;
+        gtk::Label::builder().wrap(true).justify(justify).css_classes([class]).build()
+    };
+    let (title, text) = (label("title-1"), label("body"));
+    let spinner = gtk::Spinner::builder().visible(false).width_request(20).height_request(20).build();
+    let command = adw::Bin::builder().visible(false).margin_top(12).build();
+    let to_library = gtk::Button::builder()
+        .label("Profiles and macros")
+        .halign(gtk::Align::Center)
+        .margin_top(24)
+        .css_classes(["pill"])
+        .build();
+    let start = start_page(&title, &text, &spinner, &command, &to_library);
     let stack = gtk::Stack::new();
-    stack.add_named(&status_bin, Some("status"));
+    stack.add_named(&start, Some("start"));
     stack.add_named(&scroll, Some("devices"));
 
     let header = adw::HeaderBar::new();
@@ -243,7 +263,7 @@ fn build(app: &adw::Application, weak: Weak<Ui>) -> Ui {
     toolbar.set_content(Some(&stack));
     let version = menu::version_label();
     toolbar.add_bottom_bar(&version);
-    let root = adw::NavigationPage::builder().title("Controllers").tag("devices").child(&toolbar).build();
+    let root = adw::NavigationPage::builder().title(APP_NAME).tag("devices").child(&toolbar).build();
     let nav = adw::NavigationView::new();
     nav.add(&root);
     let toasts = adw::ToastOverlay::new();
@@ -253,7 +273,7 @@ fn build(app: &adw::Application, weak: Weak<Ui>) -> Ui {
     let (w, h) = parse_shot().and_then(|s| s.size).unwrap_or((1200, 800));
     let window = adw::ApplicationWindow::builder()
         .application(app)
-        .title("8BitDo4Linux")
+        .title(APP_NAME)
         .default_width(w)
         .default_height(h)
         .width_request(360)
@@ -272,22 +292,27 @@ fn build(app: &adw::Application, weak: Weak<Ui>) -> Ui {
             ui.open_profile(target, section);
         }
     });
-    let library = Library::new(&status_bin, &window, &toasts, &open, None);
-    let status_extra = adw::Bin::new();
-    let below = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(24).build();
-    below.append(&status_extra);
-    for group in [&library.group, &library.macros.group] {
-        below.append(&adw::Clamp::builder().maximum_size(640).child(group).build());
-    }
-    status.set_child(Some(&below));
+    let bin = pages::rows_page();
+    let library = Library::new(&bin, &window, &toasts, &open, None);
+    let library_page = library_page(&bin, &library);
+    let (n, page) = (nav.downgrade(), library_page.clone());
+    to_library.connect_clicked(move |_| {
+        // Not twice, with a second click while it slides in.
+        if let Some(nav) = n.upgrade().filter(|n| n.find_page("library").is_none()) {
+            nav.push(&page);
+        }
+    });
 
-    let ui = Ui {
+    Ui {
         window,
         nav,
         toasts,
         stack,
-        status,
-        status_extra,
+        title,
+        text,
+        spinner,
+        command,
+        connecting: Default::default(),
         list,
         version,
         page: RefCell::new(None),
@@ -295,6 +320,7 @@ fn build(app: &adw::Application, weak: Weak<Ui>) -> Ui {
         open,
         find,
         _library: library,
+        library_page,
         state: RefCell::new(None),
         shot: parse_shot(),
         shot_scheduled: Default::default(),
@@ -304,44 +330,117 @@ fn build(app: &adw::Application, weak: Weak<Ui>) -> Ui {
         last_count: Default::default(),
         last_id: Default::default(),
         auto_open: std::cell::Cell::new(true),
-    };
-    ui.show_problem_text("Connecting", "Waiting for the 8bitdo4linux daemon.", true);
-    ui
+    }
+}
+
+/// The controller as a calm picture, what to do, and the way to what works without a controller. The same
+/// for every state, so nothing jumps when it changes.
+fn start_page(
+    title: &gtk::Label,
+    text: &gtk::Label,
+    spinner: &gtk::Spinner,
+    command: &adw::Bin,
+    button: &gtk::Button,
+) -> adw::BreakpointBin {
+    let art = Art::new("", false);
+    art.area.set_content_height(320);
+    art.area.set_opacity(0.75);
+    let heading = gtk::Box::builder().spacing(12).halign(gtk::Align::Center).margin_top(12).build();
+    heading.append(spinner);
+    heading.append(title);
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(12)
+        .valign(gtk::Align::Center)
+        .margin_top(12)
+        .margin_bottom(12)
+        .margin_start(24)
+        .margin_end(24)
+        .build();
+    content.append(&art.area);
+    content.append(&heading);
+    content.append(text);
+    content.append(command);
+    content.append(button);
+    let clamp = adw::Clamp::builder().maximum_size(560).child(&content).build();
+    let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&clamp).build();
+    let bin = adw::BreakpointBin::builder().width_request(300).height_request(200).child(&scroll).build();
+    // The last one that fits counts. In the smallest window the button is still visible.
+    use adw::BreakpointConditionLengthType::{MaxHeight, MaxWidth};
+    for (kind, limit, height, gap, class) in [
+        (MaxHeight, 600.0, 200, 24, "title-1"),
+        (MaxWidth, 480.0, 200, 24, "title-2"),
+        (MaxHeight, 400.0, 84, 6, "title-2"),
+    ] {
+        let condition = adw::BreakpointCondition::new_length(kind, limit, adw::LengthUnit::Sp);
+        let b = adw::Breakpoint::new(condition);
+        b.add_setter(&art.area, "content-height", Some(&height.to_value()));
+        b.add_setter(button, "margin-top", Some(&gap.to_value()));
+        b.add_setter(title, "css-classes", Some(&[class].to_value()));
+        bin.add_breakpoint(b);
+    }
+    bin
+}
+
+/// The profiles and macros on this computer, without a controller.
+fn library_page(bin: &adw::BreakpointBin, library: &Library) -> adw::NavigationPage {
+    let groups = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(24).build();
+    groups.append(&library.group);
+    groups.append(&library.macros.group);
+    let clamp = adw::Clamp::builder()
+        .maximum_size(640)
+        .margin_top(24)
+        .margin_bottom(24)
+        .margin_start(12)
+        .margin_end(12)
+        .child(&groups)
+        .build();
+    let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&clamp).build();
+    bin.set_child(Some(&scroll));
+    let header = adw::HeaderBar::new();
+    header.pack_end(&menu::button());
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&header);
+    toolbar.set_content(Some(bin));
+    adw::NavigationPage::builder().title("Profiles and macros").tag("library").child(&toolbar).build()
 }
 
 impl Ui {
     fn handle(self: &Rc<Self>, ev: ClientEvent) {
+        self.connecting.set(ev == ClientEvent::Connecting);
         match ev {
             ClientEvent::Connecting => {
                 self.set_state(None);
-                self.show_problem_text("Connecting", "Waiting for the 8bitdo4linux daemon.", true);
+                // Usually the daemon answers at once: no spinner that only flashes.
+                let ui = Rc::downgrade(self);
+                glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
+                    if let Some(ui) = ui.upgrade().filter(|ui| ui.connecting.get()) {
+                        ui.show_start("Connecting", "Waiting for the 8bitdo4linux daemon.");
+                        ui.spinner.set_visible(true);
+                        ui.spinner.start();
+                    }
+                });
             }
             ClientEvent::Problem(p) => {
                 self.set_state(None);
                 let (title, text) = problem_text(&p);
-                self.show_problem_text(title, &text, false);
+                self.show_start(title, &text);
+                if p == Problem::NotRunning {
+                    self.command.set_child(Some(&start_command()));
+                    self.command.set_visible(true);
+                }
             }
             ClientEvent::State(st) => self.set_state(Some(st)),
         }
     }
 
-    fn show_problem_text(&self, title: &str, text: &str, busy: bool) {
-        self.status.set_title(&glib::markup_escape_text(title));
-        // The description is Pango markup: escape what may carry & or <.
-        self.status.set_description(Some(&glib::markup_escape_text(text)));
-        if busy {
-            let spinner = gtk::Spinner::builder().spinning(true).width_request(32).height_request(32).build();
-            self.status_extra.set_child(Some(&spinner));
-            self.status.set_icon_name(None);
-        } else {
-            self.status_extra
-                .set_child(if title == "Daemon not running" { Some(start_command()) } else { None }.as_ref());
-            self.status.set_icon_name(Some(match title {
-                "Access denied" => "dialog-password-symbolic",
-                _ => "dialog-warning-symbolic",
-            }));
-        }
-        self.stack.set_visible_child_name("status");
+    /// The text of the start page.
+    fn show_start(&self, title: &str, text: &str) {
+        self.title.set_label(title);
+        self.text.set_label(text);
+        self.spinner.stop();
+        self.spinner.set_visible(false);
+        self.command.set_visible(false);
     }
 
     /// `None`: no daemon connection, the device list and any open device page go away.
@@ -350,18 +449,17 @@ impl Ui {
         let devices = st.as_ref().map(|s| s.devices.as_slice()).unwrap_or(&[]);
         self.rebuild_list(devices);
         menu::show_daemon_version(&self.version, st.as_ref().and_then(|s| s.daemon.as_deref()));
-        if let Some(st) = &st {
-            if st.devices.is_empty() {
-                self.status_extra.set_child(gtk::Widget::NONE);
-                self.status.set_icon_name(Some("input-gaming-symbolic"));
-                self.status.set_title("No controller found");
-                self.status.set_description(Some(
-                    "Connect an 8BitDo controller with a USB cable, or plug in its 2.4 GHz dongle.",
-                ));
-                self.stack.set_visible_child_name("status");
-            } else {
-                self.stack.set_visible_child_name("devices");
+        let root = self.nav.find_page("devices").expect("root page");
+        if devices.is_empty() {
+            if st.is_some() {
+                // A dongle without a controller that is on looks the same as nothing.
+                self.show_start("Switch on your controller", "Use its 2.4 GHz dongle or a USB cable.");
             }
+            root.set_title(APP_NAME);
+            self.stack.set_visible_child_name("start");
+        } else {
+            root.set_title("Controllers");
+            self.stack.set_visible_child_name("devices");
         }
         let before = self.last_count.replace(devices.len());
         let open = self.page.borrow().as_ref().map(|p| p.id.clone());
@@ -369,6 +467,11 @@ impl Ui {
             Some(Some(d)) => self.update_device(d, devices.len() > 1),
             Some(None) => self.device_gone(st.is_some()),
             None => {}
+        }
+        // The library's page is only for the time without a controller: the controller's page has the same.
+        let library = self.nav.find_page("library").is_some();
+        if library != devices.is_empty() && (library || self.editor().is_some()) {
+            self.show_pages();
         }
         // A profile that stayed open without a controller gets the one that comes: its page goes
         // below the profile.
@@ -383,7 +486,7 @@ impl Ui {
         }
         if let Some(shot) = &self.shot
             && !self.shot_scheduled.get()
-            && (!devices.is_empty() || shot.page == "list" || st.is_some() && shot.file.is_some())
+            && (!devices.is_empty() || matches!(&*shot.page, "list" | "library") || st.is_some() && shot.file.is_some())
         {
             self.shot_scheduled.set(true);
             if let Some(d) = devices.first().filter(|_| shot.page != "list") {
@@ -448,14 +551,12 @@ impl Ui {
         let forgotten = p.view.ctl.known.forgets() && daemon;
         p.view.ctl.known.forget();
         p.view.ctl.close();
-        let mut pages = vec![self.nav.find_page("devices").expect("root page")];
         let toast = |text| self.toasts.add_toast(adw::Toast::builder().title(text).timeout(0).build());
         let (mut unwritten, mut in_doubt) = (false, false);
         let editor = self.editor.borrow_mut().take();
         if let Some(v) = editor {
             if matches!(v.ctl.target, Target::File(_)) {
                 v.update(None, false);
-                pages.push(v.nav_page.clone());
                 *self.editor.borrow_mut() = Some(v);
             } else {
                 (unwritten, in_doubt) = (v.has_unsaved(), v.ctl.in_doubt());
@@ -474,7 +575,7 @@ impl Ui {
         } else if in_doubt || forgotten {
             toast(crate::device::FORGOTTEN);
         }
-        self.nav.replace(&pages);
+        self.show_pages();
     }
 
     fn close_editor(&self, v: DeviceView) {
@@ -527,10 +628,14 @@ impl Ui {
         ctl.start();
     }
 
-    /// The controller's page and the profile over it, from the start page on.
+    /// The controller's page (without a controller the library's) and the profile over it, from the start
+    /// page on.
     fn show_pages(&self) {
         let mut pages = vec![self.nav.find_page("devices").expect("root page")];
         pages.extend(self.page.borrow().as_ref().map(|p| p.view.nav_page.clone()));
+        if self.last_count.get() == 0 && self.editor().is_some() {
+            pages.push(self.library_page.clone());
+        }
         pages.extend(self.editor.borrow().as_ref().map(|v| v.nav_page.clone()));
         self.nav.replace(&pages);
     }
@@ -657,6 +762,9 @@ impl Ui {
         let ui = self.clone();
         glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
             let device = ui.page.borrow().as_ref().map(|p| p.view.ctl.clone());
+            if page == "library" {
+                ui.nav.push(&ui.library_page);
+            }
             if let Some(name) = file {
                 let entry = library::list(&library::dir()).0.into_iter().find(|e| e.name() == name);
                 ui.open_profile(Target::File(Box::new(entry.expect("no such profile"))), None);
@@ -820,7 +928,15 @@ fn coming_back<'a>(ids: &[&'a str], last: Option<&str>) -> Option<&'a str> {
 /// who have no daemon yet, and the command needs a terminal).
 fn start_command() -> gtk::Widget {
     const CMD: &str = "sudo systemctl enable --now 8bitdo4linux.service";
-    let label = gtk::Label::builder().label(CMD).selectable(true).css_classes(["monospace"]).build();
+    let label = gtk::Label::builder().label(CMD).selectable(true).wrap(true).css_classes(["monospace"]).build();
+    // A narrow window does not break the line inside "--now".
+    let mut whole = gtk::pango::AttrInt::new_allow_breaks(false);
+    let at = CMD.find("--now").expect("in the command") as u32;
+    whole.set_start_index(at);
+    whole.set_end_index(at + 5);
+    let attrs = gtk::pango::AttrList::new();
+    attrs.insert(whole);
+    label.set_attributes(Some(&attrs));
     let copy =
         gtk::Button::builder().icon_name("edit-copy-symbolic").tooltip_text("Copy").valign(gtk::Align::Center).build();
     copy.update_property(&[gtk::accessible::Property::Label("Copy the command")]);

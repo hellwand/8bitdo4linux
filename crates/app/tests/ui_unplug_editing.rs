@@ -56,6 +56,7 @@ fn losing_the_controller_closes_only_profiles_that_are_on_it() {
     assert!(app.shows("Unsaved changes were not written"));
     assert!(!app.shows("Unsaved changes in GTA"));
     // What is on this computer can be opened from here.
+    app.click("Profiles and macros");
     app.open("Fighting");
     app.start_daemon(); // for the end of the test
 }

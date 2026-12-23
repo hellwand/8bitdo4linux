@@ -6,6 +6,12 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Changed
+
+- Without a controller, the app opens with a picture of the controller and one line on what to do, instead of
+  two empty lists. "Profiles and macros" opens the profiles and macros on this computer on a page of their
+  own. It is also there while the daemon does not run (#104).
+
 ## [0.2.0] - 2026-12-23
 
 ### Added
