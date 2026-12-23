@@ -35,6 +35,16 @@ fn turned(from: f64, elapsed_us: i64, speed: u8) -> f64 {
     (from + elapsed_us as f64 / 1e6 / turn).rem_euclid(1.0)
 }
 
+/// Whether the desktop asks for less motion. This setting is apart from the one that turns animations off,
+/// and GTK has it since 4.22 only.
+fn reduced_motion(settings: &gtk::Settings) -> bool {
+    const NAME: &str = "gtk-interface-reduced-motion";
+    settings.find_property(NAME).is_some_and(|_| {
+        let value = settings.property_value(NAME);
+        glib::EnumValue::from_value(&value).is_some_and(|(_, v)| v.nick() == "reduce")
+    })
+}
+
 /// How much of the moving color (0..1) there is `degrees` from the top of a ring that has not turned.
 fn share(degrees: f64, fire_ring: bool) -> f64 {
     if !fire_ring {
@@ -102,7 +112,7 @@ pub struct RingLights {
     /// Time of the last picture; `None` at the start.
     last: Cell<Option<i64>>,
     tick: RefCell<Option<gtk::TickCallbackId>>,
-    /// Watches the desktop's setting while the picture is visible.
+    /// Watches the desktop's settings while the picture is visible.
     setting: RefCell<Option<glib::SignalHandlerId>>,
     /// The painted light, what it was painted for, and its size.
     painted: RefCell<Option<(StickLights, i32, cairo::ImageSurface)>>,
@@ -157,7 +167,8 @@ impl RingLights {
         areas[0].connect_map(move |area| {
             let Some(this) = w.upgrade() else { return };
             let w = Rc::downgrade(&this);
-            let id = area.settings().connect_gtk_enable_animations_notify(move |_| {
+            // Any of them: two count, and an older GTK has only one of the two.
+            let id = area.settings().connect_notify_local(None, move |_, _| {
                 if let Some(this) = w.upgrade() {
                     this.start_or_stop();
                 }
@@ -186,7 +197,8 @@ impl RingLights {
     fn start_or_stop(self: &Rc<Self>) {
         let area = &self.areas[0];
         let turns = self.lights.get().is_some_and(|l| l.speed.is_some());
-        let run = turns && area.is_mapped() && adw::is_animations_enabled(area);
+        let still = !adw::is_animations_enabled(area) || reduced_motion(&area.settings());
+        let run = turns && area.is_mapped() && !still;
         if !run {
             if let Some(id) = self.tick.take() {
                 id.remove();

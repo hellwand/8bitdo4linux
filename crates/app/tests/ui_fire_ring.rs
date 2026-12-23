@@ -23,6 +23,14 @@ fn frames(app: &App) -> u32 {
     n.get()
 }
 
+/// Sets the newer of the two desktop settings; `false` if this GTK does not have it (before 4.22).
+fn set_reduced_motion(settings: &gtk::Settings, nick: &str) -> bool {
+    let Some(p) = settings.find_property("gtk-interface-reduced-motion") else { return false };
+    let value = gtk::glib::EnumClass::with_type(p.value_type()).unwrap().to_value_by_nick(nick).unwrap();
+    settings.set_property_from_value(p.name(), &value);
+    true
+}
+
 #[test]
 #[ignore = "needs a display and the mock daemon"]
 fn the_ring_turns_only_while_it_is_seen() {
@@ -41,6 +49,10 @@ fn the_ring_turns_only_while_it_is_seen() {
     let reduced = frames(&app);
     settings.set_gtk_enable_animations(true);
     let again = frames(&app);
+    let has_newer = set_reduced_motion(&settings, "reduce");
+    let reduced_newer = if has_newer { frames(&app) } else { 0 };
+    set_reduced_motion(&settings, "no-preference");
+    let again_newer = frames(&app);
     app.section("vibration");
     let other_page = frames(&app);
     app.section("lighting");
@@ -52,8 +64,14 @@ fn the_ring_turns_only_while_it_is_seen() {
     app.back();
     let closed = frames(&app);
 
-    let run = [turning, again, back, shown];
-    let rest = [dynamic, reduced, other_page, hidden, closed];
+    let run = [turning, again, again_newer, back, shown];
+    let rest = [dynamic, reduced, reduced_newer, other_page, hidden, closed];
     assert!(run.iter().all(|n| *n > 20), "turns: {run:?}");
-    assert!(rest.iter().all(|n| *n < 5), "rests: {rest:?} (Dynamic, reduced animations, other page, hidden, closed)");
+    assert!(
+        rest.iter().all(|n| *n < 5),
+        "rests: {rest:?} (Dynamic, no animations, reduced motion, other page, hidden, closed)"
+    );
+    if !has_newer {
+        eprintln!("NOT tested: this GTK has no setting for reduced motion");
+    }
 }
