@@ -28,6 +28,10 @@ All notable changes to this project are documented in this file. The format foll
 
 - A button that presses several others at once, set up with another program, is shown as "A + B" instead of
   "Unknown (0x3000)" in the app, and as `A+B` by `profile get` (#96).
+- Macros that repeat without end are shown as such also if they come from the vendor app; those read "repeats
+  4294967295×". Editing one keeps that, and if saving it breaks off, writing it again no longer makes it play
+  only once (#97).
+- The macro editor offers up to 255 repeats: the controller plays a macro with a higher number without end (#97).
 
 ## [0.2.0] - 2026-12-23
 

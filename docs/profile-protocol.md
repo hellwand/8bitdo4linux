@@ -101,8 +101,22 @@ offset` for bank 1 (Bluetooth) and always 0x60000 for any other. Nothing is chec
   radio at 0x77000. The controller uses bank 1 when its switch is at BT, also with the cable plugged in.
 - The builders therefore refuse every bank but 3, and slots, indexes and step counts out of range
   (`MacroError`). In bank 1 macros cannot be read or saved, only removed from a profile.
-- Removing a macro leaves its steps in flash: nothing reaches them, every upload erases first, and a macro
-  that is just playing ends normally.
+- Removing a macro leaves its steps in flash: nothing starts them, every upload erases first, and a macro
+  that is just playing goes on from there.
+
+### How often a macro plays
+
+From the code of firmware 1.10 [V code], not tried by us:
+
+- `cycles` 1..255 is the number of rounds. The firmware counts in one byte, so 0 and everything from 256 on repeats
+  without end (`profile::is_endless`). The vendor app writes 0xFFFFFFFF for that. We keep the number that is there.
+- The button of the macro, pressed again, stops it at once and releases its buttons. With `cycles` 1 it does not:
+  that macro always runs to its end. The profile button on the controller stops any macro.
+- While one macro plays, the buttons of the others do nothing.
+- Activating another profile from the PC does not stop a macro, and neither does a write.
+- `interval` is the pause in ms after every round, with nothing pressed by the macro. 0 leaves about 1 ms.
+- After a stop by the button the round counter is not cleared: the next macro with 2..255 rounds can play fewer.
+- Without a link the macro goes on until the controller switches itself off; it does not start again after that.
 
 ### Saving a macro
 

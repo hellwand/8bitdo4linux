@@ -176,8 +176,8 @@ pub struct MacroUpload {
 }
 
 /// The configuration without macro `index` of `slot`. Its steps stay in flash:
-/// nothing reaches them any more, every upload erases them first, and a macro that is just playing
-/// ends normally.
+/// nothing starts them any more, every upload erases them first, and a macro that is just playing
+/// goes on from there.
 pub fn unbind(current: &Config, slot: u8, index: u8) -> Result<Config, MacroError> {
     let (s, j) = (usize::from(slot), usize::from(index));
     if s >= SLOT_COUNT || j >= MACROS_PER_SLOT {

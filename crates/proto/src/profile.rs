@@ -591,8 +591,18 @@ pub struct MacroRecord {
     pub offset: u16,
     /// Button that triggers the macro (output mask); `Disabled`: kept, but nothing starts it.
     pub key_map: Output,
+    /// How often it plays per press, or without end ([`is_endless`]).
     pub cycles_num: u32,
     pub interval_ms: u32,
+}
+
+/// [`MacroRecord::cycles_num`] of a macro that repeats without end, as the vendor app writes it.
+pub const ENDLESS: u32 = u32::MAX;
+
+/// Whether a macro with this number of cycles repeats without end. The firmware counts in one byte, so
+/// that is every number but 1..=255. [V code, firmware 1.10]
+pub fn is_endless(cycles: u32) -> bool {
+    !(1..=255).contains(&cycles)
 }
 
 impl MacroRecord {
@@ -622,8 +632,10 @@ impl MacroRecord {
 
     /// The same macro without steps and without a button: [`MacroRecord::is_incomplete`].
     pub fn hidden(self) -> MacroRecord {
-        // 0 cycles (it repeats without end) would make this look like a cleared record.
-        MacroRecord { max_steps: 0, key_map: Output::Disabled, cycles_num: self.cycles_num.max(1), ..self }
+        // 0 cycles would make this look like a cleared record. It must stay a macro without end: if this
+        // record is what is left, the macro is written again with its number.
+        let cycles_num = if self.cycles_num == 0 { ENDLESS } else { self.cycles_num };
+        MacroRecord { max_steps: 0, key_map: Output::Disabled, cycles_num, ..self }
     }
 }
 

@@ -11,7 +11,7 @@ use crate::model;
 use crate::pages::{combo_row, flat_button, group};
 use adw::prelude::*;
 use eightbitdo_proto::macros::{MAX_STEPS, MacroFile, MacroStep, MacroUpload};
-use eightbitdo_proto::profile::{MACROS_PER_SLOT, MacroRecord, Output, Slot};
+use eightbitdo_proto::profile::{MACROS_PER_SLOT, MacroRecord, Output, Slot, is_endless};
 use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -97,6 +97,8 @@ struct Editor {
     name: adw::EntryRow,
     trigger: adw::ComboRow,
     repeat: adw::SpinRow,
+    /// What the macro had on opening: several numbers mean without end, and the one it has stays.
+    cycles: u32,
     interval: adw::SpinRow,
     list: gtk::ListBox,
     /// The rows with their number labels.
@@ -198,12 +200,13 @@ fn open_for(goal: Goal, index: usize, draft: Draft) -> adw::Window {
         r.set_subtitle(subtitle);
         r
     };
-    // A file may hold more than the editor offers: keep it.
-    let (cycles, pause) = (f64::from(draft.file.cycles), f64::from(draft.file.interval_ms));
-    let endless = draft.file.cycles == 0;
+    let cycles = draft.file.cycles;
+    let endless = is_endless(cycles);
     let often = if endless { "0: it repeats without end." } else { "How often it plays per press." };
-    let repeat = spin("Repeat", often, if endless { 0.0 } else { 1.0 }, cycles.max(999.0), 1.0);
-    repeat.set_value(cycles);
+    let repeat = spin("Repeat", often, if endless { 0.0 } else { 1.0 }, 255.0, 1.0);
+    repeat.set_value(if endless { 0.0 } else { f64::from(cycles) });
+    // A file may hold more than the editor offers: keep it.
+    let pause = f64::from(draft.file.interval_ms);
     let interval = spin("Pause between repeats", "In milliseconds.", 0.0, pause.max(60_000.0), 10.0);
     interval.set_value(pause);
     for r in [name.upcast_ref::<gtk::Widget>(), trigger.upcast_ref(), repeat.upcast_ref(), interval.upcast_ref()] {
@@ -324,6 +327,7 @@ fn open_for(goal: Goal, index: usize, draft: Draft) -> adw::Window {
         name,
         trigger,
         repeat,
+        cycles,
         interval,
         list,
         rows: RefCell::default(),
@@ -752,7 +756,10 @@ impl Editor {
     /// Name and content as they are in the window.
     fn content(&self) -> (String, MacroFile) {
         let file = MacroFile {
-            cycles: self.repeat.value().round() as u32,
+            cycles: match self.repeat.value().round() as u32 {
+                0 => self.cycles,
+                n => n,
+            },
             interval_ms: self.interval.value().round() as u32,
             steps: self.steps.borrow().clone(),
         };

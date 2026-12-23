@@ -613,6 +613,18 @@ fn recorded_macro_file_round_trips() {
     assert!(MacroFile::parse_ini(&JUMP_INI[..100]).is_err());
 }
 
+/// Why: the vendor app writes 0xFFFFFFFF for a macro without end, other programs 0, and both mean the same
+/// to the controller. A file must come back with the number it had.
+#[test]
+fn a_macro_without_end_keeps_its_number_in_a_file() {
+    let file = MacroFile::parse_ini(JUMP_INI).unwrap();
+    for (cycles, endless) in [(0, true), (1, false), (255, false), (256, true), (ENDLESS, true)] {
+        let ini = MacroFile { cycles, ..file.clone() }.to_ini();
+        let back = MacroFile::parse_ini(&ini).unwrap().cycles;
+        assert_eq!((back, is_endless(back)), (cycles, endless));
+    }
+}
+
 /// Golden values computed independently with the Python sketch of protocol-from-code.md section 6
 /// (struct "<BBHHHHII" + CRC-16/MODBUS): mode 3, slot 0, block j = 1, 39 steps -> 416 bytes padded,
 /// total = 416 + 4096.
@@ -729,6 +741,8 @@ fn macro_upload_hides_the_record_until_the_steps_are_written() {
     let endless = MacroUpload { file: MacroFile { cycles: 0, ..up.file.clone() }, ..up };
     let r = macros::upload_plan(&current, &endless).unwrap();
     assert_eq!((r.hidden.slots[0].macros.incomplete().len(), r.config.slots[0].macros.records[1].cycles_num), (1, 0));
+    // Why: if the upload breaks off, this record is all that is left to write the macro again from.
+    assert!(is_endless(r.hidden.slots[0].macros.records[1].cycles_num));
     let cleared = macros::unbind(&r.hidden, 0, 1).unwrap();
     assert!(cleared.slots[0].macros.incomplete().is_empty());
 }

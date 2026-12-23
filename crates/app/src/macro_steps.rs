@@ -6,7 +6,7 @@
 use crate::client::InputSample;
 use crate::model;
 use eightbitdo_proto::macros::{MAX_STEPS, MacroStep};
-use eightbitdo_proto::profile::Output;
+use eightbitdo_proto::profile::{Output, is_endless};
 
 /// Both axes of a stick in the middle.
 pub const CENTRE: u16 = 0x7F7F;
@@ -102,9 +102,9 @@ pub fn duration_text(steps: &[MacroStep]) -> String {
     format!("{:.2} s", f64::from(ms) / 1000.0)
 }
 
-/// How often a macro plays per press; 0 cycles means that it does not end.
+/// How often a macro plays per press.
 pub fn repeats_text(cycles: u32) -> String {
-    if cycles == 0 { "repeats without end".to_owned() } else { format!("repeats {cycles}\u{d7}") }
+    if is_endless(cycles) { "repeats without end".to_owned() } else { format!("repeats {cycles}\u{d7}") }
 }
 
 /// Other macros of the profile that the same button starts, by name. Any number of macros can be
@@ -294,6 +294,13 @@ mod tests {
         r.feed(&sample(0, &["A"], [0.0, 0.0], 0.0));
         r.feed(&sample(70_000, &[], [0.0, 0.0], 0.0));
         assert_eq!(r.finish().iter().map(|s| u32::from(s.ms)).collect::<Vec<_>>(), [65535, 4465]);
+    }
+
+    /// Why: "repeats 4294967295x" is what the number of the vendor app would read as.
+    #[test]
+    fn a_macro_without_end_is_called_so() {
+        assert_eq!([1, 255].map(repeats_text), ["repeats 1\u{d7}", "repeats 255\u{d7}"]);
+        assert_eq!([0, 256, u32::MAX].map(repeats_text), ["repeats without end"; 3]);
     }
 
     #[test]

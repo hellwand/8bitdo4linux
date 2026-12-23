@@ -1,0 +1,58 @@
+//! GTK test: a macro that repeats without end stays one, with the number it had, when it is edited, also
+//! after saving it broke off.
+//!
+//! Needs a display and the mock daemon; run it like `ui_unplug`.
+
+mod app;
+
+use adw::prelude::*;
+use app::{App, find_in, pump};
+use eightbitdo_proto::macros::{MacroFile, MacroStep, MacroUpload};
+use eightbitdo_proto::profile::{Output, is_endless};
+use eightbitdo4linux_app::commands;
+
+#[test]
+#[ignore = "needs a display and the mock daemon"]
+fn a_macro_without_end_stays_one() {
+    let app = App::start(None);
+    let step = MacroStep { ms: 50, keys: 0x1000, trigger: 0, left_joy: 0x7F7F, right_joy: 0x7F7F };
+    let up = |index, name: &str, trigger, cycles| {
+        let file = MacroFile { cycles, interval_ms: 0, steps: vec![step] };
+        commands::macro_upload(&MacroUpload { slot: 0, index, name: name.into(), trigger, file })
+    };
+    let macros = [("Zero", Output::P1, 0), ("Vendor", Output::P2, u32::MAX)];
+    for (i, (name, trigger, cycles)) in (0..).zip(macros) {
+        app.request(up(i, name, trigger, cycles));
+    }
+    app.request(["mock", "break", "0"].map(str::to_owned).to_vec());
+    let path = std::path::PathBuf::from(std::env::var("EIGHTBITDO4LINUX_SOCKET").unwrap());
+    let broken = eightbitdo4linux_app::client::request(&path, 1, &up(2, "Broken", Output::P3, 0), &mut |_| {});
+    assert!(broken.is_err());
+    pump(2000);
+    app.open("Profile 1: GTA");
+    app.section("macros");
+
+    let edit = |name: &str, tip: &str| {
+        let row = app.find::<adw::ActionRow>(|r| r.title() == name).unwrap();
+        let is = |b: &gtk::Button| b.is_ancestor(&row) && b.tooltip_text().is_some_and(|t| t == tip);
+        app.find::<gtk::Button>(is).unwrap().emit_clicked();
+        pump(1000);
+        (app.editor(), row.subtitle().unwrap())
+    };
+    for (i, (name, _, cycles)) in macros.into_iter().enumerate() {
+        let (e, subtitle) = edit(name, "Edit the macro");
+        assert!(subtitle.ends_with("repeats without end"), "{subtitle}");
+        find_in::<adw::EntryRow>(&e, |r| r.title() == "Name").unwrap().set_text("Changed");
+        app.click_in(&e, "Save");
+        pump(3000);
+        let r = app.stored(0).macros.records[i];
+        assert_eq!((r.name.text().as_deref(), r.cycles_num), (Some("Changed"), cycles), "{name}");
+    }
+
+    let (e, _) = edit("Broken", "Write the macro again");
+    app.click_in(&e, "Add step");
+    app.click_in(&e, "Save");
+    pump(3000);
+    let r = app.stored(0).macros.records[2];
+    assert!(r.is_used() && is_endless(r.cycles_num), "{r:?}");
+}

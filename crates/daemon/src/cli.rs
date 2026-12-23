@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
 use eightbitdo_proto::macros::{MacroFile, MacroUpload};
-use eightbitdo_proto::profile::Output;
+use eightbitdo_proto::profile::{Output, is_endless};
 use serde_json::Value;
 
 use crate::client::Client;
@@ -364,6 +364,13 @@ fn output(v: &Value) -> String {
     o.parts().iter().map(name).collect::<Vec<_>>().join("+")
 }
 
+fn cycles(v: &Value) -> String {
+    match v.as_u64().and_then(|n| u32::try_from(n).ok()) {
+        Some(n) if is_endless(n) => "repeats without end".to_owned(),
+        _ => format!("{v} cycles"),
+    }
+}
+
 fn yes_no(v: &Value) -> &'static str {
     if v == &Value::Bool(true) { "yes" } else { "NO" }
 }
@@ -439,12 +446,12 @@ fn render_led(v: &Value) {
 
 fn render_macro(v: &Value) {
     println!(
-        "macro {} of slot {}: {} on {}, {} cycles, interval {} ms, {} steps",
+        "macro {} of slot {}: {} on {}, {}, interval {} ms, {} steps",
         v["index"],
         v["slot"],
         t(&v["name"]),
         t(&v["trigger"]),
-        v["cycles"],
+        cycles(&v["cycles"]),
         v["interval_ms"],
         v["steps"].as_array().map_or(0, Vec::len)
     );
@@ -470,5 +477,11 @@ mod tests {
     fn the_button_map_names_combinations() {
         let shown = [json!("Lb"), json!({"Other": 0x3000}), json!({"Other": 0x8000_2000_u32}), json!("NewName")];
         assert_eq!(shown.map(|v| output(&v)), ["Lb", "A+B", "A+0x80000000", "NewName"]);
+    }
+
+    #[test]
+    fn a_macro_without_end_is_called_so() {
+        let shown = [json!(3), json!(0), json!(u32::MAX)];
+        assert_eq!(shown.map(|v| cycles(&v)), ["3 cycles", "repeats without end", "repeats without end"]);
     }
 }
