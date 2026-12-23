@@ -130,7 +130,12 @@ impl ColourPick {
         });
         pick.wheel.add_controller(drag);
 
-        let presets = gtk::Box::builder().spacing(2).halign(gtk::Align::Center).margin_bottom(10).build();
+        let presets = gtk::Box::builder()
+            .spacing(2)
+            .halign(gtk::Align::Center)
+            .margin_bottom(10)
+            .css_classes(["presets"])
+            .build();
         for (rgb, name) in crate::model::LED_PRESETS {
             let dot = gtk::DrawingArea::builder().content_width(16).content_height(16).build();
             dot.set_draw_func(move |_, cr, w, h| {
@@ -174,6 +179,17 @@ impl ColourPick {
         self.wheel.queue_draw();
         if let Some(f) = self.on_set.borrow().as_ref() {
             f(rgb, user);
+        }
+    }
+
+    /// Lets the user pick, or greys the wheel and presets out (other widgets on the panel stay).
+    pub fn set_pickable(&self, on: bool) {
+        let mut c = self.panel.first_child();
+        while let Some(w) = c {
+            if w == self.wheel.clone().upcast::<gtk::Widget>() || w.has_css_class("presets") {
+                w.set_sensitive(on);
+            }
+            c = w.next_sibling();
         }
     }
 

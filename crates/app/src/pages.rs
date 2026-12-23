@@ -930,9 +930,13 @@ fn wheel_pair(
     description: &str,
     names: [&str; 2],
     factory: [(u8, u8, u8); 2],
+    footer: &gtk::Widget,
 ) -> (adw::PreferencesGroup, [Rc<crate::wheel::ColourPick>; 2]) {
     let g = group(title, description);
-    let card = gtk::Box::builder().homogeneous(true).spacing(12).css_classes(["card"]).build();
+    let outer = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["card"]).build();
+    let card = gtk::Box::builder().homogeneous(true).spacing(12).build();
+    outer.append(&card);
+    outer.append(footer);
     let picks = [0, 1].map(|k| {
         let pick = crate::wheel::ColourPick::new(names[k]);
         let col = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_top(8).build();
@@ -957,8 +961,34 @@ fn wheel_pair(
         });
         pick
     });
-    g.add(&card);
+    g.add(&outer);
     (g, picks)
+}
+
+/// The brightness slider shown under each set of colour wheels; all share `adj`, so they move
+/// together and the page writes the value once.
+fn bright_bar(adj: &gtk::Adjustment, factory: u8) -> gtk::Widget {
+    let bar = gtk::Box::builder().spacing(12).margin_start(12).margin_end(6).margin_bottom(8).build();
+    bar.append(&gtk::Label::builder().label("Brightness").css_classes(["heading"]).build());
+    let scale = gtk::Scale::new(gtk::Orientation::Horizontal, Some(adj));
+    scale.set_hexpand(true);
+    scale.set_draw_value(false);
+    scale.update_property(&[gtk::accessible::Property::Label("Brightness of all colors of this profile")]);
+    bar.append(&scale);
+    let pct = gtk::Label::builder().width_chars(5).xalign(1.0).css_classes(["numeric"]).build();
+    bar.append(&pct);
+    let mark = FactoryMark { button: flat_button("media-record-symbolic", "Reset to factory setting"), reserve: true };
+    mark.button.add_css_class("changed-dot");
+    bar.append(&mark.button);
+    let a = adj.clone();
+    mark.button.connect_clicked(move |_| a.set_value(f64::from(factory)));
+    let update = move |a: &gtk::Adjustment| {
+        pct.set_text(&pct255(a.value()));
+        mark.show(model::scale_differs(a.value(), factory));
+    };
+    update(adj);
+    adj.connect_value_changed(update);
+    bar.upcast()
 }
 
 fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
@@ -979,8 +1009,8 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
         pct255,
         factory.brightness(),
     );
-    let bright_g = adw::PreferencesGroup::new();
-    bright_g.add(&bright.row);
+    // The row itself is not shown: its slider holds the value for the bars under the wheels.
+    let adj = bright.scale.adjustment();
 
     let speed = ScaleRow::new(&page, "Speed", "How fast the ring turns.", 1.0, 15.0, plain_num, factory.speed);
     g.add(&speed.row);
@@ -990,6 +1020,7 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
         "The tracing color lights up where you press or move; the background shows the rest of the time.",
         ["Tracing", "Background"],
         [factory.dynamic.0, factory.dynamic.1],
+        &bright_bar(&adj, factory.brightness()),
     );
     let (hot_g, [hot_btn, hot_bg_btn]) = wheel_pair(
         &page,
@@ -997,6 +1028,7 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
         "The ring color circles the stick over the background.",
         ["Ring", "Background"],
         [factory.hotwheel.0, factory.hotwheel.1],
+        &bright_bar(&adj, factory.brightness()),
     );
 
     // Custom: the two rings, a colour for the selected lights, sync and copy.
@@ -1014,6 +1046,7 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     let sel_g = group("Color of the selected lights", "Select one or more lights first.");
     let sel_btn = crate::wheel::ColourPick::new("Color of the selected lights");
     sel_btn.panel.add_css_class("card");
+    sel_btn.panel.append(&bright_bar(&adj, factory.brightness()));
     sel_g.add(&sel_btn.panel);
     let sel_row = plain_row("Selection", "");
     let all = gtk::Button::builder().label("Select all").valign(gtk::Align::Center).build();
@@ -1032,7 +1065,7 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
         let (r, b, sg) = (rings.clone(), sel_btn.clone(), sel_g.clone());
         let update = move || {
             let any = r.any_selected();
-            b.panel.set_sensitive(any);
+            b.set_pickable(any);
             sg.set_description(Some(if any {
                 "Click or drag in the wheel."
             } else {
@@ -1075,7 +1108,7 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     {
         let (page, effect2) = (page.clone(), effect.clone());
         let (dr, hr, sr) = (dyn_g.clone(), hot_g.clone(), speed.row.clone());
-        let (sg, cu, tl, br) = (sel_g.clone(), custom.clone(), tools.clone(), bright_g.clone());
+        let (sg, cu, tl) = (sel_g.clone(), custom.clone(), tools.clone());
         let update = move || {
             let e = model::LED_CHOICES.get(effect2.selected() as usize).map(|(e, _, _)| *e);
             let is = |x: LedEffect| e == Some(x);
@@ -1085,7 +1118,6 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
             sg.set_visible(is(LedEffect::Custom));
             cu.set_visible(is(LedEffect::Custom));
             tl.set_visible(is(LedEffect::Custom));
-            br.set_visible(e.is_some() && !is(LedEffect::Off));
             effect2.set_subtitle(model::LED_CHOICES.get(effect2.selected() as usize).map_or("", |c| c.2));
         };
         let u = update.clone();
@@ -1135,7 +1167,7 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     );
     columns(
         &[g.upcast_ref(), sel_g.upcast_ref()],
-        &[dyn_g.upcast_ref(), hot_g.upcast_ref(), custom.upcast_ref(), bright_g.upcast_ref(), tools.upcast_ref()],
+        &[dyn_g.upcast_ref(), hot_g.upcast_ref(), custom.upcast_ref(), tools.upcast_ref()],
     )
 }
 
