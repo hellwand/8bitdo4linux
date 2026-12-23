@@ -2,7 +2,7 @@
 
 use crate::art::{Art, Pick, View};
 use crate::client::RpcError;
-use crate::commands::{self, Args};
+use crate::commands;
 use crate::device::{CURRENT_SLOT, Ctl, EditPage, GLOBAL_SLOT, plain_row};
 use crate::model::{self, MotionSettings, StickRanges};
 use adw::prelude::*;
@@ -923,37 +923,146 @@ fn vibration(ctl: &Rc<Ctl>) -> gtk::Widget {
 // ---------------------------------------------------------------------------------------------
 // Lighting
 
+fn rgba(rgb: (u8, u8, u8)) -> gtk::gdk::RGBA {
+    gtk::gdk::RGBA::new(f32::from(rgb.0) / 255.0, f32::from(rgb.1) / 255.0, f32::from(rgb.2) / 255.0, 1.0)
+}
+
+/// A row with a colour button and the orange factory mark.
+fn colour_row(
+    page: &Rc<EditPage>,
+    title: &str,
+    subtitle: &str,
+    factory: (u8, u8, u8),
+) -> (adw::ActionRow, gtk::ColorDialogButton) {
+    let btn = gtk::ColorDialogButton::new(Some(gtk::ColorDialog::builder().with_alpha(false).build()));
+    btn.set_valign(gtk::Align::Center);
+    btn.update_property(&[gtk::accessible::Property::Label(title)]);
+    let row = plain_row(title, subtitle);
+    row.add_suffix(&btn);
+    row.set_activatable_widget(Some(&btn));
+    let mark = FactoryMark::on(&row, true);
+    let b = btn.clone();
+    mark.button.connect_clicked(move |_| b.set_rgba(&rgba(factory)));
+    let p = page.clone();
+    btn.connect_rgba_notify(move |c| {
+        mark.show(rgb8(&c.rgba()) != factory);
+        p.mark();
+    });
+    (row, btn)
+}
+
 fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     let page = EditPage::new(ctl, "lighting");
-    let g = group("Effect", "Applies to every profile.");
+    let factory = model::Lighting::of(&model::default_slot(0));
+
+    let g = group("Effect", "One effect for every profile; each profile keeps its own colors.");
     let names: Vec<&str> = model::LED_CHOICES.iter().map(|(_, n, _)| *n).collect();
     let effect = combo_row("Lighting effect", model::LED_CHOICES[0].2, &names);
-    let colour_btn = gtk::ColorDialogButton::new(Some(gtk::ColorDialog::new()));
-    colour_btn.set_valign(gtk::Align::Center);
-    colour_btn.update_property(&[gtk::accessible::Property::Label("Custom color")]);
-    let colour_row = plain_row("Color", "Used by the Custom effect on every light.");
-    colour_row.add_suffix(&colour_btn);
-    colour_row.set_activatable_widget(Some(&colour_btn));
-    // The lighting effect has no known factory value in the model, so only the colour is marked.
-    {
-        let mark = FactoryMark::on(&colour_row, true);
-        let (r, g, b) = model::default_slot(0).single.colours[0].rgb();
-        let factory = gtk::gdk::RGBA::new(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, 1.0);
-        let differs = move |c: &gtk::ColorDialogButton| rgb8(&c.rgba()) != (r, g, b);
-        let btn = colour_btn.clone();
-        mark.button.connect_clicked(move |_| btn.set_rgba(&factory));
-        mark.show(differs(&colour_btn));
-        colour_btn.connect_rgba_notify(move |c| mark.show(differs(c)));
-    }
     g.add(&effect);
-    g.add(&colour_row);
+
+    let c = group("Colors", "Saved in the profile you are editing.");
+    let (dyn_row, dyn_btn) =
+        colour_row(&page, "Tracing color", "Lights up where you press or move.", factory.dynamic.0);
+    let (dyn_bg_row, dyn_bg_btn) =
+        colour_row(&page, "Background color", "Shown the rest of the time.", factory.dynamic.1);
+    let (hot_row, hot_btn) = colour_row(&page, "Ring color", "The light that circles the stick.", factory.hotwheel.0);
+    let (hot_bg_row, hot_bg_btn) =
+        colour_row(&page, "Background color", "Behind the circling light.", factory.hotwheel.1);
+    let speed = ScaleRow::new(&page, "Speed", "How fast the ring turns.", 1.0, 15.0, plain_num, factory.speed);
+    for r in [&dyn_row, &dyn_bg_row, &hot_row, &hot_bg_row, &speed.row] {
+        c.add(r);
+    }
+
+    // Custom: the two rings, a colour for the selected lights, sync and copy.
+    let rings = crate::leds::Rings::new();
+    let rings_box =
+        gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).css_classes(["card"]).build();
+    rings.area.set_margin_top(12);
+    rings_box.append(&rings.area);
+    let ring_labels = gtk::Box::builder().homogeneous(true).margin_bottom(12).build();
+    ring_labels.append(&gtk::Label::builder().label("Left stick").css_classes(["caption", "dim-label"]).build());
+    ring_labels.append(&gtk::Label::builder().label("Right stick").css_classes(["caption", "dim-label"]).build());
+    rings_box.append(&ring_labels);
+    let custom = group("Lights", "Click a light to select it; Ctrl+click adds more.");
+    custom.add(&rings_box);
+    let sel_btn = gtk::ColorDialogButton::new(Some(gtk::ColorDialog::builder().with_alpha(false).build()));
+    sel_btn.set_valign(gtk::Align::Center);
+    sel_btn.update_property(&[gtk::accessible::Property::Label("Color of the selected lights")]);
+    let sel_row = plain_row("Color of the selected lights", "Select one or more lights first.");
+    let all = gtk::Button::builder().label("Select all").valign(gtk::Align::Center).build();
+    sel_row.add_suffix(&all);
+    sel_row.add_suffix(&sel_btn);
+    let sync = switch_row("Sync left and right", "A light colors the same place on the other ring too.");
+    let copy_row = plain_row("Copy one ring to the other", "");
+    let l2r = gtk::Button::builder().label("Left → right").valign(gtk::Align::Center).build();
+    let r2l = gtk::Button::builder().label("Right → left").valign(gtk::Align::Center).build();
+    copy_row.add_suffix(&l2r);
+    copy_row.add_suffix(&r2l);
+    let tools = adw::PreferencesGroup::new();
+    tools.add(&sel_row);
+    tools.add(&sync);
+    tools.add(&copy_row);
+    // The selection colour button paints only when the user picks a colour, not when it follows
+    // the selection.
+    let following = Rc::new(Cell::new(false));
+    {
+        let (r, b, f, row) = (rings.clone(), sel_btn.clone(), following.clone(), sel_row.clone());
+        let update = move || {
+            let any = r.any_selected();
+            b.set_sensitive(any);
+            row.set_subtitle(if any { "" } else { "Select one or more lights first." });
+            if let Some(c) = r.selected_colour() {
+                f.set(true);
+                b.set_rgba(&rgba(c));
+                f.set(false);
+            }
+        };
+        update();
+        rings.connect_selected(update);
+    }
+    {
+        let (r, p, f) = (rings.clone(), page.clone(), following.clone());
+        sel_btn.connect_rgba_notify(move |b| {
+            if !f.get() && r.paint(rgb8(&b.rgba())) {
+                p.mark();
+            }
+        });
+    }
+    {
+        let r = rings.clone();
+        all.connect_clicked(move |_| r.select_all());
+        let r = rings.clone();
+        sync.connect_active_notify(move |s| r.sync.set(s.is_active()));
+        let (r, p) = (rings.clone(), page.clone());
+        l2r.connect_clicked(move |_| {
+            if r.copy_ring(true) {
+                p.mark();
+            }
+        });
+        let (r, p) = (rings.clone(), page.clone());
+        r2l.connect_clicked(move |_| {
+            if r.copy_ring(false) {
+                p.mark();
+            }
+        });
+    }
 
     {
-        let (row, page, effect2) = (colour_row.clone(), page.clone(), effect.clone());
+        let (page, effect2) = (page.clone(), effect.clone());
+        let (dr, dbr, hr, hbr, sr) =
+            (dyn_row.clone(), dyn_bg_row.clone(), hot_row.clone(), hot_bg_row.clone(), speed.row.clone());
+        let (cg, cu, tl) = (c.clone(), custom.clone(), tools.clone());
         let update = move || {
-            let custom =
-                model::LED_CHOICES.get(effect2.selected() as usize).is_some_and(|(e, _, _)| *e == LedEffect::Custom);
-            row.set_visible(custom);
+            let e = model::LED_CHOICES.get(effect2.selected() as usize).map(|(e, _, _)| *e);
+            let is = |x: LedEffect| e == Some(x);
+            dr.set_visible(is(LedEffect::Dynamic));
+            dbr.set_visible(is(LedEffect::Dynamic));
+            hr.set_visible(is(LedEffect::Hotwheel));
+            hbr.set_visible(is(LedEffect::Hotwheel));
+            sr.set_visible(is(LedEffect::Hotwheel));
+            cg.set_visible(is(LedEffect::Dynamic) || is(LedEffect::Hotwheel));
+            cu.set_visible(is(LedEffect::Custom));
+            tl.set_visible(is(LedEffect::Custom));
             effect2.set_subtitle(model::LED_CHOICES.get(effect2.selected() as usize).map_or("", |c| c.2));
         };
         let u = update.clone();
@@ -963,42 +1072,39 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
         });
         update();
     }
-    {
-        let page = page.clone();
-        colour_btn.connect_rgba_notify(move |_| page.mark());
-    }
 
-    let (e1, c1, e2, c2) = (effect.clone(), colour_btn.clone(), effect, colour_btn);
+    let (e1, e2) = (effect.clone(), effect);
+    let (db1, dbb1, hb1, hbb1, sp1, rg1) =
+        (dyn_btn.clone(), dyn_bg_btn.clone(), hot_btn.clone(), hot_bg_btn.clone(), speed.clone(), rings.clone());
+    let (db2, dbb2, hb2, hbb2, sp2, rg2) = (dyn_btn, dyn_bg_btn, hot_btn, hot_bg_btn, speed, rings);
     page.set_hooks(
         move |ctl| {
             let cur = ctl.led.borrow().unwrap_or(LedEffect::Off);
             let cur = if model::LED_CHOICES.iter().any(|(e, _, _)| *e == cur) { cur } else { LedEffect::Off };
             set_combo_by_value(&e1, &model::LED_CHOICES.iter().map(|(e, n, _)| (*e, *n)).collect::<Vec<_>>(), cur);
-            if let Some(p) = ctl.global.borrow().as_ref() {
-                let (r, g, b) = p.single.colours[0].rgb();
-                c1.set_rgba(&gtk::gdk::RGBA::new(
-                    f32::from(r) / 255.0,
-                    f32::from(g) / 255.0,
-                    f32::from(b) / 255.0,
-                    1.0,
-                ));
+            if let Some(p) = ctl.profile.borrow().as_ref() {
+                let l = model::Lighting::of(p);
+                db1.set_rgba(&rgba(l.dynamic.0));
+                dbb1.set_rgba(&rgba(l.dynamic.1));
+                hb1.set_rgba(&rgba(l.hotwheel.0));
+                hbb1.set_rgba(&rgba(l.hotwheel.1));
+                sp1.set(f64::from(l.speed.clamp(1, 15)));
+                rg1.set_colours(l.single);
             }
-            // Selection may be unchanged (no signal): refresh visibility by toggling nothing; the
-            // notify handler covers changes, so set it explicitly for the first load.
             e1.notify("selected");
         },
         move |_| {
             let eff = model::LED_CHOICES.get(e2.selected() as usize).map_or(LedEffect::Off, |(e, _, _)| *e);
-            let mut cmds: Vec<Args> = Vec::new();
-            if eff == LedEffect::Custom {
-                let rgb = rgb8(&c2.rgba());
-                cmds.push(commands::settings_set(GLOBAL_SLOT, &model::custom_colour_patch(rgb)));
-            }
-            cmds.push(commands::led_set(eff));
-            Ok(cmds)
+            let l = model::Lighting {
+                dynamic: (rgb8(&db2.rgba()), rgb8(&dbb2.rgba())),
+                hotwheel: (rgb8(&hb2.rgba()), rgb8(&hbb2.rgba())),
+                speed: sp2.get(),
+                single: rg2.colours(),
+            };
+            Ok(vec![commands::settings_set(CURRENT_SLOT, &model::lighting_patch(&l)), commands::led_set(eff)])
         },
     );
-    columns(&[g.upcast_ref()], &[])
+    columns(&[g.upcast_ref(), c.upcast_ref()], &[custom.upcast_ref(), tools.upcast_ref()])
 }
 
 // ---------------------------------------------------------------------------------------------

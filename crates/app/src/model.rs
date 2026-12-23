@@ -463,9 +463,40 @@ pub fn name_patch(name: &str) -> Value {
     json!({"name": name})
 }
 
-pub fn custom_colour_patch(rgb: (u8, u8, u8)) -> Value {
-    let c = eightbitdo_proto::profile::Colour::from_rgb(rgb.0, rgb.1, rgb.2).0;
-    json!({"single": {"marker": enabled(), "colours": vec![c; eightbitdo_proto::profile::LED_COUNT]}})
+/// The lighting colours of one profile (the effect itself is controller-wide, see #66).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lighting {
+    /// Dynamic: the colour that follows input, and the background.
+    pub dynamic: ((u8, u8, u8), (u8, u8, u8)),
+    /// Fire Ring: ring colour and background.
+    pub hotwheel: ((u8, u8, u8), (u8, u8, u8)),
+    /// Fire Ring speed, 1..=15.
+    pub speed: u8,
+    /// Custom: every light (0..12 left ring, 12..24 right ring).
+    pub single: [(u8, u8, u8); eightbitdo_proto::profile::LED_COUNT],
+}
+
+impl Lighting {
+    pub fn of(s: &Slot) -> Lighting {
+        Lighting {
+            dynamic: (s.dynamic.colour.rgb(), s.dynamic.background.rgb()),
+            hotwheel: (s.hotwheel.colour.rgb(), s.hotwheel.background.rgb()),
+            speed: s.hotwheel.speed,
+            single: s.single.colours.map(|c| c.rgb()),
+        }
+    }
+}
+
+/// All three colour records of a profile in one merge patch (the daemon writes only what changed).
+pub fn lighting_patch(l: &Lighting) -> Value {
+    use eightbitdo_proto::profile::Colour;
+    let c = |rgb: (u8, u8, u8)| Colour::from_rgb(rgb.0, rgb.1, rgb.2).0;
+    json!({
+        "dynamic": {"marker": enabled(), "colour": c(l.dynamic.0), "background": c(l.dynamic.1)},
+        "hotwheel": {"marker": enabled(), "colour": c(l.hotwheel.0), "background": c(l.hotwheel.1),
+            "speed": l.speed.clamp(1, 15)},
+        "single": {"marker": enabled(), "colours": l.single.iter().map(|rgb| c(*rgb)).collect::<Vec<_>>()},
+    })
 }
 
 /// A copy of `src` for another slot: everything but the macro bindings (their step data lives in
@@ -604,7 +635,7 @@ mod tests {
                 dead_zone: 20,
             }),
             name_patch("x"),
-            custom_colour_patch((1, 2, 3)),
+            lighting_patch(&Lighting::of(&default_slot(0))),
         ];
         for p in patches {
             for (rec, fields) in p.as_object().unwrap() {
@@ -782,5 +813,22 @@ mod tests {
         assert!(macro_name_error("  ").is_some());
         assert!(macro_name_error(&"x".repeat(17)).is_some());
         assert!(macro_name_error(&"x".repeat(16)).is_none());
+    }
+
+    /// What the page loads is what it writes back: a profile's colours survive a load and save
+    /// unchanged, so applying another page's edit never recolours the lights.
+    #[test]
+    fn lighting_round_trips_through_the_patch() {
+        let mut slot = default_slot(0);
+        slot.single.colours[5] = eightbitdo_proto::profile::Colour::from_rgb(1, 2, 3);
+        slot.hotwheel.speed = 4;
+        let l = Lighting::of(&slot);
+        let p = lighting_patch(&l);
+        assert_eq!(p["single"]["colours"][5], 0x010203);
+        assert_eq!(p["hotwheel"]["speed"], 4);
+        assert_eq!(p["dynamic"]["background"], slot.dynamic.background.0);
+        let mut fast = l;
+        fast.speed = 99;
+        assert_eq!(lighting_patch(&fast)["hotwheel"]["speed"], 15, "speed stays in the firmware's range");
     }
 }

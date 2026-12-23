@@ -6,6 +6,7 @@ pub mod calibrate;
 pub mod client;
 pub mod commands;
 pub mod device;
+pub mod leds;
 pub mod live;
 pub mod menu;
 pub mod model;

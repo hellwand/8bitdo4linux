@@ -34,7 +34,7 @@ pub const SECTIONS: &[Section] = &[
     Section { key: "sticks", title: "Sticks & Triggers", icon: "find-location-symbolic", per_profile: true },
     Section { key: "vibration", title: "Vibration", icon: "audio-volume-high-symbolic", per_profile: true },
     Section { key: "macros", title: "Macros", icon: "media-playlist-repeat-symbolic", per_profile: true },
-    Section { key: "lighting", title: "Lighting", icon: "display-brightness-symbolic", per_profile: false },
+    Section { key: "lighting", title: "Lighting", icon: "display-brightness-symbolic", per_profile: true },
     Section { key: "motion", title: "Motion", icon: "object-rotate-right-symbolic", per_profile: false },
     Section { key: "firmware", title: "Firmware", icon: "software-update-available-symbolic", per_profile: false },
     Section { key: "maintenance", title: "Maintenance", icon: "applications-utilities-symbolic", per_profile: false },

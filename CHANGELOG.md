@@ -10,9 +10,16 @@ All notable changes to this project are documented in this file. The format foll
 
 - The app shows its version at the bottom of the controller list and of the sidebar, also without a
   controller.
+- Lighting editor: Dynamic and Fire Ring get their effect and background colors, Fire Ring its speed
+  (1 to 15), and Custom colors each of the 24 lights on a picture of the two stick rings (click,
+  Ctrl+click, select all), with sync left and right and copying one ring to the other (#67). The
+  light layout was measured on the controller: light 1 at the bottom, then clockwise.
 
 ### Fixed
 
+- Lighting colors belong to a profile: the page edits the profile you are editing (with the profile
+  menu like the other per-profile pages) instead of one fixed slot. The effect itself stays one
+  setting for every profile, as tested on the controller (#66).
 - Calibration over the 2.4 GHz dongle: saving worked all along, but the controller's firmware
   answers with its status in place of the command byte (`02 04 04 00 05 00`), so the daemon took
   it for no answer at all. That layout is recognised now, and the app no longer asks for the USB
