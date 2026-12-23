@@ -2069,8 +2069,19 @@ fn confirm_keep(
     action: &str,
     then: impl Fn(&Rc<Ctl>) + Clone + 'static,
 ) {
+    // It may be playing: another profile erases its steps on the way, and erased steps hold every button down.
+    // After a deletion it can go on with the next profile that has macros.
+    let endless = |n: usize| {
+        let held = ctl.known.slot(n).and_then(Result::ok).flatten();
+        held.is_some_and(|s| s.macros.used().iter().any(|(_, r)| is_endless(r.cycles_num)))
+    };
+    let mut body = body.to_owned();
+    if (0..3).any(|n| keep.slot.is_none_or(|slot| slot == n) && endless(n)) {
+        body +=
+            "\n\nOne of the macros repeats without end. If it is playing now, press its button again to stop it first.";
+    }
     let (c, k) = (ctl.clone(), keep.clone());
-    let d = confirm_dialog(&ctl.window, heading, body, action, true, move || k.run(&c, then.clone()));
+    let d = confirm_dialog(&ctl.window, heading, &body, action, true, move || k.run(&c, then.clone()));
     d.set_extra_child(Some(&keep.list));
 }
 

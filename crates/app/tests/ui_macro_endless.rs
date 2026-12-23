@@ -14,7 +14,7 @@ use eightbitdo4linux_app::commands;
 #[test]
 #[ignore = "needs a display and the mock daemon"]
 fn a_macro_without_end_stays_one() {
-    let app = App::start(None);
+    let app = App::start(Some("Desk"));
     let step = MacroStep { ms: 50, keys: 0x1000, trigger: 0, left_joy: 0x7F7F, right_joy: 0x7F7F };
     let up = |index, name: &str, trigger, cycles| {
         let file = MacroFile { cycles, interval_ms: 0, steps: vec![step] };
@@ -72,4 +72,26 @@ fn a_macro_without_end_stays_one() {
     };
     assert_eq!(set("Broken", false), (3, 0));
     assert_eq!(set("Broken", true), (ENDLESS, 30), "with a pause, so that games see the release");
+
+    // It may be playing when its profile is lost. Putting another one there erases the steps under it, and
+    // erased steps hold every button down.
+    let hint = "If it is playing now, press its button again to stop it first.";
+    app.back();
+    let delete = |title: &str| {
+        app.more(title, 1, 0);
+        app.answer("cancel")
+    };
+    assert!(delete("Profile 1: GTA").contains(hint));
+    assert!(!delete("Profile 2: Racing").contains(hint), "it has no such macro");
+    app.open("Desk");
+    for (slot, asks) in [(0, true), (1, false)] {
+        app.put(slot);
+        pump(500);
+        let text = app.answer("cancel");
+        assert_eq!((text.starts_with("Replace"), text.contains(hint)), (true, asks), "{text}");
+    }
+    app.back();
+    app.section("maintenance");
+    app.click("Reset\u{2026}");
+    assert!(app.answer("cancel").contains(hint));
 }

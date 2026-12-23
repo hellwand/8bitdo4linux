@@ -187,7 +187,8 @@ of a button; a macro without a start button is kept (the vendor app removes it w
 profile). Reading and saving macros needs the controller's switch at 2.4G, also with the cable. Do not use
 a macro while it is being saved: if buttons stay pressed, press the profile button on the controller.
 A macro can also repeat until its button is pressed again; the profile button stops it too, but switching the
-profile in the app does not.
+profile in the app does not. After you stop a macro with its button, the next one with a fixed number of repeats
+can play fewer of them, once: the controller goes on counting where it was (from the firmware's code, not tried).
 Macros can be saved as and loaded from the vendor app's `.ini` files.
 
 Before a profile on the controller is lost, by Reset, Delete or by putting another one in its place, the app

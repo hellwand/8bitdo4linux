@@ -122,6 +122,8 @@ From the code of firmware 1.10 [V code], not tried by us:
 - Activating another profile from the PC does not stop a macro, and neither does a write.
 - `interval` is the pause in ms after every round, with nothing pressed by the macro. 0 leaves about 1 ms.
 - After a stop by the button the round counter is not cleared: the next macro with 2..255 rounds can play fewer.
+- While the active profile has no macro table (`marker` not enabled, as in a deleted one), a macro that was playing
+  stands still. It goes on when a profile with one is active. The profile button ends it.
 - Without a link the macro goes on until the controller switches itself off; it does not start again after that.
 
 ### Saving a macro
