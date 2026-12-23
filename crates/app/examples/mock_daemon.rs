@@ -30,6 +30,8 @@
 //! `["mock","tear"]` makes the next `settings set` reach the controller but fail without a commit,
 //! `["mock","refuse"]` refuses the next `settings set` or `macro upload` with `device_busy`,
 //! `["mock","cut","n"]` lets n more writing commands through and refuses all others until `["mock","cut","off"]`,
+//! `["mock","unplug"]` takes the controller away, `["mock","unplug","cut"]` with the next command that `cut` refuses,
+//! `["mock","plug"]` brings it back,
 //! `["mock","switch"]` moves the controller's switch between 2.4G and BT; both positions have the same profiles here,
 //! `["mock","several"]` refuses commands without `--device` from then on, as if a second controller had come,
 //! `["mock","pause","ms"]` is MOCK_SLOW_MS from then on,
@@ -86,6 +88,9 @@ pub struct Mock {
     pub break_after: Option<u64>,
     /// Set by `mock cut`.
     pub cut_after: Option<u64>,
+    /// Set by `mock unplug`: now, or with the next refusal by `cut_after`.
+    pub gone: bool,
+    pub gone_with_cut: bool,
     /// Set by `mock several`.
     pub several: bool,
     /// Milliseconds per progress step.
@@ -162,6 +167,8 @@ impl Mock {
             delay: Duration::ZERO,
             break_after: None,
             cut_after: None,
+            gone: false,
+            gone_with_cut: false,
             several: false,
             pause: std::env::var("MOCK_SLOW_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(120),
             lost_writes: std::env::var("MOCK_UNVERIFIED").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
@@ -293,6 +300,7 @@ impl Mock {
         };
         if writes && let Some(n) = &mut self.cut_after {
             if *n == 0 {
+                self.gone |= std::mem::take(&mut self.gone_with_cut);
                 return Err(("device_error", "the controller did not acknowledge the write (mock)".into()));
             }
             *n -= 1;
@@ -691,6 +699,18 @@ impl Mock {
                 self.cut_after = n.parse().ok();
                 Ok(json!({}))
             }
+            ["mock", "unplug"] => {
+                self.gone = true;
+                Ok(json!({}))
+            }
+            ["mock", "unplug", "cut"] => {
+                self.gone_with_cut = true;
+                Ok(json!({}))
+            }
+            ["mock", "plug"] => {
+                self.gone = false;
+                Ok(json!({}))
+            }
             ["mock", "several"] => {
                 self.several = true;
                 Ok(json!({}))
@@ -778,7 +798,7 @@ struct Shared {
 }
 
 fn state(sh: &Shared) -> Value {
-    if std::env::var_os("MOCK_NO_DEVICES").is_some() {
+    if std::env::var_os("MOCK_NO_DEVICES").is_some() || sh.mock.gone {
         return json!({"protocol": 1, "devices": []});
     }
     let t = sh.started.elapsed().as_secs();

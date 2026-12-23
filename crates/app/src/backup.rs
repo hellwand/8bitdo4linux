@@ -134,7 +134,11 @@ fn choose(ctl: &Rc<Ctl>) {
         let Some(path) = file.path() else { return c.toast("Can only open a file in a local folder.") };
         let file = std::fs::File::open(&path).map_err(|e| format!("The file cannot be read: {e}"));
         match file.and_then(Backup::read) {
-            Ok(b) => c.when_idle(move |c| ask(c, b)),
+            // The controller can be gone since, or be back with a new page.
+            Ok(b) => c.when_idle(move |c| match c.now() {
+                Some(c) => c.when_idle(move |c| ask(c, b)),
+                None => problem_dialog(c, "Nothing was changed", "The controller is not connected."),
+            }),
             Err(m) => problem_dialog(&c, "This file cannot be restored", &m),
         }
     });

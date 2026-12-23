@@ -563,9 +563,10 @@ impl Ui {
                 self.close_editor(v);
             }
         }
-        // A question about this controller must not be answered for the next one.
+        // A question about this controller must not be answered for the next one. What was reported stays: it
+        // may be about what the controller holds now, because it went away.
         for d in gtk::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<adw::MessageDialog>().ok()) {
-            if d.transient_for().as_ref() == Some(self.window.upcast_ref()) {
+            if d.transient_for().as_ref() == Some(self.window.upcast_ref()) && pages::is_question(&d) {
                 d.close();
             }
         }

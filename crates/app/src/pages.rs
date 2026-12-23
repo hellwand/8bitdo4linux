@@ -1961,11 +1961,17 @@ pub fn confirm_dialog(
     d
 }
 
-/// Says what went wrong where a message at the bottom would cut the text off: it has one line.
+/// Says what went wrong where a message at the bottom would cut the text off: it has one line. It stays when
+/// the controller goes away, see [`is_question`].
 pub fn problem_dialog(ctl: &Ctl, heading: &str, body: &str) {
     let d = adw::MessageDialog::new(Some(&ctl.window), Some(heading), Some(body));
     d.add_response("close", "Close");
     d.present();
+}
+
+/// Whether a dialog asks something: those have a way to say no, a report can only be closed.
+pub fn is_question(d: &adw::MessageDialog) -> bool {
+    d.close_response() != "close"
 }
 
 const NO_UNDO: &str = "Without a copy this cannot be undone.";
