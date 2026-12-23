@@ -26,6 +26,7 @@ All notable changes to this project are documented in this file. The format foll
   Pairings and calibration are not in the file. Not tried on a controller yet (#100).
 - P1, P2, L4 and R4 can press several buttons together: choose "Several buttons…" in the list of functions, for
   example for A + B (#96).
+- Macro editor: "Repeat until the button is pressed again", also for the macros on this computer (#97).
 - Sticks and Triggers: a switch that swaps the left stick and the D-pad (#98).
 
 ### Fixed

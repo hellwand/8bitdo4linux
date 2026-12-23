@@ -3,7 +3,7 @@
 
 use crate::client::{self, InputSample, InputWatch};
 use crate::commands;
-use crate::device::{Ctl, plain_row};
+use crate::device::{Ctl, Target, plain_row};
 use crate::library::{self, Macro};
 use crate::macro_library::{self, MacroLibrary};
 use crate::macro_steps::{self as steps, DIRECTIONS, KEYS, Recorder, key_bit};
@@ -11,7 +11,7 @@ use crate::model;
 use crate::pages::{combo_row, flat_button, group, toggles};
 use adw::prelude::*;
 use eightbitdo_proto::macros::{MAX_STEPS, MacroFile, MacroStep, MacroUpload};
-use eightbitdo_proto::profile::{MACROS_PER_SLOT, MacroRecord, Output, Slot, is_endless};
+use eightbitdo_proto::profile::{ENDLESS, MACROS_PER_SLOT, MacroRecord, Output, Slot, is_endless};
 use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -68,6 +68,10 @@ fn same_profile(was: &Slot, now: &Slot, index: usize, tried: &[MacroUpload]) -> 
 
 pub const FULL: &str = "This profile already has four macros. Delete one first.";
 
+/// Milliseconds between the rounds of a macro that repeats without end, the vendor app's default. Without a
+/// pause a game may not see that a button was released in between.
+const ENDLESS_PAUSE: f64 = 30.0;
+
 /// Where the macro is saved.
 #[derive(Clone)]
 enum Goal {
@@ -96,6 +100,7 @@ struct Editor {
     filling: Cell<bool>,
     name: adw::EntryRow,
     trigger: adw::ComboRow,
+    endless: adw::SwitchRow,
     repeat: adw::SpinRow,
     /// What the macro had on opening: several numbers mean without end, and the one it has stays.
     cycles: u32,
@@ -201,15 +206,31 @@ fn open_for(goal: Goal, index: usize, draft: Draft) -> adw::Window {
         r
     };
     let cycles = draft.file.cycles;
-    let endless = is_endless(cycles);
-    let often = if endless { "0: it repeats without end." } else { "How often it plays per press." };
-    let repeat = spin("Repeat", often, if endless { 0.0 } else { 1.0 }, 255.0, 1.0);
-    repeat.set_value(if endless { 0.0 } else { f64::from(cycles) });
+    // Its steps are replaced on the controller while it may be playing them.
+    let playing = is_endless(cycles)
+        && draft.index.is_some()
+        && matches!(&goal, Goal::Profile(c) if matches!(c.target, Target::Slot(_)));
+    let endless = adw::SwitchRow::builder()
+        .title("Repeat until the button is pressed again")
+        .subtitle(if playing {
+            "Press the button again to stop it. If it is playing now, stop it before you save."
+        } else {
+            "Press the button again to stop it."
+        })
+        .active(is_endless(cycles))
+        .build();
+    let repeat = spin("Repeat", "How often it plays per press.", 1.0, 255.0, 1.0);
+    if !is_endless(cycles) {
+        repeat.set_value(f64::from(cycles));
+    }
+    endless.bind_property("active", &repeat, "sensitive").sync_create().invert_boolean().build();
     // A file may hold more than the editor offers: keep it.
     let pause = f64::from(draft.file.interval_ms);
     let interval = spin("Pause between repeats", "In milliseconds.", 0.0, pause.max(60_000.0), 10.0);
     interval.set_value(pause);
-    for r in [name.upcast_ref::<gtk::Widget>(), trigger.upcast_ref(), repeat.upcast_ref(), interval.upcast_ref()] {
+    let rows: [&gtk::Widget; 5] =
+        [name.upcast_ref(), trigger.upcast_ref(), endless.upcast_ref(), repeat.upcast_ref(), interval.upcast_ref()];
+    for r in rows {
         settings.add(r);
     }
     trigger.set_visible(matches!(goal, Goal::Profile(_)));
@@ -308,6 +329,7 @@ fn open_for(goal: Goal, index: usize, draft: Draft) -> adw::Window {
         filling: Cell::new(false),
         name,
         trigger,
+        endless,
         repeat,
         cycles,
         interval,
@@ -374,6 +396,14 @@ impl Editor {
         self.name.connect_changed(move |_| f());
         let f = edit(self);
         self.trigger.connect_selected_notify(move |_| f());
+        let w = Rc::downgrade(self);
+        self.endless.connect_active_notify(move |r| {
+            let Some(e) = w.upgrade() else { return };
+            if r.is_active() && e.interval.value() == 0.0 {
+                e.interval.set_value(ENDLESS_PAUSE);
+            }
+            e.edited();
+        });
         for r in [&self.repeat, &self.interval] {
             let f = edit(self);
             r.connect_value_notify(move |_| f());
@@ -738,9 +768,10 @@ impl Editor {
     /// Name and content as they are in the window.
     fn content(&self) -> (String, MacroFile) {
         let file = MacroFile {
-            cycles: match self.repeat.value().round() as u32 {
-                0 => self.cycles,
-                n => n,
+            cycles: match self.endless.is_active() {
+                true if is_endless(self.cycles) => self.cycles,
+                true => ENDLESS,
+                false => self.repeat.value().round() as u32,
             },
             interval_ms: self.interval.value().round() as u32,
             steps: self.steps.borrow().clone(),

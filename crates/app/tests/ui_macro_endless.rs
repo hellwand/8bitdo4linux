@@ -8,7 +8,7 @@ mod app;
 use adw::prelude::*;
 use app::{App, find_in, pump};
 use eightbitdo_proto::macros::{MacroFile, MacroStep, MacroUpload};
-use eightbitdo_proto::profile::{Output, is_endless};
+use eightbitdo_proto::profile::{ENDLESS, Output, is_endless};
 use eightbitdo4linux_app::commands;
 
 #[test]
@@ -55,4 +55,21 @@ fn a_macro_without_end_stays_one() {
     pump(3000);
     let r = app.stored(0).macros.records[2];
     assert!(r.is_used() && is_endless(r.cycles_num), "{r:?}");
+
+    // Switched off and on in the editor.
+    let set = |name: &str, on: bool| {
+        let (e, _) = edit(name, "Edit the macro");
+        find_in::<adw::SwitchRow>(&e, |_| true).unwrap().set_active(on);
+        let repeat = find_in::<adw::SpinRow>(&e, |r| r.title() == "Repeat").unwrap();
+        assert_eq!(repeat.is_sensitive(), !on);
+        if !on {
+            repeat.set_value(3.0);
+        }
+        app.click_in(&e, "Save");
+        pump(3000);
+        let r = app.stored(0).macros.records[2];
+        (r.cycles_num, r.interval_ms)
+    };
+    assert_eq!(set("Broken", false), (3, 0));
+    assert_eq!(set("Broken", true), (ENDLESS, 30), "with a pause, so that games see the release");
 }

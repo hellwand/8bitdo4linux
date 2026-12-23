@@ -39,7 +39,9 @@ fn nothing_is_changed_or_lost_unsaid() {
     pump(1000);
     let e = app.editor();
     let repeat = find_in::<adw::SpinRow>(&e, |r| r.title() == "Repeat").unwrap();
-    assert!(repeat.value() == 0.0 && repeat.subtitle().unwrap().contains("without end"));
+    let endless = find_in::<adw::SwitchRow>(&e, |_| true).unwrap();
+    assert!(endless.is_active() && !repeat.is_sensitive());
+    assert!(endless.subtitle().unwrap().contains("stop it before you save"), "it may be playing");
     name(&e, "Still endless");
     app.click_in(&e, "Save");
     pump(3000);

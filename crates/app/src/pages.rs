@@ -18,7 +18,7 @@ use eightbitdo_proto::kept::Kept;
 use eightbitdo_proto::macros::{MacroFile, MacroUpload};
 use eightbitdo_proto::profile::{
     BUTTON_COUNT, Button, GamepadMode, LedEffect, MacroBindings, MacroRecord, MotionMethod, MotionTarget, Name, Output,
-    Rumble, Slot, feature,
+    Rumble, Slot, feature, is_endless,
 };
 use gtk::{gio, glib};
 use serde_json::Value;
@@ -3014,31 +3014,30 @@ pub fn save_ini(window: &adw::ApplicationWindow, name: &str, file: MacroFile, sa
 
 fn delete_macro(ctl: &Rc<Ctl>, index: usize) {
     let c = ctl.clone();
-    let name = ctl.profile.borrow().as_ref().and_then(|p| p.macros.records[index].name.text()).unwrap_or_default();
-    confirm_dialog(
-        &ctl.window,
-        &format!("Delete \"{}\"?", title_or(&name, index)),
-        &format!("The macro is removed from {}. Save it to this computer first if you want to keep it.", ctl.title()),
-        "Delete",
-        true,
-        move || {
-            if c.entry().is_some() {
-                let deleted = c.change_file(|e| {
-                    e.slot.macros.records[index] = MacroRecord::UNUSED;
-                    e.slot.macros.tidy();
-                    e.steps[index].clear();
-                    Ok(())
-                });
-                c.toast(&deleted.map_or_else(|m| m, |()| "Macro deleted.".to_owned()));
-                return c.after_load();
-            }
-            let cmds = vec![commands::macro_delete(c.slot(), index)];
-            c.run("Deleting the macro (this takes a few seconds)", cmds, true, |ctl, res| {
-                report(ctl, &res, "Macro deleted.");
-                ctl.load();
+    let record = ctl.profile.borrow().as_ref().map(|p| p.macros.records[index]);
+    let name = record.and_then(|r| r.name.text()).unwrap_or_default();
+    let mut text =
+        format!("The macro is removed from {}. Save it to this computer first if you want to keep it.", ctl.title());
+    if ctl.entry().is_none() && record.is_some_and(|r| r.is_used() && is_endless(r.cycles_num)) {
+        text += " If it is playing now, press its button again to stop it before you delete it.";
+    }
+    confirm_dialog(&ctl.window, &format!("Delete \"{}\"?", title_or(&name, index)), &text, "Delete", true, move || {
+        if c.entry().is_some() {
+            let deleted = c.change_file(|e| {
+                e.slot.macros.records[index] = MacroRecord::UNUSED;
+                e.slot.macros.tidy();
+                e.steps[index].clear();
+                Ok(())
             });
-        },
-    );
+            c.toast(&deleted.map_or_else(|m| m, |()| "Macro deleted.".to_owned()));
+            return c.after_load();
+        }
+        let cmds = vec![commands::macro_delete(c.slot(), index)];
+        c.run("Deleting the macro (this takes a few seconds)", cmds, true, |ctl, res| {
+            report(ctl, &res, "Macro deleted.");
+            ctl.load();
+        });
+    });
 }
 
 fn choose_macro_file(ctl: &Rc<Ctl>) {
