@@ -55,7 +55,7 @@ Slots are 0-based. Complex values travel as one JSON string argument. A trailing
 | `["macro","read","<slot>","<index>"]` | `{"slot","index","name","trigger","cycles","interval_ms","steps":[…]}` |
 | `["macro","delete","<slot>","<index>"]` | `{"slot":0,"index":1,"verified":true}`; removes the binding, then erases the steps. `bad_args` if there is no such macro |
 | `["rumble","test","<left 0-255>","<right 0-255>","<ms 1-5000>"]` | `{"left":128,"right":128,"ms":500}`; motors on, wait, then an explicit stop (command `08`, no ack exists). The controller itself ends each command after about 1 s |
-| `["rumble","hold","<left 0-255>","<right 0-255>"]` | `{"left":128,"right":0}`; returns at once. The motors run for 700 ms unless it is sent again (every 250 ms is fine), so they stop if the client crashes; `0 0` stops them at once, and so does any other device command. Daemons up to 0.1.5 answer `bad_args` |
+| `["rumble","hold","<left 0-255>","<right 0-255>"]` | `{"left":128,"right":0}`; returns at once. The motors run for 700 ms unless it is sent again (every 250 ms is fine), so they stop if the client crashes; `0 0` stops them at once, and so does any other device command, also the commit after `settings set --live`. Daemons up to 0.1.5 answer `bad_args` |
 
 Every successful reply in this table also carries `"rev"`: `profiles.rev` of the state object after the
 command (daemons up to 0.1.5 leave it out, and it is missing until a profile command has read the

@@ -295,6 +295,11 @@ impl Dev {
 
     /// Runs `op` over `t` (see [`Dev::exec`]) and updates the profile summary.
     fn run_op(&mut self, op: &Op, t: &mut dyn Transport, sink: &mut ops::Sink) -> Result<serde_json::Value, OpError> {
+        // Not into a write, nor into the commit that comes by itself: it blocks the worker for longer
+        // than a hold lasts. A client that still holds goes on right after it.
+        if !matches!(op, Op::RumbleHold { .. }) {
+            self.stop_rumble(t);
+        }
         let next_poll = self.next_poll;
         let res = self.exec(|d| {
             let known = d.image.take();
@@ -664,16 +669,13 @@ impl Worker {
         let file = hidraw::open(&d.node).map_err(|e| OpError::device(format!("open {}: {e}", d.node.display())))?;
         let mut t = HidrawTransport(file);
         let mut op = job.op.clone();
-        // Not into a write or a calibration.
-        if !matches!(op, Op::RumbleHold { .. }) {
-            d.stop_rumble(&mut t);
-        }
         if let Op::CalibrateSave(target) = &mut op {
             let c =
                 d.calibration.ok_or_else(|| OpError::bad_args("no calibration in progress; use calibrate start"))?;
             *target = Some(c.target);
         }
         if matches!(op, Op::CalibrateStart(_) | Op::CalibrateSave(_)) {
+            d.stop_rumble(&mut t);
             // Not a profile operation: no profile revision bump, session handling afterwards.
             let r = d.exec(|_| ops::run(&op, None, &mut t, &mut *job.progress)).map(|o| o.result);
             if r.is_ok() {
@@ -1115,6 +1117,35 @@ mod tests {
         assert_eq!((commits(&f), f.flash), (1, f.obj));
         assert!(!d.state().profiles.unwrap().unsaved && !d.commit_due(now + COMMIT_BACKOFF * 2));
         assert_eq!(d.profiles.as_ref().unwrap().rev, rev, "the content is the same: nobody has to read it again");
+    }
+
+    /// Why: colours can be tried out and the vibration right after. The test is no write, so it must
+    /// not hold off the commit or make it forgotten; and the commit takes seconds, in which nobody
+    /// would stop the motors.
+    #[test]
+    fn a_hold_and_a_pending_commit_leave_each_other_alone() {
+        let hold = Op::RumbleHold { left: 9, right: 0 };
+        let mut d = test_dev();
+        let mut f = Fake::new(IMG_02);
+        d.run_op(&hold, &mut f, &mut |_, _, _| {}).unwrap();
+        assert!(!d.unsaved && !d.torn && d.commit_at.is_none(), "a hold is no write");
+        d.run_op(&speed(3, false), &mut f, &mut |_, _, _| {}).unwrap();
+        let due = d.commit_at;
+        f.sent.clear();
+        for _ in 0..2 {
+            d.run_op(&hold, &mut f, &mut |_, _, _| {}).unwrap();
+        }
+        assert!(d.unsaved && due.is_some() && d.commit_at == due);
+        assert_eq!(f.sent, [rumble_report(9, 0); 2], "no stop between the repeats");
+        f.sent.clear();
+        d.run_op(&Op::SettingsCommit, &mut f, &mut |_, _, _| {}).unwrap();
+        assert_eq!(f.sent[0], rumble_report(0, 0), "stopped before the commit");
+        assert_eq!((commits(&f), f.sent.iter().filter(|r| r[2] == 0x08).count()), (1, 1));
+        assert!(!d.unsaved && d.rumble_until.is_none());
+        // Torn stays torn: a hold that works is not the write that repairs it.
+        d.torn = true;
+        d.run_op(&hold, &mut f, &mut |_, _, _| {}).unwrap();
+        assert!(d.torn);
     }
 
     /// Why: writes are planned against the working copy. "Nothing to write" would be reported as
