@@ -49,10 +49,10 @@ pub fn rgb_to_hs((r, g, b): Rgb) -> (f64, f64) {
     (h / 6.0, d / max)
 }
 
-const SIZE: i32 = 200;
+const SIZE: i32 = 164;
 
 pub struct ColourPick {
-    /// The wheel and the presets, as a card.
+    /// The wheel and the presets (the caller puts it on a card).
     pub panel: gtk::Box,
     wheel: gtk::DrawingArea,
     rgb: Cell<Rgb>,
@@ -68,8 +68,7 @@ impl ColourPick {
         let wheel =
             gtk::DrawingArea::builder().content_width(SIZE).content_height(SIZE).halign(gtk::Align::Center).build();
         wheel.update_property(&[gtk::accessible::Property::Label(&format!("{name}: color wheel"))]);
-        let panel =
-            gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).css_classes(["card"]).build();
+        let panel = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).build();
         let pick = Rc::new(ColourPick {
             panel,
             wheel,
@@ -131,16 +130,20 @@ impl ColourPick {
         });
         pick.wheel.add_controller(drag);
 
-        let presets = gtk::Box::builder().spacing(4).halign(gtk::Align::Center).margin_bottom(10).build();
+        let presets = gtk::Box::builder().spacing(2).halign(gtk::Align::Center).margin_bottom(10).build();
         for (rgb, name) in crate::model::LED_PRESETS {
-            let dot = gtk::DrawingArea::builder().content_width(18).content_height(18).build();
+            let dot = gtk::DrawingArea::builder().content_width(16).content_height(16).build();
             dot.set_draw_func(move |_, cr, w, h| {
                 let (w, h) = (f64::from(w), f64::from(h));
                 cr.arc(w / 2.0, h / 2.0, w.min(h) / 2.0, 0.0, 2.0 * PI);
                 cr.set_source_rgb(f64::from(rgb.0) / 255.0, f64::from(rgb.1) / 255.0, f64::from(rgb.2) / 255.0);
                 let _ = cr.fill();
             });
-            let b = gtk::Button::builder().child(&dot).css_classes(["flat", "circular"]).tooltip_text(name).build();
+            let b = gtk::Button::builder()
+                .child(&dot)
+                .css_classes(["flat", "circular", "swatch"])
+                .tooltip_text(name)
+                .build();
             b.update_property(&[gtk::accessible::Property::Label(name)]);
             let w = Rc::downgrade(&pick);
             b.connect_clicked(move |_| {

@@ -418,7 +418,8 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
              row.compact-row > box.header > box.title { margin-top: 6px; margin-bottom: 6px; }\n\
              row.button-selected { background-color: alpha(@accent_bg_color, 0.22); }\n\
              row.button-hover { background-color: alpha(@window_fg_color, 0.12); }\n\
-             button.changed-dot { color: CHANGED; min-width: 24px; min-height: 24px; padding: 0; }"
+             button.changed-dot { color: CHANGED; min-width: 24px; min-height: 24px; padding: 0; }\n\
+             button.swatch { min-width: 0; min-height: 0; padding: 3px; }"
                 .replace("CHANGED", &crate::art::css_rgb(crate::art::CHANGED_DOT))
                 .as_str(),
         );
@@ -921,30 +922,43 @@ fn vibration(ctl: &Rc<Ctl>) -> gtk::Widget {
 // ---------------------------------------------------------------------------------------------
 // Lighting
 
-/// A group with a colour wheel and the orange factory mark in its header.
-fn wheel_group(
+/// Two colour wheels side by side on one card (effect colour and background), each with a caption
+/// and the orange factory mark, so both sit at the same height.
+fn wheel_pair(
     page: &Rc<EditPage>,
     title: &str,
     description: &str,
-    factory: (u8, u8, u8),
-) -> (adw::PreferencesGroup, Rc<crate::wheel::ColourPick>) {
+    names: [&str; 2],
+    factory: [(u8, u8, u8); 2],
+) -> (adw::PreferencesGroup, [Rc<crate::wheel::ColourPick>; 2]) {
     let g = group(title, description);
-    let pick = crate::wheel::ColourPick::new(title);
-    g.add(&pick.panel);
-    let mark = FactoryMark { button: flat_button("media-record-symbolic", "Reset to factory setting"), reserve: true };
-    mark.button.add_css_class("changed-dot");
-    mark.show(false);
-    g.set_header_suffix(Some(&mark.button));
-    let pk = pick.clone();
-    mark.button.connect_clicked(move |_| pk.set(factory, true));
-    let p = page.clone();
-    pick.connect_set(move |c, user| {
-        mark.show(c != factory);
-        if user {
-            p.mark();
-        }
+    let card = gtk::Box::builder().homogeneous(true).spacing(12).css_classes(["card"]).build();
+    let picks = [0, 1].map(|k| {
+        let pick = crate::wheel::ColourPick::new(names[k]);
+        let col = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_top(8).build();
+        let head = gtk::CenterBox::new();
+        head.set_center_widget(Some(&gtk::Label::builder().label(names[k]).css_classes(["heading"]).build()));
+        let mark =
+            FactoryMark { button: flat_button("media-record-symbolic", "Reset to factory setting"), reserve: true };
+        mark.button.add_css_class("changed-dot");
+        mark.show(false);
+        head.set_end_widget(Some(&mark.button));
+        col.append(&head);
+        col.append(&pick.panel);
+        card.append(&col);
+        let (pk, f) = (pick.clone(), factory[k]);
+        mark.button.connect_clicked(move |_| pk.set(f, true));
+        let p = page.clone();
+        pick.connect_set(move |c, user| {
+            mark.show(c != f);
+            if user {
+                p.mark();
+            }
+        });
+        pick
     });
-    (g, pick)
+    g.add(&card);
+    (g, picks)
 }
 
 fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
@@ -959,22 +973,31 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     let bright = ScaleRow::new(
         &page,
         "Brightness",
-        "Darkens or lightens all colors of this profile together.",
+        "All colors of this profile together.",
         1.0,
         255.0,
         pct255,
         factory.brightness(),
     );
-    g.add(&bright.row);
+    let bright_g = adw::PreferencesGroup::new();
+    bright_g.add(&bright.row);
 
     let speed = ScaleRow::new(&page, "Speed", "How fast the ring turns.", 1.0, 15.0, plain_num, factory.speed);
     g.add(&speed.row);
-    let (dyn_g, dyn_btn) = wheel_group(&page, "Tracing color", "Lights up where you press or move.", factory.dynamic.0);
-    let (dyn_bg_g, dyn_bg_btn) =
-        wheel_group(&page, "Background color", "Shown the rest of the time.", factory.dynamic.1);
-    let (hot_g, hot_btn) = wheel_group(&page, "Ring color", "The light that circles the stick.", factory.hotwheel.0);
-    let (hot_bg_g, hot_bg_btn) =
-        wheel_group(&page, "Background color", "Behind the circling light.", factory.hotwheel.1);
+    let (dyn_g, [dyn_btn, dyn_bg_btn]) = wheel_pair(
+        &page,
+        "Colors",
+        "The tracing color lights up where you press or move; the background shows the rest of the time.",
+        ["Tracing", "Background"],
+        [factory.dynamic.0, factory.dynamic.1],
+    );
+    let (hot_g, [hot_btn, hot_bg_btn]) = wheel_pair(
+        &page,
+        "Colors",
+        "The ring color circles the stick over the background.",
+        ["Ring", "Background"],
+        [factory.hotwheel.0, factory.hotwheel.1],
+    );
 
     // Custom: the two rings, a colour for the selected lights, sync and copy.
     let rings = crate::leds::Rings::new();
@@ -990,6 +1013,7 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     custom.add(&rings_box);
     let sel_g = group("Color of the selected lights", "Select one or more lights first.");
     let sel_btn = crate::wheel::ColourPick::new("Color of the selected lights");
+    sel_btn.panel.add_css_class("card");
     sel_g.add(&sel_btn.panel);
     let sel_row = plain_row("Selection", "");
     let all = gtk::Button::builder().label("Select all").valign(gtk::Align::Center).build();
@@ -1050,16 +1074,13 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
 
     {
         let (page, effect2) = (page.clone(), effect.clone());
-        let (dr, dbr, hr, hbr, sr) =
-            (dyn_g.clone(), dyn_bg_g.clone(), hot_g.clone(), hot_bg_g.clone(), speed.row.clone());
-        let (sg, cu, tl, br) = (sel_g.clone(), custom.clone(), tools.clone(), bright.row.clone());
+        let (dr, hr, sr) = (dyn_g.clone(), hot_g.clone(), speed.row.clone());
+        let (sg, cu, tl, br) = (sel_g.clone(), custom.clone(), tools.clone(), bright_g.clone());
         let update = move || {
             let e = model::LED_CHOICES.get(effect2.selected() as usize).map(|(e, _, _)| *e);
             let is = |x: LedEffect| e == Some(x);
             dr.set_visible(is(LedEffect::Dynamic));
-            dbr.set_visible(is(LedEffect::Dynamic));
             hr.set_visible(is(LedEffect::Hotwheel));
-            hbr.set_visible(is(LedEffect::Hotwheel));
             sr.set_visible(is(LedEffect::Hotwheel));
             sg.set_visible(is(LedEffect::Custom));
             cu.set_visible(is(LedEffect::Custom));
@@ -1113,8 +1134,8 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
         },
     );
     columns(
-        &[g.upcast_ref(), dyn_g.upcast_ref(), hot_g.upcast_ref(), sel_g.upcast_ref()],
-        &[dyn_bg_g.upcast_ref(), hot_bg_g.upcast_ref(), custom.upcast_ref(), tools.upcast_ref()],
+        &[g.upcast_ref(), sel_g.upcast_ref()],
+        &[dyn_g.upcast_ref(), hot_g.upcast_ref(), custom.upcast_ref(), bright_g.upcast_ref(), tools.upcast_ref()],
     )
 }
 
