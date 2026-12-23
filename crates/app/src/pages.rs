@@ -181,6 +181,9 @@ fn pct_trigger(v: f64) -> String {
 fn plain_num(v: f64) -> String {
     format!("{v:.0}")
 }
+fn pct255(v: f64) -> String {
+    format!("{:.0}%", v / 2.55)
+}
 fn level(v: f64) -> String {
     if v < 0.5 { "Off".into() } else { format!("{v:.0}") }
 }
@@ -959,6 +962,16 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     let names: Vec<&str> = model::LED_CHOICES.iter().map(|(_, n, _)| *n).collect();
     let effect = combo_row("Lighting effect", model::LED_CHOICES[0].2, &names);
     g.add(&effect);
+    let bright = ScaleRow::new(
+        &page,
+        "Brightness",
+        "Darkens or lightens all colors of this profile together.",
+        1.0,
+        255.0,
+        pct255,
+        factory.brightness(),
+    );
+    g.add(&bright.row);
 
     let c = group("Colors", "Saved in the profile you are editing.");
     let (dyn_row, dyn_btn) =
@@ -1051,7 +1064,7 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
         let (page, effect2) = (page.clone(), effect.clone());
         let (dr, dbr, hr, hbr, sr) =
             (dyn_row.clone(), dyn_bg_row.clone(), hot_row.clone(), hot_bg_row.clone(), speed.row.clone());
-        let (cg, cu, tl) = (c.clone(), custom.clone(), tools.clone());
+        let (cg, cu, tl, br) = (c.clone(), custom.clone(), tools.clone(), bright.row.clone());
         let update = move || {
             let e = model::LED_CHOICES.get(effect2.selected() as usize).map(|(e, _, _)| *e);
             let is = |x: LedEffect| e == Some(x);
@@ -1063,6 +1076,7 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
             cg.set_visible(is(LedEffect::Dynamic) || is(LedEffect::Hotwheel));
             cu.set_visible(is(LedEffect::Custom));
             tl.set_visible(is(LedEffect::Custom));
+            br.set_visible(e.is_some() && !is(LedEffect::Off));
             effect2.set_subtitle(model::LED_CHOICES.get(effect2.selected() as usize).map_or("", |c| c.2));
         };
         let u = update.clone();
@@ -1077,13 +1091,18 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     let (db1, dbb1, hb1, hbb1, sp1, rg1) =
         (dyn_btn.clone(), dyn_bg_btn.clone(), hot_btn.clone(), hot_bg_btn.clone(), speed.clone(), rings.clone());
     let (db2, dbb2, hb2, hbb2, sp2, rg2) = (dyn_btn, dyn_bg_btn, hot_btn, hot_bg_btn, speed, rings);
+    let (br1, br2) = (bright.clone(), bright);
     page.set_hooks(
         move |ctl| {
             let cur = ctl.led.borrow().unwrap_or(LedEffect::Off);
             let cur = if model::LED_CHOICES.iter().any(|(e, _, _)| *e == cur) { cur } else { LedEffect::Off };
             set_combo_by_value(&e1, &model::LED_CHOICES.iter().map(|(e, n, _)| (*e, *n)).collect::<Vec<_>>(), cur);
             if let Some(p) = ctl.profile.borrow().as_ref() {
-                let l = model::Lighting::of(p);
+                // The colour buttons show full-brightness colours, the slider the brightness.
+                let dim = model::Lighting::of(p);
+                let v = dim.brightness().max(1);
+                let l = dim.scaled(255, v);
+                br1.set(f64::from(v));
                 db1.set_rgba(&rgba(l.dynamic.0));
                 dbb1.set_rgba(&rgba(l.dynamic.1));
                 hb1.set_rgba(&rgba(l.hotwheel.0));
@@ -1100,7 +1119,8 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
                 hotwheel: (rgb8(&hb2.rgba()), rgb8(&hbb2.rgba())),
                 speed: sp2.get(),
                 single: rg2.colours(),
-            };
+            }
+            .scaled(br2.get().max(1), 255);
             Ok(vec![commands::settings_set(CURRENT_SLOT, &model::lighting_patch(&l)), commands::led_set(eff)])
         },
     );

@@ -88,7 +88,9 @@ fn settings_patches_of_every_page_apply_and_read_back() {
     s.ok(c::settings_set(0, &patch));
     s.ok(c::settings_set(0, &model::rumble_patch(3, 5)));
     s.ok(c::settings_set(0, &model::name_patch("Renamed")));
-    s.ok(c::settings_set(0, &model::custom_colour_patch((10, 20, 30))));
+    let mut light = model::Lighting::of(&model::default_slot(0));
+    light.single = [(10, 20, 30); eightbitdo_proto::profile::LED_COUNT];
+    s.ok(c::settings_set(0, &model::lighting_patch(&light)));
     s.ok(c::settings_set(
         0,
         &model::motion_patch(model::MotionSettings {

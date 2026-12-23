@@ -477,6 +477,26 @@ pub struct Lighting {
 }
 
 impl Lighting {
+    /// The brightest channel of all colours, 0..=255. The firmware has no brightness setting: the
+    /// vendor app's "Dark … Light" slider only darkens the colours it writes, and so does ours.
+    pub fn brightness(&self) -> u8 {
+        let all = [self.dynamic.0, self.dynamic.1, self.hotwheel.0, self.hotwheel.1].into_iter().chain(self.single);
+        all.map(|(r, g, b)| r.max(g).max(b)).max().unwrap_or(0)
+    }
+
+    /// Every colour times `num / den` (rounded); the speed stays.
+    pub fn scaled(&self, num: u8, den: u8) -> Lighting {
+        let den = u32::from(den.max(1));
+        let ch = |v: u8| ((u32::from(v) * u32::from(num) + den / 2) / den).min(255) as u8;
+        let c = |(r, g, b): (u8, u8, u8)| (ch(r), ch(g), ch(b));
+        Lighting {
+            dynamic: (c(self.dynamic.0), c(self.dynamic.1)),
+            hotwheel: (c(self.hotwheel.0), c(self.hotwheel.1)),
+            speed: self.speed,
+            single: self.single.map(c),
+        }
+    }
+
     pub fn of(s: &Slot) -> Lighting {
         Lighting {
             dynamic: (s.dynamic.colour.rgb(), s.dynamic.background.rgb()),
@@ -830,5 +850,20 @@ mod tests {
         let mut fast = l;
         fast.speed = 99;
         assert_eq!(lighting_patch(&fast)["hotwheel"]["speed"], 15, "speed stays in the firmware's range");
+    }
+
+    /// The page shows full-brightness colours plus a brightness and writes them back combined: a
+    /// load and save without changes must give the exact same colours, or every Apply would drift.
+    #[test]
+    fn brightness_split_round_trips_exactly() {
+        let mut l = Lighting::of(&default_slot(0));
+        l.single[3] = (1, 2, 3);
+        l.single[4] = (0, 0, 0);
+        for v in [1u8, 2, 50, 126, 204, 255] {
+            let dim = l.scaled(v, 255);
+            let b = dim.brightness();
+            assert_eq!(dim.scaled(255, b).scaled(b, 255), dim, "brightness {v}");
+        }
+        assert_eq!(Lighting::of(&default_slot(0)).brightness(), 0xCC, "factory colours top out at 80 %");
     }
 }

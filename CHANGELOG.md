@@ -14,6 +14,8 @@ All notable changes to this project are documented in this file. The format foll
   (1 to 15), and Custom colors each of the 24 lights on a picture of the two stick rings (click,
   Ctrl+click, select all), with sync left and right and copying one ring to the other (#67). The
   light layout was measured on the controller: light 1 at the bottom, then clockwise.
+  A brightness slider darkens or lightens all colors of the profile together, as the vendor app's
+  does (the controller stores no separate brightness).
 
 ### Fixed
 

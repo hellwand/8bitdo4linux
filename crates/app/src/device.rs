@@ -1515,14 +1515,15 @@ mod tests {
         assert_eq!(split_brand("8BitDo "), ("8BitDo ", ""), "never an empty title");
     }
 
-    /// Lighting and Motion are global on the controller: switching the edited profile does not
-    /// touch them, so only the per-profile pages count as lost; leaving the device loses all.
+    /// Motion is global on the controller: switching the edited profile does not touch it, so only
+    /// the per-profile pages count as lost (Lighting is one: its colors live in the profile, #66);
+    /// leaving the device loses all.
     #[test]
     fn switching_the_profile_loses_only_the_profile_pages() {
-        let pages = [("buttons", true), ("sticks", false), ("lighting", true), ("motion", false)];
-        assert_eq!(lost_pages(&pages, Leave::Slot), vec!["buttons"]);
-        assert_eq!(lost_pages(&pages, Leave::Device), vec!["buttons", "lighting"]);
-        assert!(lost_pages(&[("lighting", true)], Leave::Slot).is_empty(), "no dialog needed");
+        let pages = [("buttons", true), ("sticks", false), ("lighting", true), ("motion", true)];
+        assert_eq!(lost_pages(&pages, Leave::Slot), vec!["buttons", "lighting"]);
+        assert_eq!(lost_pages(&pages, Leave::Device), vec!["buttons", "lighting", "motion"]);
+        assert!(lost_pages(&[("motion", true)], Leave::Slot).is_empty(), "no dialog needed");
         assert!(lost_pages(&[("buttons", false)], Leave::Device).is_empty());
     }
 
