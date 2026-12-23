@@ -6,6 +6,11 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- The app shows its version at the bottom of the controller list and of the sidebar, also without a
+  controller.
+
 ## [0.1.3] - 2026-12-23
 
 ### Added

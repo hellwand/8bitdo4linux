@@ -39,6 +39,18 @@ pub fn button() -> gtk::MenuButton {
     b
 }
 
+/// "8BitDo4Linux 0.1.3", small and dim, for the bottom of the controller list and the sidebar:
+/// the version is visible without a controller and without opening About.
+pub fn version_label() -> gtk::Label {
+    gtk::Label::builder()
+        .label(format!("8BitDo4Linux {}", env!("CARGO_PKG_VERSION")))
+        .css_classes(["caption", "dim-label"])
+        .selectable(true)
+        .margin_top(8)
+        .margin_bottom(8)
+        .build()
+}
+
 pub fn about(parent: &gtk::Window) -> adw::AboutWindow {
     let w = adw::AboutWindow::builder()
         .transient_for(parent)

@@ -202,6 +202,7 @@ fn build(app: &adw::Application) -> Ui {
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
     toolbar.set_content(Some(&stack));
+    toolbar.add_bottom_bar(&menu::version_label());
     let root = adw::NavigationPage::builder().title("Controllers").tag("devices").child(&toolbar).build();
     let nav = adw::NavigationView::new();
     nav.add(&root);

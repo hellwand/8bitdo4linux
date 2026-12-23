@@ -1272,6 +1272,7 @@ impl DeviceView {
         side_header.set_title_widget(Some(&side_title));
         let side_tb = adw::ToolbarView::new();
         side_tb.add_top_bar(&side_header);
+        side_tb.add_bottom_bar(&crate::menu::version_label());
         side_tb.set_content(Some(
             &gtk::ScrolledWindow::builder().child(&side_list).hscrollbar_policy(gtk::PolicyType::Never).build(),
         ));
