@@ -10,7 +10,8 @@
 //! device ignores them). Labels: **[V]** verified, **[H]** hypothesis.
 
 use crate::frame::{CH_CONTROLLER, Header, IN_ID, REPORT_LEN, build_out, is_reply};
-use crate::profile::{GamepadMode, LedEffect, OBJECT_LEN};
+use crate::macros::{MAX_STEPS, MacroError, STEP_LEN};
+use crate::profile::{GamepadMode, LedEffect, MACROS_PER_SLOT, OBJECT_LEN, SLOT_COUNT};
 
 /// Largest payload of a profile read/write chunk. [V]
 pub const CHUNK: usize = 45;
@@ -451,8 +452,21 @@ pub fn status() -> Request {
 
 // ---- macros ----------------------------------------------------------------------------
 
-fn macro_arg(mode: GamepadMode, slot: u8) -> u16 {
-    (mode.raw() << 8) | u16::from(slot)
+/// The argument of the macro commands. Everything that would reach other data is refused here: the
+/// firmware turns bank, slot and offset into a flash address and checks none of them. In the
+/// Bluetooth bank the macros of slot 2 lie on the pairings (0x74000) and the radio calibration
+/// (0x77000), so only the 2.4 GHz bank is allowed. [V code]
+fn macro_arg(mode: GamepadMode, slot: u8, j: u8, steps: usize) -> Result<u16, MacroError> {
+    if mode != GamepadMode::Windows {
+        return Err(MacroError::WrongBank);
+    }
+    if usize::from(slot) >= SLOT_COUNT || usize::from(j) >= MACROS_PER_SLOT {
+        return Err(MacroError::BadIndex);
+    }
+    if steps > MAX_STEPS {
+        return Err(MacroError::TooManySteps(steps));
+    }
+    Ok((mode.raw() << 8) | u16::from(slot))
 }
 
 /// Padded size of `n` steps as sent: `n * 10` rounded up to 32. [V]
@@ -461,31 +475,33 @@ pub fn macro_wire_len(steps: usize) -> usize {
 }
 
 /// `04 01`: erase the 4 KiB step block `j` (0..4) of `slot`; the ack takes about 4 s. [V]
-pub fn macro_erase(mode: GamepadMode, slot: u8, j: u8) -> Request {
+pub fn macro_erase(mode: GamepadMode, slot: u8, j: u8) -> Result<Request, MacroError> {
+    let arg = macro_arg(mode, slot, j, 0)?;
     let r = build_out(
         Header {
             channel: CH_CONTROLLER,
             cmd: 0x04,
             sub: 0x01,
-            arg: macro_arg(mode, slot),
+            arg,
             len: MACRO_BLOCK as u16, // u32 at [6..9]
             offset: u32::from(j) * MACRO_BLOCK as u32,
             ..Header::default()
         },
         &[],
     );
-    Request::new(r, Ack::Controller { cmd: 0x04, sub: 0x01 }).slow()
+    Ok(Request::new(r, Ack::Controller { cmd: 0x04, sub: 0x01 }).slow())
 }
 
 /// `03 01` write chunks of 32 bytes (CRC per chunk). `steps` is the raw step data (10 bytes per
 /// step); it is zero-padded to a multiple of 32 as the device expects. `total` = padded length +
-/// `j * 4096`, `offset` = `j * 4096 + pos`. Follow with [`commit`]. [V code, not yet captured]
-pub fn macro_write(mode: GamepadMode, slot: u8, j: u8, steps: &[u8]) -> Vec<Request> {
+/// `j * 4096`, `offset` = `j * 4096 + pos`. Goes straight to flash. [V code, not yet captured]
+pub fn macro_write(mode: GamepadMode, slot: u8, j: u8, steps: &[u8]) -> Result<Vec<Request>, MacroError> {
+    let arg = macro_arg(mode, slot, j, steps.len().div_ceil(STEP_LEN))?;
     let base = u32::from(j) * MACRO_BLOCK as u32;
     let mut padded = steps.to_vec();
     padded.resize(steps.len().div_ceil(MACRO_CHUNK) * MACRO_CHUNK, 0);
     let total = padded.len() as u32 + base;
-    padded
+    let requests = padded
         .chunks(MACRO_CHUNK)
         .enumerate()
         .map(|(i, c)| {
@@ -494,7 +510,7 @@ pub fn macro_write(mode: GamepadMode, slot: u8, j: u8, steps: &[u8]) -> Vec<Requ
                     channel: CH_CONTROLLER,
                     cmd: 0x03,
                     sub: 0x01,
-                    arg: macro_arg(mode, slot),
+                    arg,
                     len: c.len() as u16,
                     total,
                     offset: base + (i * MACRO_CHUNK) as u32,
@@ -503,14 +519,16 @@ pub fn macro_write(mode: GamepadMode, slot: u8, j: u8, steps: &[u8]) -> Vec<Requ
             );
             Request::new(r, Ack::Controller { cmd: 0x03, sub: 0x01 })
         })
-        .collect()
+        .collect();
+    Ok(requests)
 }
 
 /// `02 01` read chunks (32 bytes) for macro `j` with `max_steps` steps; `total` = steps * 10. [V code]
-pub fn macro_read(mode: GamepadMode, slot: u8, j: u8, max_steps: u16) -> Vec<Request> {
+pub fn macro_read(mode: GamepadMode, slot: u8, j: u8, max_steps: u16) -> Result<Vec<Request>, MacroError> {
+    let arg = macro_arg(mode, slot, j, usize::from(max_steps))?;
     let base = u32::from(j) * MACRO_BLOCK as u32;
-    let total = usize::from(max_steps) * 10;
-    (0..total)
+    let total = usize::from(max_steps) * STEP_LEN;
+    let requests = (0..total)
         .step_by(MACRO_CHUNK)
         .map(|pos| {
             let len = MACRO_CHUNK.min(total - pos);
@@ -519,7 +537,7 @@ pub fn macro_read(mode: GamepadMode, slot: u8, j: u8, max_steps: u16) -> Vec<Req
                     channel: CH_CONTROLLER,
                     cmd: 0x02,
                     sub: 0x01,
-                    arg: macro_arg(mode, slot),
+                    arg,
                     len: len as u16,
                     total: total as u32,
                     offset: base + pos as u32,
@@ -528,7 +546,8 @@ pub fn macro_read(mode: GamepadMode, slot: u8, j: u8, max_steps: u16) -> Vec<Req
             );
             Request::new(r, Ack::Controller { cmd: 0x02, sub: 0x01 })
         })
-        .collect()
+        .collect();
+    Ok(requests)
 }
 
 /// Step bytes of a `02 01` reply: `(offset, bytes)`.

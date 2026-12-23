@@ -423,10 +423,9 @@ fn the_ranges_of_a_patch_cover_everything_it_can_change() {
     }
 }
 
-/// Deleting one macro must not touch the others, and must unbind before it erases: a button bound
-/// to erased steps would play garbage.
+/// Deleting one macro must not touch the others, nor its own steps: they may just be playing.
 #[test]
-fn macro_delete_unbinds_first_and_keeps_the_other_macros() {
+fn macro_delete_unbinds_and_keeps_the_other_macros() {
     let mut f = Fake::new(IMG_02);
     let file = MacroFile::parse_ini(JUMP_INI).unwrap();
     for (index, trigger) in [(0, Output::P2), (1, Output::P1)] {
@@ -438,12 +437,42 @@ fn macro_delete_unbinds_first_and_keeps_the_other_macros() {
     assert_eq!(out.result, json!({"slot": 0, "index": 1, "verified": true}));
     let bindings = &out.config.unwrap().slots[0].macros;
     assert_eq!((bindings.total_cnt, bindings.records[1].key_map), (1, Output::Disabled));
-    let write = f.sent.iter().position(|r| r[2] == 0x01 && r[3] == 0).expect("profile write");
-    let erase = f.sent.iter().position(|r| r[2] == 0x04 && r[3] == 0x01).expect("erase");
-    assert!(write < erase);
+    assert_eq!((count(&f, 0x04), commits(&f)), (0, 1));
     assert_eq!(run_op(&Op::MacroDelete(0, 1), &mut f).unwrap_err().code, "bad_args", "already gone");
     let other = run_op(&Op::MacroRead(0, 0), &mut f).unwrap();
     assert_eq!(other.result["steps"], serde_json::to_value(&file.steps).unwrap());
+}
+
+/// Why: with the cable in and the switch at BT, the steps of a macro can overwrite the Bluetooth
+/// pairings (#92). A profile there may still list macros of an earlier version: they can be removed.
+#[test]
+fn no_macro_command_is_sent_in_the_bluetooth_bank() {
+    let file = MacroFile::parse_ini(JUMP_INI).unwrap();
+    for slot in 0..3u8 {
+        let mut f = Fake::new(IMG_02);
+        let s = usize::from(slot);
+        f.obj[4 * s..4 * s + 4].copy_from_slice(&eightbitdo_proto::profile::ENABLE_FLAG.to_le_bytes());
+        for index in 0..4 {
+            let up = MacroUpload { slot, index, name: "jump".into(), trigger: Output::P1, file: file.clone() };
+            run_op(&Op::MacroUpload(Box::new(up)), &mut f).unwrap();
+        }
+        f.obj[16] = 1;
+        f.sent.clear();
+        let before = f.obj;
+        for index in 0..4 {
+            let up = MacroUpload { slot, index, name: "jump".into(), trigger: Output::P1, file: file.clone() };
+            for op in [Op::MacroUpload(Box::new(up)), Op::MacroRead(slot, index)] {
+                let e = run_op(&op, &mut f).unwrap_err();
+                assert!(e.code == "bad_args" && e.msg.contains("2.4G"), "{e:?}");
+            }
+        }
+        assert_eq!(f.obj, before);
+        for index in 0..2 {
+            assert_eq!(run_op(&Op::MacroDelete(slot, index), &mut f).unwrap().result["verified"], true);
+        }
+        assert_eq!(run_op(&Op::Reset, &mut f).unwrap().result["macros_erased"], 2);
+        assert!(f.sent.iter().all(|r| r[3] != 1), "no 02 01, 03 01 or 04 01");
+    }
 }
 
 /// An empty slot is flash garbage around its marker: a binding there would belong to no profile.
@@ -636,20 +665,11 @@ fn reset_restores_the_factory_records_and_sends_only_known_writes() {
         assert_eq!(after[20 + 32 * s..52 + 32 * s], before[20 + 32 * s..52 + 32 * s], "names are left alone");
     }
     assert_eq!(f.led, 2);
-    assert_eq!(f.sent.iter().filter(|r| r[2] == 0x04 && r[3] == 0x01).count(), 1, "one bound macro block erased");
     for r in &f.sent {
         assert_eq!(r[0..2], [0x81, 0x04], "only channel 4: no dongle/provisioning commands");
-        assert!(matches!(r[2], 0x01 | 0x02 | 0x04 | 0x06 | 0x07 | 0x0D | 0x40 | 0x41), "command {:02x}", r[2]);
+        assert!(matches!(r[2], 0x01 | 0x02 | 0x06 | 0x07 | 0x0D | 0x40 | 0x41), "command {:02x}", r[2]);
         assert!(!matches!(r[2], 0x60 | 0x61), "calibration is not part of a reset");
     }
-}
-
-#[test]
-fn reset_without_bound_macros_erases_nothing() {
-    let mut f = Fake::new(IMG_17);
-    let out = run_op(&Op::Reset, &mut f).unwrap();
-    assert_eq!(out.result["macros_erased"], 0);
-    assert!(f.sent.iter().all(|r| !(r[2] == 0x04 && r[3] == 0x01)));
 }
 
 /// Marks slot 1 valid (the fixture holds one profile) and makes slot 0 the active one.

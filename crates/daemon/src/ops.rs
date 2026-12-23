@@ -159,7 +159,7 @@ pub enum Op {
     LedSet(LedEffect),
     MacroUpload(Box<MacroUpload>),
     MacroRead(u8, u8),
-    /// Unbinds a macro and erases its steps.
+    /// Removes a macro from its profile.
     MacroDelete(u8, u8),
     RumbleTest {
         left: u8,
@@ -184,7 +184,7 @@ pub enum Op {
     CalibrateSave(Option<CalTarget>),
     /// Ends the session in the daemon; sends nothing to the controller (handled by the worker).
     CalibrateAbort,
-    /// Clears all slots, motion and lighting, erases bound macros (never touches calibration).
+    /// Clears all slots, motion and lighting (never touches calibration).
     Reset,
 }
 
@@ -837,12 +837,8 @@ pub fn run(op: &Op, known: Option<&Config>, t: &mut dyn Transport, sink: &mut Si
             bound_macro(&old, *slot, *index)?;
             let new = macros::unbind(&old, *slot, *index).map_err(|e| OpError::bad_args(e.to_string()))?;
             let w = write_verified(t, &old, &new, false, sink)?;
-            let verified = w.result["verified"] == true;
-            if verified {
-                erase_macros(t, old.gamepad_mode, &[(*slot, *index)], sink)?;
-            }
             Ok(Outcome {
-                result: json!({"slot": slot, "index": index, "verified": verified}),
+                result: json!({"slot": slot, "index": index, "verified": w.result["verified"]}),
                 config: Some(w.after),
                 changed: true,
                 ..Outcome::default()
@@ -885,7 +881,7 @@ fn reset_config(old: &Config) -> Config {
 /// Offsets of the motion records of slot 0 up to the end of the object (the LED records follow).
 const MOTION_LED_RANGE: std::ops::RangeFrom<usize> = 1172..;
 
-/// Macro blocks that hold data: `(slot, index)` of every enabled binding with steps.
+/// The macros: `(slot, index)` of every enabled binding with steps.
 fn bound_macros(c: &Config) -> Vec<(u8, u8)> {
     let mut v = Vec::new();
     for (s, slot) in c.slots.iter().enumerate() {
@@ -902,8 +898,9 @@ fn bound_macros(c: &Config) -> Vec<(u8, u8)> {
 }
 
 /// Safe reset from known writes only: profile object (slots cleared like `profile delete`,
-/// motion/LED records back to the never-written bytes), LED effect command, erase of bound macro
-/// blocks. Calibration and the firmware's factory commands are not involved.
+/// motion/LED records back to the never-written bytes), LED effect command. The steps of the macros
+/// stay in flash, out of reach (see [`macros::unbind`]). Calibration and the firmware's factory
+/// commands are not involved.
 fn reset(t: &mut dyn Transport, sink: &mut Sink) -> Result<Outcome, OpError> {
     let old = read_config(t, "read", sink)?;
     let new = reset_config(&old);
@@ -913,9 +910,6 @@ fn reset(t: &mut dyn Transport, sink: &mut Sink) -> Result<Outcome, OpError> {
     let led = LedEffect::Dynamic; // the app's default effect is not recorded anywhere; Dynamic is the first theme
     execute(t, &[commands::led_effect_set(led)], "write", sink)?;
     let effect = read_led(t, sink)?;
-    if !bound.is_empty() {
-        erase_macros(t, old.gamepad_mode, &bound, sink)?;
-    }
     let verified = w.result["verified"] == true && effect == led;
     let mut config = w.after;
     config.cur_slot = 3;
@@ -930,15 +924,6 @@ fn reset(t: &mut dyn Transport, sink: &mut Sink) -> Result<Outcome, OpError> {
         led: Some(effect),
         ..Outcome::default()
     })
-}
-
-/// Erases the step blocks of the given `(slot, index)` macros.
-fn erase_macros(t: &mut dyn Transport, mode: GamepadMode, which: &[(u8, u8)], sink: &mut Sink) -> Result<(), OpError> {
-    let mut steps = vec![commands::enter_config()];
-    steps.extend(which.iter().map(|&(s, j)| commands::macro_erase(mode, s, j)));
-    steps.push(commands::commit());
-    steps.push(commands::leave_config());
-    execute(t, &steps, "erase macros", sink).map(|_| ())
 }
 
 /// The binding of macro `index` in `slot`, or the error that there is none.
@@ -962,7 +947,8 @@ fn read_macro_steps(
     max_steps: u16,
     sink: &mut Sink,
 ) -> Result<Vec<macros::MacroStep>, OpError> {
-    let acks = execute(t, &macros::read_plan(mode, slot, index, max_steps).steps, "read macro", sink)?;
+    let p = macros::read_plan(mode, slot, index, max_steps).map_err(|e| OpError::bad_args(e.to_string()))?;
+    let acks = execute(t, &p.steps, "read macro", sink)?;
     let total = usize::from(max_steps) * macros::STEP_LEN;
     let base = usize::from(index) * commands::MACRO_BLOCK;
     let mut buf = vec![0u8; total];

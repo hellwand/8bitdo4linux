@@ -53,7 +53,7 @@ Slots are 0-based. Complex values travel as one JSON string argument. A trailing
 | `["settings","led","get\|dynamic\|hotwheel\|custom\|off"]` | `{"effect":"Hotwheel"}`; setting also returns `"verified"` |
 | `["macro","upload","<MacroUpload JSON>"]` | `{"slot":0,"index":1,"steps":39,"verified":true}` |
 | `["macro","read","<slot>","<index>"]` | `{"slot","index","name","trigger","cycles","interval_ms","steps":[…]}` |
-| `["macro","delete","<slot>","<index>"]` | `{"slot":0,"index":1,"verified":true}`; removes the binding, then erases the steps. `bad_args` if there is no such macro |
+| `["macro","delete","<slot>","<index>"]` | `{"slot":0,"index":1,"verified":true}`; removes the macro from the profile. `bad_args` if there is no such macro |
 | `["rumble","test","<left 0-255>","<right 0-255>","<ms 1-5000>"]` | `{"left":128,"right":128,"ms":500}`; motors on, wait, then an explicit stop (command `08`, no ack exists). The controller itself ends each command after about 1 s |
 | `["rumble","hold","<left 0-255>","<right 0-255>"]` | `{"left":128,"right":0}`; returns at once. The motors run for 700 ms unless it is sent again (every 250 ms is fine), so they stop if the client crashes; `0 0` stops them at once, and so does any other device command, also the commit after `settings set --live`. Daemons up to 0.1.5 answer `bad_args`. The controller multiplies the strengths with the vibration levels of the active profile; with `"--full"` last they count as the highest level ("Vibration above the saved level" below) |
 
@@ -144,6 +144,8 @@ Rules for every device command:
   waits for its end when that is at most 3 s away; otherwise it gets `device_busy` (try again
   shortly). The settle time grows only when a link drops within a minute of coming up, right after
   a query; a later drop (idle auto-off, the user) does not count.
+- `macro upload` and `macro read` get `bad_args` while the controller's switch is at BT (possible with the cable):
+  see "Where macros are stored" in [profile-protocol.md](profile-protocol.md).
 - `bad_args` for slot/index/JSON/range violations, also for `settings set` on a slot without a profile.
 - Long operations send `{"event":"progress","id":N,"phase":"write","done":12,"total":40}` before the
   response (`id` is the request's; phases: `read`, `write`, `write profile`, `write macro`,

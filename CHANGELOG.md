@@ -52,6 +52,11 @@ All notable changes to this project are documented in this file. The format foll
   buttons. Such a change made while a page had unsaved changes now shows up once they are saved or
   reverted, and saving them no longer undoes it (#78).
 - A failed read counted as a change of the controller, so the app could repeat it without end (#78).
+- **Macros could overwrite the controller's Bluetooth pairings** with the cable plugged in and the switch
+  at BT. Reading and saving macros is refused there now, with the reason. Found in the controller's
+  firmware, not seen on a controller; earlier versions with macro commands are affected (#92).
+- Deleting a macro and the reset no longer erase the steps, only the macro's entry in the profile: nothing
+  reaches them any more, and it spares the flash memory (#92).
 - Macro files of the vendor app: the triggers did not play (RT) or played the wrong one (LT).
 - Profiles: creating, renaming, copying or deleting a profile was reported as done even if reading
   it back did not confirm it.

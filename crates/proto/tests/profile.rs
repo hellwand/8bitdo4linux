@@ -6,7 +6,7 @@
 //! reads; we send zeros, so comparisons only cover the meaningful bytes.
 
 use eightbitdo_proto::commands::{self, Ack, ObjectReader, Request};
-use eightbitdo_proto::macros::{self, MacroFile, MacroUpload};
+use eightbitdo_proto::macros::{self, MacroError, MacroFile, MacroUpload};
 use eightbitdo_proto::plan::{self, Diff, PlanKind};
 use eightbitdo_proto::profile::*;
 use eightbitdo_proto::{crc16_modbus, ultimate2};
@@ -574,7 +574,7 @@ fn recorded_macro_file_round_trips() {
 #[test]
 fn macro_write_chunks_match_the_reference_implementation() {
     let m = MacroFile::parse_ini(JUMP_INI).unwrap();
-    let w = commands::macro_write(GamepadMode::Windows, 0, 1, &m.wire_steps());
+    let w = commands::macro_write(GamepadMode::Windows, 0, 1, &m.wire_steps()).unwrap();
     assert_eq!(w.len(), 13, "416 / 32");
     let head = |i: usize| w[i].report[..18].iter().map(|b| format!("{b:02x}")).collect::<String>();
     assert_eq!(head(0), "81040301000320009d9fa011000000100000");
@@ -591,15 +591,61 @@ fn macro_write_chunks_match_the_reference_implementation() {
 
 #[test]
 fn macro_erase_and_read_requests() {
-    let e = commands::macro_erase(GamepadMode::Windows, 2, 3);
+    let e = commands::macro_erase(GamepadMode::Windows, 2, 3).unwrap();
     let hex: String = e.report[..18].iter().map(|b| format!("{b:02x}")).collect();
     assert_eq!(hex, "810404010203001000000000000000300000", "u32 4096 at [6..9], offset 3*4096, no CRC");
     assert_eq!(e.timeout_ms, commands::SLOW_TIMEOUT_MS);
-    let r = commands::macro_read(GamepadMode::Windows, 0, 1, 39);
+    let r = commands::macro_read(GamepadMode::Windows, 0, 1, 39).unwrap();
     assert_eq!(r.len(), 13);
     assert_eq!(usize::from(r[12].report[6]), 390 - 12 * 32, "last chunk is the remainder");
     assert_eq!(u32::from_le_bytes(r[1].report[14..18].try_into().unwrap()), 4096 + 32);
     assert_eq!(u32::from_le_bytes(r[1].report[10..14].try_into().unwrap()), 390);
+}
+
+/// The flash address of a macro command, as the firmware (1.10) works it out: it checks nothing.
+fn macro_address(r: &Request) -> u32 {
+    let base = match r.report[5] {
+        3 => 0x18,
+        1 => 0x1B,
+        b => panic!("bank {b}"),
+    };
+    (u32::from(r.report[4]) + base) * 0x4000 + u32::from_le_bytes(r.report[14..18].try_into().unwrap())
+}
+
+/// Why: in the Bluetooth bank the macros of the third slot lie on the pairings and the calibration of
+/// the radio, and the firmware does not refuse it. The same is true for a slot or index too high and
+/// for more steps than fit.
+#[test]
+fn macro_requests_stay_inside_the_macro_area() {
+    let steps = [0u8; macros::MAX_STEPS * macros::STEP_LEN];
+    let all = |bank, slot, j| -> Result<Vec<Request>, MacroError> {
+        let mut r = vec![commands::macro_erase(bank, slot, j)?];
+        r.extend(commands::macro_write(bank, slot, j, &steps)?);
+        r.extend(commands::macro_read(bank, slot, j, macros::MAX_STEPS as u16)?);
+        Ok(r)
+    };
+    for bank in [0, 1, 2, 3, 4, 0xFFFF].map(GamepadMode::from_raw) {
+        for (slot, j) in (0..=8).flat_map(|s| (0..=8).map(move |j| (s, j))) {
+            let got = all(bank, slot, j);
+            if bank != GamepadMode::Windows {
+                assert_eq!(got, Err(MacroError::WrongBank), "{bank:?} {slot} {j}");
+                assert_eq!(commands::macro_write(bank, slot, j, &steps), Err(MacroError::WrongBank));
+                assert_eq!(commands::macro_read(bank, slot, j, 1), Err(MacroError::WrongBank));
+            } else if slot > 2 || j > 3 {
+                assert_eq!(got, Err(MacroError::BadIndex), "{slot} {j}");
+                assert_eq!(commands::macro_write(bank, slot, j, &steps), Err(MacroError::BadIndex));
+                assert_eq!(commands::macro_read(bank, slot, j, 1), Err(MacroError::BadIndex));
+            } else {
+                let block = 0x60000 + 0x4000 * u32::from(slot) + 0x1000 * u32::from(j);
+                for r in got.unwrap() {
+                    let (at, len) = (macro_address(&r), u32::from(r.report[6]) + 256 * u32::from(r.report[7]));
+                    assert!(at >= block && at + len <= block + 0x1000, "{at:#x} + {len:#x}");
+                }
+            }
+        }
+    }
+    assert!(commands::macro_write(GamepadMode::Windows, 2, 3, &[0; 2001]).is_err());
+    assert!(commands::macro_read(GamepadMode::Windows, 2, 3, 201).is_err());
 }
 
 #[test]

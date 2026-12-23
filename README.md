@@ -137,7 +137,8 @@ generator in `crates/app/data/art`) lights the profile LEDs as the controller do
 The macro editor (Macros page) records a macro from the controller or builds it step by step: each
 step holds buttons, triggers and stick directions for a time. Recording shows
 the steps as they happen and keeps the length of every press; sticks are recorded in eight directions and triggers as pressed or not. A profile holds four
-macros of up to 200 steps. Macros can be saved as and loaded from the vendor app's `.ini` files.
+macros of up to 200 steps. Reading and saving macros needs the controller's switch at 2.4G, also with the
+cable. Macros can be saved as and loaded from the vendor app's `.ini` files.
 
 To try it without hardware or root, run the mock daemon, which keeps a profile set in memory:
 

@@ -57,8 +57,8 @@ Swap 0x8000000 are known values, firmware behaviour [?]). Unknown masks and bits
 | `colour_version` | ch5 `00 21 01` | `02 22 <fw> .. <colour at [6]>` [V] |
 | `linked` | `20 01` | byte 18 == 1 linked [V code]; the one captured reply (cable) has byte 18 = 0 |
 | `status` | `21 01` | see `ultimate2::parse_status` |
-| `macro_erase` | `04 01`, arg `(mode<<8)\|slot`, u32 4096 at `[6..9]`, offset j*4096 | ack after about 4 s [V code] |
-| `macro_write` | `03 01`, 32-byte chunks, CRC, total = padded len + j*4096 | ack, then `commit` [V code, never captured] |
+| `macro_erase` | `04 01`, arg `(mode<<8)\|slot`, u32 4096 at `[6..9]`, offset j*4096 | ack after about 4 s [V code]; the three macro commands are only built for bank 3, slot 0..2, index 0..3 ("Where macros are stored") |
+| `macro_write` | `03 01`, 32-byte chunks, CRC, total = padded len + j*4096 | ack; writes to flash at once, no `commit` needed [V code, never captured] |
 | `macro_read` | `02 01`, 32-byte chunks | data [V code] |
 
 Every builder returns `Request { report: [u8; 64], ack: Ack, timeout_ms }`. The caller sends one
@@ -80,6 +80,19 @@ zero (the app sends uninitialised 0xCC). Read-request CRCs are computed over the
 - `macros::upload_plan`: binds the macro in the profile and returns two plans: (1) full profile
   write, (2) `07 00`, erase block j, step chunks, commit, `07 01` [H that the second part belongs in
   its own session; the app's exact wrapping was never captured].
+
+## Where macros are stored
+
+From the code of firmware 1.10 [V code], not tried on a controller. The macro commands name a bank, a slot
+and an offset. The address is `(slot + 0x18) * 0x4000 + offset` for bank 3 (2.4 GHz), `(slot + 0x1B) * 0x4000 +
+offset` for bank 1 (Bluetooth) and always 0x60000 for any other. Nothing is checked.
+
+- In bank 1, slot 2 starts at 0x74000. The Bluetooth pairings are at 0x74000 and 0x75000, and data for the
+  radio at 0x77000. The controller uses bank 1 when its switch is at BT, also with the cable plugged in.
+- The builders therefore refuse every bank but 3, and slots, indexes and step counts out of range
+  (`MacroError`). In bank 1 macros cannot be read or saved, only removed from a profile.
+- Removing a macro leaves its steps in flash: nothing reaches them, every upload erases first, and a macro
+  that is just playing ends normally.
 
 ## Working copy and flash
 
@@ -141,8 +154,8 @@ names and the rest stay); overwrite the motion, dynamic, hotwheel and single-LED
 slots (bytes 1172..1592) with the bytes of `img_00_R_341.bin`, the first read of a factory-fresh
 controller. That image is 0xFF everywhere except the header (`gamepad_mode` 3, `cur_slot` 3), so
 the template is "never written": motion is off, no LED theme set. Unless `cur_slot` is already 3, the same 2-byte write sets it to 3 (result `"active":null`, `0D` checked for 6; otherwise a re-created slot would silently become active). Write with the normal plan (and
-commit), set LED effect `40 00 02` (Dynamic) and read it back, erase the 4 KiB blocks of every
-bound macro (`04 01`, then commit), re-read and compare. The LED effect default of the app is not
+commit), set LED effect `40 00 02` (Dynamic) and read it back, compare. The steps of the macros
+stay in flash, out of reach; `macros_erased` is the number of macros removed. The LED effect default of the app is not
 recorded in any image: Dynamic (2, the first theme) is a choice, not a finding. Stick/trigger
 calibration lives on the second chip and is not touched. Result:
 `{"slots_cleared":3,"led":"Dynamic","macros_erased":N,"motion":"off","verified":true}`.

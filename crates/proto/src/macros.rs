@@ -83,6 +83,8 @@ pub enum MacroError {
     TooManySteps(usize),
     /// Slot or macro index out of range.
     BadIndex,
+    /// Not the 2.4 GHz bank (see `commands::macro_arg`).
+    WrongBank,
     /// No step: nothing to upload.
     Empty,
     Name(NameTooLong),
@@ -94,6 +96,12 @@ impl fmt::Display for MacroError {
             MacroError::BadLength(n) => write!(f, "macro file must be {INI_LEN} bytes, got {n}"),
             MacroError::TooManySteps(n) => write!(f, "{n} steps, at most {MAX_STEPS}"),
             MacroError::BadIndex => write!(f, "slot must be 0..3 and macro index 0..4"),
+            MacroError::WrongBank => write!(
+                f,
+                "macros can only be read and saved while the switch on the controller is at 2.4G, also with the \
+                 cable: at BT, their place in the controller's memory also holds its Bluetooth pairings. Set the \
+                 switch to 2.4G and try again"
+            ),
             MacroError::Empty => write!(f, "macro has no steps"),
             MacroError::Name(e) => e.fmt(f),
         }
@@ -183,8 +191,9 @@ fn bound_count(b: &MacroBindings) -> u8 {
     b.records.iter().filter(|r| r.max_steps > 0 && r.max_steps != 0xFFFF).count() as u8
 }
 
-/// The configuration without macro `index` of `slot`. Its step block is erased separately
-/// ([`commands::macro_erase`]), after this was written: a binding must never point at erased steps.
+/// The configuration without macro `index` of `slot`. Its steps stay in flash:
+/// nothing reaches them any more, every upload erases them first, and a macro that is just playing
+/// ends normally.
 pub fn unbind(current: &Config, slot: u8, index: u8) -> Result<Config, MacroError> {
     let (s, j) = (usize::from(slot), usize::from(index));
     if s >= SLOT_COUNT || j >= MACROS_PER_SLOT {
@@ -244,19 +253,19 @@ pub fn upload_plan(current: &Config, up: &MacroUpload) -> Result<MacroUploadPlan
     bindings.total_cnt = bound_count(bindings);
 
     let profile = crate::plan::full_write_plan(&config);
-    let mut steps = vec![commands::enter_config(), commands::macro_erase(mode, up.slot, up.index)];
-    steps.extend(commands::macro_write(mode, up.slot, up.index, &up.file.wire_steps()));
+    let mut steps = vec![commands::enter_config(), commands::macro_erase(mode, up.slot, up.index)?];
+    steps.extend(commands::macro_write(mode, up.slot, up.index, &up.file.wire_steps())?);
     steps.push(commands::commit());
     steps.push(commands::leave_config());
     Ok(MacroUploadPlan { config, profile, data: Plan { kind: crate::plan::PlanKind::Macro, steps } })
 }
 
 /// Read plan for one macro (`02 01` chunks inside `07 00` / `07 01`).
-pub fn read_plan(mode: GamepadMode, slot: u8, index: u8, max_steps: u16) -> Plan {
+pub fn read_plan(mode: GamepadMode, slot: u8, index: u8, max_steps: u16) -> Result<Plan, MacroError> {
     let mut steps = vec![commands::enter_config()];
-    steps.extend(commands::macro_read(mode, slot, index, max_steps));
+    steps.extend(commands::macro_read(mode, slot, index, max_steps)?);
     steps.push(commands::leave_config());
-    Plan { kind: crate::plan::PlanKind::Macro, steps }
+    Ok(Plan { kind: crate::plan::PlanKind::Macro, steps })
 }
 
 #[cfg(test)]
