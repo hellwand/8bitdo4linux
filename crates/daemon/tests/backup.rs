@@ -206,6 +206,10 @@ fn bluetooth_leaves_the_macros_out_and_says_so() {
     let text = c.ok(&["backup", "bt.json"]);
     assert!(text.contains(r#"macro "m3" of slot 0 is NOT in the file"#) && text.contains("at 2.4G"), "{text}");
 
+    // Macros that no copy can have are named before anything is written.
+    c.ask(&["settings", "set", "0", r#"{"sticks":{"left_start":44}}"#]);
+    let text = c.refused(&["restore", "bt.json"], "add --confirm");
+    assert!(text.contains(r#"its macro "m3" will be lost and cannot be copied: macros can only be read"#), "{text}");
     // The profiles there are others than the backup is of.
     c.ask(&["profile", "delete", "0"]);
     let rev = || c.ask(&["status"])["devices"][0]["profiles"]["rev"].clone();

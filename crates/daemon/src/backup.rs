@@ -231,6 +231,9 @@ fn show(now: &Backup, file: &Backup, plan: &Restore) {
             continue;
         }
         println!("  slot {n}: {} is replaced by {}", describe(old.as_ref()), describe(new.as_ref()));
+        for m in &plan.lost[n] {
+            println!("    its macro {m:?} will be lost and cannot be copied: {NEED_24G}");
+        }
         for m in &plan.left_out[n] {
             println!("    without the macro {m:?}: {}", left_out_reason(now.store, new.as_ref(), m));
         }

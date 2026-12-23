@@ -312,6 +312,9 @@ pub struct Restore {
     /// Macros of the backed up profiles that will not be there, by slot: they are not in the file, or the
     /// switch of the controller is at BT.
     pub left_out: [Vec<String>; SLOT_COUNT],
+    /// Macros on the controller that go away for good, by slot: at BT they cannot be copied before. (An
+    /// incomplete one has no steps to lose.)
+    pub lost: [Vec<String>; SLOT_COUNT],
     /// The slot each command is for.
     of: Vec<Option<usize>>,
     commands: Vec<Args>,
@@ -325,6 +328,7 @@ impl Restore {
         }
         let macros = now.store == Store::Radio;
         let (mut changed, mut left_out) = ([false; SLOT_COUNT], [const { Vec::new() }; SLOT_COUNT]);
+        let mut lost = left_out.clone();
         let mut steps: Vec<(Option<usize>, Args)> = Vec::new();
         for (n, (old, new)) in now.slots.iter().zip(&file.slots).enumerate() {
             let cmds = match new {
@@ -343,6 +347,9 @@ impl Restore {
                 _ => true,
             };
             if changed[n] {
+                if let Some(old) = old.as_ref().filter(|_| !macros) {
+                    lost[n].clone_from(&old.missing);
+                }
                 steps.extend(cmds.into_iter().map(|c| (Some(n), c)));
             }
         }
@@ -363,7 +370,7 @@ impl Restore {
         let active = file.active.map_or_else(|| "none".to_owned(), |n| n.to_string());
         steps.push((None, args(["profile", "activate", &active, "--persist"])));
         let (of, commands) = steps.into_iter().unzip();
-        Ok(Restore { changed, left_out, of, commands })
+        Ok(Restore { changed, left_out, lost, of, commands })
     }
 
     /// To be sent in this order, until one fails.

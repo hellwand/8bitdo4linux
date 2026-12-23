@@ -142,6 +142,14 @@ fn the_whole_controller_is_saved_and_restored() {
     app.click("Back Up\u{2026}");
     let text = app.answer("cancel");
     assert!(text.contains("Profile 1: Jump 3\nProfile 1: Jump 4") && text.contains("at 2.4G"), "{text}");
+    // The macros of the profile that goes away cannot be copied: said before it does.
+    app.request(commands::settings_set(0, &serde_json::json!({"sticks": {"left_start": 50}})));
+    pump(1500);
+    app.click("Restore\u{2026}");
+    choose(&file);
+    let lost = "\nThese macros will be lost and cannot be copied: Jump 3, Jump 4\n";
+    assert!(rows(&app)[0].contains(lost), "{:?}", rows(&app)[0]);
+    app.answer("cancel");
     app.request(commands::profile_delete(0));
     pump(1500);
     app.click("Restore\u{2026}");

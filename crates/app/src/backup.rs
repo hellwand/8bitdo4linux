@@ -166,6 +166,9 @@ fn slot_text(now: &Backup, file: &Backup, plan: &Restore, n: usize) -> String {
         (None, Some(new)) => format!("Empty now, gets {}", profile_text(new)),
         (Some(old), None) => format!("{} is deleted: this place is empty in the backup", profile_text(old)),
     };
+    if !plan.lost[n].is_empty() {
+        text += &format!("\nThese macros will be lost and cannot be copied: {}", plan.lost[n].join(", "));
+    }
     if !plan.left_out[n].is_empty() {
         text += &format!("\nWithout these macros: {}", plan.left_out[n].join(", "));
     }

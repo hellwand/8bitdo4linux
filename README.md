@@ -134,6 +134,7 @@ controller yet.
   position its switch is in: make one for each. Restoring one over the profiles of the other position is possible;
   the app asks, and the command line wants `--other-store`.
 - Macros can only be read and saved at 2.4G. A backup made at BT names the macros that it lacks.
+  Replacing a profile at BT deletes its macros, and no copy can have them: they are named before you confirm.
 - Before anything is written, the whole file is checked, and you see what is replaced by what. The app offers to
   keep copies of the replaced profiles on this computer. The command line saves everything the controller holds in
   `~/.local/share/8bitdo4linux/backups` first, unless you add `--no-copy`; that file can be restored like any other.
