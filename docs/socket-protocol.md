@@ -55,7 +55,7 @@ Slots are 0-based. Complex values travel as one JSON string argument. A trailing
 | `["macro","read","<slot>","<index>"]` | `{"slot","index","name","trigger","cycles","interval_ms","steps":[…]}` |
 | `["macro","delete","<slot>","<index>"]` | `{"slot":0,"index":1,"verified":true}`; removes the binding, then erases the steps. `bad_args` if there is no such macro |
 | `["rumble","test","<left 0-255>","<right 0-255>","<ms 1-5000>"]` | `{"left":128,"right":128,"ms":500}`; motors on, wait, then an explicit stop (command `08`, no ack exists). The controller itself ends each command after about 1 s |
-| `["rumble","hold","<left 0-255>","<right 0-255>"]` | `{"left":128,"right":0}`; returns at once. The motors run for 700 ms unless it is sent again (every 250 ms is fine), so they stop if the client crashes; `0 0` stops them at once, and so does any other device command, also the commit after `settings set --live`. Daemons up to 0.1.5 answer `bad_args` |
+| `["rumble","hold","<left 0-255>","<right 0-255>"]` | `{"left":128,"right":0}`; returns at once. The motors run for 700 ms unless it is sent again (every 250 ms is fine), so they stop if the client crashes; `0 0` stops them at once, and so does any other device command, also the commit after `settings set --live`. Daemons up to 0.1.5 answer `bad_args`. The controller multiplies the strengths with the vibration levels of the active profile; with `"--full"` last they count as the highest level ("Vibration above the saved level" below) |
 
 Every successful reply in this table also carries `"rev"`: `profiles.rev` of the state object after the
 command (daemons up to 0.1.5 leave it out, and it is missing until a profile command has read the
@@ -106,6 +106,23 @@ nothing by itself until another write has gone through; switching the controller
   back after power-on). The device disappears with `unsaved` still `true`, and the daemon logs it.
 - A patch that needs more than partial writes is committed at once (`"saved":true`).
 - `settings led` is not part of this, see [profile-protocol.md](profile-protocol.md).
+
+### Vibration above the saved level
+
+`rumble hold … --full` runs the motors as if the active profile had both saved at the highest level, so a
+higher level, or a motor saved as off, can be felt before it is saved. The daemon writes the highest levels to
+the working copy without a commit, once and not for every repeat, and puts the saved ones back when the motors
+stop: released, not repeated any more, or stopped by another command. A game that rumbles meanwhile is felt
+at these levels too.
+
+- They are never committed by the daemon: every other command, also the commit by itself and the end of
+  the daemon, puts the saved levels back first. If that fails the command is refused with `device_error`,
+  and it is tried again after 60 s.
+- They do not count as `unsaved` and do not raise `rev`.
+- After a lost link the daemon puts them back when the controller returns. Switched off, it has forgotten them.
+- The profile button of the controller commits the whole working copy. If another profile is active
+  afterwards, the daemon puts the levels back and commits that. A press that ends at the same profile
+  cannot be seen: the levels then stay in the flash until the next commit.
 
 Rules for every device command:
 

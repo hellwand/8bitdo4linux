@@ -161,7 +161,7 @@ fn copy_delete_and_rumble() {
     let l = c::parse_profile_list(&s.ok(c::profile_list())).unwrap();
     assert!(!l.slots[2].valid);
     assert_eq!(l.slots[2].name, None);
-    s.ok(c::rumble_hold(128, 0));
+    s.ok(c::rumble_hold(128, 0, true));
 }
 
 #[test]

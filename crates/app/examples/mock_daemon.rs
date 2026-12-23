@@ -21,7 +21,7 @@
 //! recording macros), MOCK_VERSION=v reports another daemon version than the app's, MOCK_NO_LIVE=1 knows no
 //! `settings set --live` (a daemon up to 0.1.5). The state's `mock_commits` counts the flash commits.
 //! For tests only: `["mock","input","<input event JSON>"]` streams that instead of the synthetic input,
-//! `["mock","rumble"]` returns the strengths of all `rumble hold` so far.
+//! `["mock","rumble"]` returns the strengths of all `rumble hold` so far, and which had `--full`.
 
 use eightbitdo_proto::macros::{MAX_STEPS, MacroUpload};
 use eightbitdo_proto::plan::{self, Diff};
@@ -54,6 +54,7 @@ pub struct Mock {
     /// Set by `mock input`.
     pub input: Option<Value>,
     pub holds: Vec<[u8; 2]>,
+    pub full: Vec<bool>,
     /// Settings not committed yet (`--live`, `--no-commit`), and when to do it.
     pub unsaved: bool,
     pub commit_at: Option<Instant>,
@@ -114,6 +115,7 @@ impl Mock {
             rev: 1,
             input: None,
             holds: vec![],
+            full: vec![],
             unsaved: false,
             commit_at: None,
             commits: 0,
@@ -557,17 +559,18 @@ impl Mock {
                 std::thread::sleep(Duration::from_millis(u64::from(ms.min(600))));
                 Ok(json!({"left": l, "right": r, "ms": ms}))
             }
-            ["rumble", "hold", l, r] => {
+            ["rumble", "hold", l, r, full @ ..] if matches!(full, [] | ["--full"]) => {
                 let l: u8 = l.parse().map_err(|_| bad("left strength must be 0..255"))?;
                 let r: u8 = r.parse().map_err(|_| bad("right strength must be 0..255"))?;
                 self.holds.push([l, r]);
+                self.full.push(!full.is_empty());
                 Ok(json!({"left": l, "right": r}))
             }
             ["mock", "input", event] => {
                 self.input = Some(serde_json::from_str(event).map_err(|e| bad(e.to_string()))?);
                 Ok(json!({}))
             }
-            ["mock", "rumble"] => Ok(json!({"holds": self.holds})),
+            ["mock", "rumble"] => Ok(json!({"holds": self.holds, "full": self.full})),
             ["profile" | "settings" | "macro" | "rumble" | "calibrate" | "reset", ..] => {
                 Err(bad(format!("bad arguments for {:?}", a)))
             }

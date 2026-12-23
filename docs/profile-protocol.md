@@ -83,8 +83,8 @@ zero (the app sends uninitialised 0xCC). Read-request CRCs are computed over the
 
 ## Working copy and flash
 
-What the firmware (controller 1.10) does with a write, from its code [V code]; that the rings follow an
-uncommitted write still has to be seen on a controller:
+What the firmware (controller 1.10) does with a write, from its code [V code]. Seen on a controller: the
+rings follow an uncommitted write at once, and it is gone after a power cycle.
 
 - `01` copies the data into the working copy in RAM and at once sends the active profile's settings to
   the second chip, which drives the lights. They include the dynamic, hotwheel and custom LED records.

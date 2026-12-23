@@ -950,8 +950,8 @@ fn vibration(ctl: &Rc<Ctl>) -> gtk::Widget {
 
     let t = group(
         "Try it",
-        "The motors run while you hold a button on the controller or here, at the level of the sliders, but never \
-         stronger than the active profile has saved. Nothing is saved for that.",
+        "The motors run while you hold a button on the controller or here, at the level of the sliders. Only Apply \
+         saves it.",
     );
     let (l, r) = (left.clone(), right.clone());
     VibrationTest::build(ctl, &t, [&left.scale, &right.scale], move || [l.get(), r.get()]);

@@ -1,12 +1,13 @@
 //! "Try it" on the Vibration page: while LT (left motor) or RT (right motor) is held on the controller, or a
-//! button here, the motors run at the level their slider shows, saved or not. Nothing is written for that.
+//! button here, the motors run at the level their slider shows, saved or not. Nothing is saved for that.
 //!
 //! The app repeats `rumble hold` while something is held; the daemon stops the motors when the
 //! repeats stay away, so a crash of the app cannot leave them running. One request at a time: the next
 //! one goes out when the last is answered, with what is wanted then.
 //!
 //! The controller multiplies every strength with the level stored in the active profile, so that is
-//! taken out again (see [`strength`]).
+//! taken out again (see [`strengths`]). A slider above it, or a motor saved as off, needs more: the
+//! daemon then lends the controller the highest level while the motors run, and puts the saved one back.
 
 use crate::client::{self, InputSample, InputWatch, JobMsg};
 use crate::commands;
@@ -14,7 +15,7 @@ use crate::device::{Ctl, plain_row};
 use crate::macro_steps;
 use crate::model;
 use adw::prelude::*;
-use eightbitdo_proto::profile::{Button, Output, Rumble, Slot, feature};
+use eightbitdo_proto::profile::{Button, Output, Slot, feature};
 use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -28,11 +29,20 @@ const RELEASE: f64 = 0.15;
 
 /// The strength to send so that a motor runs like in a game with `level` (0..=5) saved: the
 /// controller runs it at `sent * stored`, rounded down, where `stored` is the active profile's saved
-/// value (1.0 without one). A level above the stored one cannot be reached; that gives the most
-/// there is.
-fn strength(level: u8, stored: f32) -> u8 {
+/// value (1.0 without one). `None`: a level above the stored one cannot be reached.
+fn strength(level: u8, stored: f32) -> Option<u8> {
     let want = 51 * level.min(5);
-    (0..u8::MAX).find(|n| (f32::from(*n) * stored) as u8 >= want).unwrap_or(u8::MAX)
+    (0..=u8::MAX).find(|n| (f32::from(*n) * stored) as u8 >= want)
+}
+
+/// What to send for the motors that `run`: their strengths, and whether the stored levels are too low
+/// and have to be lifted for it.
+fn strengths(run: [bool; 2], levels: [u8; 2], stored: [f32; 2]) -> ([u8; 2], bool) {
+    let with = |stored: [f32; 2]| [0, 1].map(|i| if run[i] { strength(levels[i], stored[i]) } else { Some(0) });
+    match with(stored) {
+        [Some(l), Some(r)] => ([l, r], false),
+        _ => (with([1.0; 2]).map(|s| s.unwrap_or(u8::MAX)), true),
+    }
 }
 
 /// The value the controller multiplies with, per motor.
@@ -72,21 +82,14 @@ fn motors(buttons: [Option<Output>; 2], s: &InputSample, was: &mut [bool; 2]) ->
     })
 }
 
-/// What stands under a motor: how to run it, and why it may feel weaker than the slider or not run.
-fn motor_text(button: &str, seen: bool, level: u8, stored: f32) -> String {
+/// What stands under a motor: how to run it, and why it may not run.
+fn motor_text(button: &str, seen: bool, level: u8) -> String {
     let how = if seen {
         format!("Hold {button}, or the button here.")
     } else {
         format!("Hold the button here. {button} is changed in the active profile and cannot be used for the test.")
     };
-    let saved = Rumble::value_to_level(stored);
-    let limit = match (level, saved) {
-        (0, _) => " Off: this motor does not run.".to_owned(),
-        (_, 0) => " The active profile has this motor saved as off, so it does not run in the test.".to_owned(),
-        (l, s) if l > s => format!(" The test only gets as strong as level {s}, which the active profile has saved."),
-        _ => String::new(),
-    };
-    how + &limit
+    how + if level == 0 { " Off: this motor does not run." } else { "" }
 }
 
 /// What stands under "Both motors".
@@ -113,8 +116,8 @@ pub struct VibrationTest {
     generation: Cell<u64>,
     sample: Cell<Option<InputSample>>,
     triggers: Cell<[bool; 2]>,
-    /// The last strengths sent, and whether the answer is still missing.
-    sent: Cell<[u8; 2]>,
+    /// The last strengths sent (see [`strengths`]), and whether the answer is still missing.
+    sent: Cell<([u8; 2], bool)>,
     waiting: Cell<bool>,
     repeat: RefCell<Option<glib::SourceId>>,
     /// A request failed: no further ones until everything is released.
@@ -152,7 +155,7 @@ impl VibrationTest {
             generation: Cell::new(0),
             sample: Cell::new(None),
             triggers: Cell::new([false; 2]),
-            sent: Cell::new([0; 2]),
+            sent: Cell::default(),
             waiting: Cell::new(false),
             repeat: RefCell::new(None),
             failed: Cell::new(false),
@@ -201,7 +204,7 @@ impl VibrationTest {
     }
 
     /// The strengths both motors should have now.
-    fn wanted(&self, active: Option<&Slot>) -> [u8; 2] {
+    fn wanted(&self, active: Option<&Slot>) -> ([u8; 2], bool) {
         let mut triggers = self.triggers.get();
         let pad = self.sample.get().map_or([false; 2], |s| motors(buttons(active), &s, &mut triggers));
         self.triggers.set(triggers);
@@ -211,10 +214,9 @@ impl VibrationTest {
             self.failed.set(false);
         }
         if self.failed.get() || !self.in_front() || self.ctl.upgrade().is_none_or(|c| c.busy.get()) {
-            return [0; 2];
+            return ([0; 2], false);
         }
-        let (levels, stored) = ((self.levels)(), stored_strength(active));
-        [0, 1].map(|i| if run[i] { strength(levels[i], stored[i]) } else { 0 })
+        strengths(run, (self.levels)(), stored_strength(active))
     }
 
     /// Brings the subscription, the texts and the motors in step with everything they depend on.
@@ -227,16 +229,16 @@ impl VibrationTest {
         }
         let active = self.active();
         let want = self.wanted(active.as_ref());
-        self.show(active.as_ref(), want);
+        self.show(active.as_ref(), want.0);
         if want != self.sent.get() {
             self.send(want);
         }
     }
 
     fn show(&self, active: Option<&Slot>, want: [u8; 2]) {
-        let (levels, stored, seen) = ((self.levels)(), stored_strength(active), buttons(active).map(|b| b.is_some()));
+        let (levels, seen) = ((self.levels)(), buttons(active).map(|b| b.is_some()));
         for (i, button) in ["LT", "RT"].into_iter().enumerate() {
-            self.rows[i].row.set_subtitle(&motor_text(button, seen[i], levels[i], stored[i]));
+            self.rows[i].row.set_subtitle(&motor_text(button, seen[i], levels[i]));
         }
         self.rows[2].row.set_subtitle(both_text(seen));
         let on = [want[0] > 0, want[1] > 0, want[0] > 0 && want[1] > 0];
@@ -246,7 +248,7 @@ impl VibrationTest {
     }
 
     /// Sends `want` unless a request is under way; its answer looks again at what is wanted.
-    fn send(self: &Rc<Self>, want: [u8; 2]) {
+    fn send(self: &Rc<Self>, want: ([u8; 2], bool)) {
         if self.waiting.get() {
             return;
         }
@@ -256,7 +258,8 @@ impl VibrationTest {
         let Some(ctl) = self.ctl.upgrade() else { return };
         self.waiting.set(true);
         self.sent.set(want);
-        let cmd = commands::with_device(commands::rumble_hold(want[0], want[1]), ctl.device_arg().as_deref());
+        let cmd =
+            commands::with_device(commands::rumble_hold(want.0[0], want.0[1], want.1), ctl.device_arg().as_deref());
         let rx = client::spawn_job(ctl.path.clone(), vec![cmd], true);
         let w = Rc::downgrade(self);
         glib::spawn_future_local(async move {
@@ -269,7 +272,7 @@ impl VibrationTest {
             let Some(t) = w.upgrade() else { return };
             t.waiting.set(false);
             // A failed stop is no news: the daemon stops the motors by itself.
-            if let (Some(Err(e)), true, Some(ctl)) = (&res, want != [0; 2], t.ctl.upgrade()) {
+            if let (Some(Err(e)), true, Some(ctl)) = (&res, want.0 != [0; 2], t.ctl.upgrade()) {
                 t.failed.set(true);
                 if matches!(e.code(), Some("bad_args" | "unknown_command")) {
                     ctl.toast("The running daemon is too old for this test. Update and restart it.");
@@ -278,7 +281,7 @@ impl VibrationTest {
                 }
             }
             t.update();
-            if !t.waiting.get() && t.sent.get() != [0; 2] {
+            if !t.waiting.get() && t.sent.get().0 != [0; 2] {
                 let w = Rc::downgrade(&t);
                 *t.repeat.borrow_mut() = Some(glib::timeout_add_local_once(REPEAT, move || {
                     if let Some(t) = w.upgrade() {
@@ -365,7 +368,7 @@ fn hold_button(name: &str, test: &Weak<VibrationTest>, i: usize) -> gtk::Button 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eightbitdo_proto::profile::Marker;
+    use eightbitdo_proto::profile::{Marker, Rumble};
 
     fn sample(lt: f64, rt: f64, keys: &[&str]) -> InputSample {
         InputSample { lt, rt, keys: macro_steps::keys_from_names(keys), ..Default::default() }
@@ -378,14 +381,27 @@ mod tests {
         for stored in 1..=5u8 {
             let s = Rumble::level_to_value(stored);
             for level in 0..=stored {
-                assert_eq!((f32::from(strength(level, s)) * s) as u8, 51 * level, "level {level}, stored {stored}");
+                let n = strength(level, s).unwrap();
+                assert_eq!((f32::from(n) * s) as u8, 51 * level, "level {level}, stored {stored}");
             }
             for level in stored + 1..=5 {
-                assert_eq!(strength(level, s), 255, "as strong as it gets");
+                assert_eq!(strength(level, s), None);
             }
         }
-        assert_eq!((0..=5).map(|l| strength(l, 1.0)).collect::<Vec<_>>(), [0, 51, 102, 153, 204, 255]);
-        assert_eq!(strength(0, 0.0), 0);
+        assert_eq!((0..=5).filter_map(|l| strength(l, 1.0)).collect::<Vec<_>>(), [0, 51, 102, 153, 204, 255]);
+        assert_eq!(strength(0, 0.0), Some(0));
+    }
+
+    /// Why: a level above the saved one, and a motor saved as off, are what somebody wants to try
+    /// first. But writes to the controller are only made for a motor that needs them.
+    #[test]
+    fn the_stored_levels_are_lifted_only_for_a_motor_that_needs_it() {
+        let stored = [0.4, 0.0];
+        assert_eq!(strengths([true, false], [2, 5], stored), ([255, 0], false));
+        assert_eq!(strengths([true, false], [4, 5], stored), ([204, 0], true));
+        assert_eq!(strengths([true, true], [1, 3], stored), ([51, 153], true), "both without the stored levels");
+        assert_eq!(strengths([false, true], [2, 0], stored), ([0, 0], false), "off is off");
+        assert_eq!(strengths([false, false], [5, 5], stored), ([0, 0], false));
     }
 
     /// Without an enabled record the controller multiplies with 1, whatever the record holds.
@@ -427,7 +443,7 @@ mod tests {
         let b = buttons(Some(&p));
         assert_eq!(b, [Some(Output::Rb), None]);
         assert_eq!(motors(b, &sample(0.0, 0.0, &["RB"]), &mut [false; 2]), [true, false]);
-        assert!(motor_text("RT", false, 1, 1.0).contains("RT is changed in the active profile"));
+        assert!(motor_text("RT", false, 1).contains("RT is changed in the active profile"));
 
         let mut p = model::default_slot(0);
         p.special.marker = Marker::ENABLED;
@@ -436,11 +452,9 @@ mod tests {
     }
 
     #[test]
-    fn the_page_says_when_a_motor_cannot_follow_the_slider() {
-        assert!(motor_text("LT", true, 0, 1.0).contains("does not run"));
-        assert!(motor_text("LT", true, 3, 0.0).contains("saved as off"));
-        assert!(motor_text("LT", true, 4, 0.4).contains("level 2"));
-        assert_eq!(motor_text("LT", true, 2, 0.4), "Hold LT, or the button here.");
+    fn the_page_says_how_to_run_a_motor_and_when_it_does_not() {
+        assert!(motor_text("LT", true, 0).contains("does not run"));
+        assert_eq!(motor_text("LT", true, 2), "Hold LT, or the button here.");
         assert!(both_text([true; 2]).contains("LT and RT together"));
         assert!(!both_text([true, false]).contains("RT"), "holding both cannot work then");
     }

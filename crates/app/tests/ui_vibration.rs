@@ -57,6 +57,7 @@ fn motors_run_only_while_held_and_in_front() {
             "right": [0.0, 0.0], "lt": lt, "rt": rt, "buttons": keys, "ms": 1});
         ask(&["mock", "input", &ev.to_string()]);
     };
+    let full = || ask(&["mock", "rumble"])["full"].as_array().unwrap().last().cloned().unwrap();
     let holds = || serde_json::from_value::<Vec<[u8; 2]>>(ask(&["mock", "rumble"])["holds"].clone()).unwrap();
     hold(0.0, 0.0, &[]);
     // Saved: left 2 of 5, right 5 of 5, triggers not swapped.
@@ -102,7 +103,14 @@ fn motors_run_only_while_held_and_in_front() {
     left.set_value(0.0);
     pump(300);
     assert_eq!((holds().last(), running()), (Some(&[0, 0]), 0), "level 0 is no motion");
+    // Above the saved level: the daemon has to lift it for as long as this runs, and only then.
+    assert_eq!(full(), json!(false));
+    left.set_value(4.0);
+    pump(300);
+    assert_eq!((holds().last(), full(), running()), (Some(&[204, 0]), json!(true), 1));
     left.set_value(2.0);
+    pump(300);
+    assert_eq!((holds().last(), full()), (Some(&[255, 0]), json!(false)));
     hold(1.0, 1.0, &[]);
     pump(300);
     assert_eq!((holds().last(), running()), (Some(&[255, 255]), 3));

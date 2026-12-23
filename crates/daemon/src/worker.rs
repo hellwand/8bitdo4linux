@@ -30,7 +30,7 @@ use crate::smooth::median;
 use crate::state::{CalibrationState, Connection, DeviceState, PROTOCOL, ProfilesSummary, State};
 use crate::uhid::UhidBattery;
 use eightbitdo_proto::commands::{CalTarget, rumble_report};
-use eightbitdo_proto::profile::Config;
+use eightbitdo_proto::profile::{Config, Rumble};
 
 /// Reads per sample, spacing between them, and spacing between samples.
 const READS_PER_SAMPLE: usize = 3;
@@ -78,6 +78,18 @@ struct Calibration {
     target: CalTarget,
     since: u64,
     deadline: Instant,
+}
+
+/// Vibration levels replaced by the highest ones in the working copy, for a `rumble hold --full`.
+#[derive(Debug, Clone, Copy)]
+struct Raised {
+    slot: usize,
+    /// What to put back.
+    saved: Rumble,
+}
+
+fn full(r: Rumble) -> Rumble {
+    Rumble { left: 1.0, right: 1.0, ..r }
 }
 
 pub enum Job {
@@ -170,6 +182,10 @@ struct Dev {
     calibration: Option<Calibration>,
     /// The motors run because of a `rumble hold`: stop them at this instant.
     rumble_until: Option<Instant>,
+    /// The levels are to be put back when the motors stop. They are nobody's settings: every other
+    /// operation, and so every commit, puts them back first, and `image` never shows them raised.
+    /// `rumble_until` is set for as long as this is.
+    raised: Option<Raised>,
     /// The controller's working copy has settings its flash does not have (see [`Op::SettingsTry`]).
     unsaved: bool,
     /// The last write broke off: the working copy may hold half of it. Until a write goes through,
@@ -208,6 +224,7 @@ impl Dev {
             next_poll: ready_at,
             calibration: None,
             rumble_until: None,
+            raised: None,
             unsaved: false,
             torn: false,
             commit_at: None,
@@ -295,12 +312,20 @@ impl Dev {
 
     /// Runs `op` over `t` (see [`Dev::exec`]) and updates the profile summary.
     fn run_op(&mut self, op: &Op, t: &mut dyn Transport, sink: &mut ops::Sink) -> Result<serde_json::Value, OpError> {
+        let next_poll = self.next_poll;
+        let (hold, raise) = match *op {
+            Op::RumbleHold { left, right, full } => (true, full && (left > 0 || right > 0)),
+            _ => (false, false),
+        };
+        let switched = |r: Raised| self.profiles.as_ref().is_some_and(|p| p.active.map(usize::from) != Some(r.slot));
         // Not into a write, nor into the commit that comes by itself: it blocks the worker for longer
         // than a hold lasts. A client that still holds goes on right after it.
-        if !matches!(op, Op::RumbleHold { .. }) {
-            self.stop_rumble(t);
+        if !hold || self.raised.is_some_and(|r| !raise || switched(r)) {
+            self.stop_rumble(t)?;
         }
-        let next_poll = self.next_poll;
+        if raise && self.raised.is_none() {
+            self.exec(|d| d.raise(t))?;
+        }
         let res = self.exec(|d| {
             let known = d.image.take();
             let t = &mut Traced { t, reached: Reached::Nothing };
@@ -322,7 +347,7 @@ impl Dev {
                 Ok(o) if !o.changed || matches!(op, Op::LedSet(_) | Op::ProfileActivate { .. }) => known,
                 _ => None,
             };
-            if let (Op::RumbleHold { left, right }, Ok(_)) = (op, &out) {
+            if let (Op::RumbleHold { left, right, .. }, Ok(_)) = (op, &out) {
                 d.rumble_until = (*left > 0 || *right > 0).then(|| Instant::now() + RUMBLE_HOLD);
             }
             // A failed write may still have changed the device; make watchers look again. A failed
@@ -347,19 +372,70 @@ impl Dev {
         });
         // Repeated several times a second and without a reply from the controller: it must not hold
         // off the active-slot read, or a switch on the controller goes unseen for as long as it runs.
-        if matches!(op, Op::RumbleHold { .. }) {
+        if hold {
             self.next_poll = next_poll;
         }
         res
     }
 
-    /// Ends a `rumble hold`.
-    fn stop_rumble(&mut self, t: &mut dyn Transport) {
+    /// Ends a `rumble hold`. It fails if the replaced levels could not be put back; nothing may be
+    /// committed then, and it is tried again later.
+    fn stop_rumble(&mut self, t: &mut dyn Transport) -> Result<(), OpError> {
         if self.rumble_until.take().is_some()
             && let Err(e) = t.send(&rumble_report(0, 0))
         {
             eprintln!("8bitdo4linux: {}: stopping the motors failed: {e}", self.id);
         }
+        let Some(r) = self.raised else { return Ok(()) };
+        let res = self.exec(|d| d.put_back(r, t));
+        if let Err(e) = &res {
+            eprintln!("8bitdo4linux: {}: putting the vibration levels back failed: {}", self.id, e.msg);
+            self.rumble_until = Some(Instant::now() + COMMIT_BACKOFF);
+        }
+        res
+    }
+
+    /// [`Dev::stop_rumble`] outside of an operation.
+    fn end_rumble(&mut self) {
+        match hidraw::open(&self.node) {
+            Ok(file) => _ = self.stop_rumble(&mut HidrawTransport(file)),
+            // The controller is gone, and stops by itself.
+            Err(_) => self.rumble_until = self.raised.map(|_| Instant::now() + COMMIT_BACKOFF),
+        }
+    }
+
+    /// Replaces the active profile's vibration levels by the highest ones in the working copy.
+    fn raise(&mut self, t: &mut dyn Transport) -> Result<(), OpError> {
+        let c = ops::read_rumble(t, self.image.as_ref())?;
+        self.note(&Outcome { active: Some(c.cur_slot), ..Outcome::default() });
+        self.image = Some(c.clone());
+        let slot = usize::from(c.cur_slot);
+        // Without a profile, or without levels in it, the controller does not reduce anything.
+        let Some(saved) = c.slots.get(slot).filter(|s| s.marker.is_enabled()).map(|s| s.rumble) else { return Ok(()) };
+        // Values that are no numbers could not be compared when they are put back.
+        let odd = saved.left.is_nan() || saved.right.is_nan();
+        if !saved.marker.is_enabled() || saved == full(saved) || odd {
+            return Ok(());
+        }
+        // Before the write: without its answer nobody knows whether it got there.
+        self.raised = Some(Raised { slot, saved });
+        self.rumble_until.get_or_insert(Instant::now() + RUMBLE_HOLD);
+        ops::write_rumble(t, &c, slot, full(saved))
+    }
+
+    fn put_back(&mut self, r: Raised, t: &mut dyn Transport) -> Result<(), OpError> {
+        let c = ops::read_rumble(t, self.image.as_ref())?;
+        // Else it was switched off in between, or somebody else wrote.
+        if c.slots[r.slot].rumble == full(r.saved) {
+            ops::write_rumble(t, &c, r.slot, r.saved)?;
+            // Switched with the profile button, which commits the whole working copy.
+            if usize::from(c.cur_slot) != r.slot && !self.torn {
+                self.unsaved = true;
+                self.commit_at = Some(Instant::now() + COMMIT_DELAY);
+            }
+        }
+        self.raised = None;
+        Ok(())
     }
 
     /// Keeps `unsaved`, `torn` and `commit_at` in step with an operation. Every commit stores the
@@ -478,6 +554,9 @@ pub struct Worker {
     devs: BTreeMap<String, Dev>,
     /// Per device id: settle time for its next link (grows when a query seems to drop the link).
     settle: BTreeMap<String, Duration>,
+    /// Levels to put back once their controller is there again: the link can be lost, or change to the
+    /// cable, without it being switched off.
+    raised: BTreeMap<String, Raised>,
     opts: Options,
     rescan_at: Option<Instant>,
     next_full_rescan: Instant,
@@ -500,6 +579,7 @@ pub fn spawn(hub: Arc<Hub>, opts: Options) -> std::io::Result<Handle> {
         netlink,
         devs: BTreeMap::new(),
         settle: BTreeMap::new(),
+        raised: BTreeMap::new(),
         opts,
         rescan_at: Some(Instant::now()),
         next_full_rescan: Instant::now() + FULL_RESCAN,
@@ -559,7 +639,7 @@ impl Worker {
                     .filter(|d| watched && d.profiles.is_some() && d.calibration.is_none())
                     .map(|d| d.next_poll.max(d.ready_at)),
             )
-            .chain(self.devs.values().filter_map(|d| d.rumble_until))
+            .chain(self.devs.values().filter_map(|d| d.rumble_until.map(|t| t.max(d.ready_at))))
             .chain(
                 self.devs
                     .values()
@@ -618,6 +698,7 @@ impl Worker {
                 }
                 Job::Op(job) => self.run_job(*job),
                 Job::Shutdown(done) => {
+                    self.devs.values_mut().filter(|d| d.rumble_until.is_some()).for_each(Dev::end_rumble);
                     self.devs.values_mut().filter(|d| d.savable()).for_each(Dev::commit);
                     self.publish();
                     let _ = done.send(());
@@ -675,7 +756,7 @@ impl Worker {
             *target = Some(c.target);
         }
         if matches!(op, Op::CalibrateStart(_) | Op::CalibrateSave(_)) {
-            d.stop_rumble(&mut t);
+            d.stop_rumble(&mut t)?;
             // Not a profile operation: no profile revision bump, session handling afterwards.
             let r = d.exec(|_| ops::run(&op, None, &mut t, &mut *job.progress)).map(|o| o.result);
             if r.is_ok() {
@@ -731,10 +812,18 @@ impl Worker {
                         eprintln!("8bitdo4linux: {id}: no input nodes held; queries may hang the dongle");
                     }
                     let settle = settle_for(&self.settle, &id);
-                    self.devs.insert(id.clone(), Dev::new(id, m, &info, settle));
+                    let mut d = Dev::new(id.clone(), m, &info, settle);
+                    self.adopt(&mut d);
+                    self.devs.insert(id, d);
                 }
             }
         }
+    }
+
+    /// A controller that is back may still have replaced levels.
+    fn adopt(&mut self, d: &mut Dev) {
+        d.raised = self.raised.remove(&d.id);
+        d.rumble_until = d.raised.map(|_| d.ready_at);
     }
 
     /// Gone: dropping the Dev closes its uhid fd, which destroys the virtual device, and ends
@@ -743,11 +832,14 @@ impl Worker {
     /// A known id on another hid device was gone in between (unseen when an operation blocked the
     /// worker): it starts over too, so its new input nodes are held before the first query.
     fn forget_missing(&mut self, found: &Found, now: Instant) {
-        let settle = &mut self.settle;
+        let (settle, raised) = (&mut self.settle, &mut self.raised);
         self.devs.retain(|id, d| {
             let keep = found.get(id).is_some_and(|(_, info)| info.sysdev == d.sysdev);
             if !keep {
                 eprintln!("8bitdo4linux: {id} disappeared");
+                if let Some(r) = d.raised {
+                    raised.insert(id.clone(), r);
+                }
                 if d.calibration.is_some() {
                     eprintln!("8bitdo4linux: {id}: calibration session ended (device gone), nothing saved");
                 }
@@ -775,12 +867,8 @@ impl Worker {
 
     fn stop_rumble_due(&mut self) {
         let now = Instant::now();
-        for d in self.devs.values_mut().filter(|d| d.rumble_until.is_some_and(|t| t <= now)) {
-            match hidraw::open(&d.node) {
-                Ok(file) => d.stop_rumble(&mut HidrawTransport(file)),
-                Err(_) => d.rumble_until = None, // the controller is gone, and stops by itself
-            }
-        }
+        let due = |d: &&mut Dev| d.rumble_until.is_some_and(|t| t <= now) && d.ready_at <= now;
+        self.devs.values_mut().filter(due).for_each(Dev::end_rumble);
     }
 
     fn sample_due(&mut self) {
@@ -928,7 +1016,7 @@ fn update_uhid(d: &mut Dev, percent: u8) {
 mod tests {
     use super::*;
     use crate::ops::tests::{Fake, IMG_02, commits};
-    use eightbitdo_proto::profile::LedEffect;
+    use eightbitdo_proto::profile::{LedEffect, Marker};
 
     /// A drop right after our query must lengthen the wait, or the controller would be switched
     /// off again on every power-on (seen with a query 0.3 s after linking).
@@ -1055,7 +1143,7 @@ mod tests {
         let mut d = test_dev();
         let next_poll = d.next_poll;
         let mut hold = |d: &mut Dev, left, right| {
-            d.run_op(&Op::RumbleHold { left, right }, &mut t, &mut |_, _, _| {}).unwrap();
+            d.run_op(&Op::RumbleHold { left, right, full: false }, &mut t, &mut |_, _, _| {}).unwrap();
         };
         hold(&mut d, 0, 9);
         let first = d.rumble_until.expect("a deadline");
@@ -1073,8 +1161,8 @@ mod tests {
         assert!(w.next_deadline() <= deadline, "the worker wakes up for it");
         let d = w.devs.get_mut("X").unwrap();
         t.0.clear();
-        d.stop_rumble(&mut t);
-        d.stop_rumble(&mut t);
+        d.stop_rumble(&mut t).unwrap();
+        d.stop_rumble(&mut t).unwrap();
         assert_eq!(t.0, [rumble_report(0, 0)]);
     }
 
@@ -1124,7 +1212,7 @@ mod tests {
     /// would stop the motors.
     #[test]
     fn a_hold_and_a_pending_commit_leave_each_other_alone() {
-        let hold = Op::RumbleHold { left: 9, right: 0 };
+        let hold = Op::RumbleHold { left: 9, right: 0, full: false };
         let mut d = test_dev();
         let mut f = Fake::new(IMG_02);
         d.run_op(&hold, &mut f, &mut |_, _, _| {}).unwrap();
@@ -1146,6 +1234,148 @@ mod tests {
         d.torn = true;
         d.run_op(&hold, &mut f, &mut |_, _, _| {}).unwrap();
         assert!(d.torn);
+    }
+
+    const FULL: Op = Op::RumbleHold { left: 204, right: 0, full: true };
+
+    /// A controller with profiles 0 (active; left 2 of 5, right off) and 1 saved.
+    fn weak() -> Fake {
+        let mut c = Config::from_slice(IMG_02).unwrap();
+        c.cur_slot = 0;
+        c.slots[0].rumble = Rumble { marker: Marker::ENABLED, left: 0.4, right: 0.0 };
+        c.slots[1] = c.slots[0].clone();
+        Fake::new(&c.to_bytes())
+    }
+
+    fn levels(image: &[u8]) -> (f32, f32) {
+        let r = Config::from_slice(image).unwrap().slots[0].rumble;
+        (r.left, r.right)
+    }
+
+    /// Why: a level above the saved one can only be felt if the controller has a higher one, and
+    /// nobody has asked to save that. It must be gone with the motors, however they stop.
+    #[test]
+    fn a_full_hold_lends_the_highest_level_and_puts_the_saved_one_back() {
+        let mut f = weak();
+        let mut d = test_dev();
+        let before = f.obj;
+        let op = |d: &mut Dev, f: &mut Fake, op: &Op| d.run_op(op, f, &mut |_, _, _| {}).unwrap();
+        op(&mut d, &mut f, &Op::ProfileList);
+        let rev = d.profiles.as_ref().unwrap().rev;
+        op(&mut d, &mut f, &FULL);
+        assert_eq!((levels(&f.obj), levels(&f.flash)), ((1.0, 1.0), (0.4, 0.0)));
+        assert_eq!(f.sent.last(), Some(&rumble_report(204, 0)), "only then the motor");
+        f.sent.clear();
+        op(&mut d, &mut f, &FULL);
+        assert_eq!(f.sent, [rumble_report(204, 0)], "a repeat writes nothing");
+        assert!(!d.unsaved && d.commit_at.is_none(), "nothing to save");
+        assert_eq!(d.profiles.as_ref().unwrap().rev, rev, "nothing to read again either");
+        // Released; a level the saved one reaches; not repeated any more (a crash of the app).
+        op(&mut d, &mut f, &Op::RumbleHold { left: 0, right: 0, full: false });
+        assert!(f.obj == before && d.rumble_until.is_none());
+        op(&mut d, &mut f, &FULL);
+        op(&mut d, &mut f, &Op::RumbleHold { left: 9, right: 0, full: false });
+        assert_eq!((f.obj == before, f.sent.last()), (true, Some(&rumble_report(9, 0))));
+        op(&mut d, &mut f, &FULL);
+        assert!(d.rumble_until.is_some(), "the worker comes back for it");
+        d.stop_rumble(&mut f).unwrap();
+        assert_eq!((f.obj == before, commits(&f)), (true, 0));
+        // An empty profile record reduces nothing: there is nothing to replace.
+        let mut c = Config::from_slice(&before).unwrap();
+        c.slots[0].rumble.marker = Marker::NOT_ENABLED;
+        let (mut d, mut f) = (test_dev(), Fake::new(&c.to_bytes()));
+        op(&mut d, &mut f, &FULL);
+        assert!(f.obj == f.flash && d.raised.is_none());
+    }
+
+    /// Why: every commit stores the whole working copy, whoever asks for it: a color tried out just
+    /// before, another page, the last client leaving.
+    #[test]
+    fn a_lent_level_is_never_committed() {
+        for op in [
+            Op::SettingsCommit,
+            Op::SettingsSet(0, serde_json::json!({"hotwheel": {"speed": 3}})),
+            Op::ProfileDelete(1),
+            Op::ProfileActivate { slot: Some(1), persist: true },
+        ] {
+            let (mut d, mut f) = (test_dev(), weak());
+            d.run_op(&speed(4, false), &mut f, &mut |_, _, _| {}).unwrap();
+            let due = d.commit_at;
+            d.run_op(&FULL, &mut f, &mut |_, _, _| {}).unwrap();
+            assert!(due.is_some() && d.commit_at == due && levels(&f.obj) == (1.0, 1.0));
+            d.run_op(&op, &mut f, &mut |_, _, _| {}).unwrap();
+            assert_eq!((commits(&f), levels(&f.flash), levels(&f.obj)), (1, (0.4, 0.0), (0.4, 0.0)), "{op:?}");
+        }
+        // Saving a level while it is felt: that one, not the lent one.
+        let (mut d, mut f) = (test_dev(), weak());
+        d.run_op(&FULL, &mut f, &mut |_, _, _| {}).unwrap();
+        let save = Op::SettingsSet(0, serde_json::json!({"rumble": {"left": 0.8}}));
+        d.run_op(&save, &mut f, &mut |_, _, _| {}).unwrap();
+        assert_eq!((levels(&f.flash), d.unsaved), ((0.8, 0.0), false));
+    }
+
+    /// Why: if it cannot be put back, a commit would make it permanent. Neither is it given up.
+    #[test]
+    fn nothing_is_committed_while_a_level_cannot_be_put_back() {
+        let write = {
+            let (mut d, mut f) = (test_dev(), weak());
+            d.run_op(&FULL, &mut f, &mut |_, _, _| {}).unwrap();
+            f.sent.iter().position(|r| r[2] == 0x01).unwrap()
+        };
+        // Also when only the answer to the raising is missing.
+        for answers in [write, write + 1, usize::MAX] {
+            let (mut d, mut f) = (test_dev(), weak());
+            f.answers_left = Some(answers);
+            let r = d.run_op(&FULL, &mut f, &mut |_, _, _| {});
+            assert_eq!(r.is_ok(), answers == usize::MAX);
+            assert!(d.raised.is_some() && d.rumble_until.is_some());
+            f.answers_left = Some(0);
+            d.unsaved = true;
+            d.run_op(&Op::SettingsCommit, &mut f, &mut |_, _, _| {}).unwrap_err();
+            assert!(d.unsaved && d.raised.is_some() && d.rumble_until.is_some(), "tried again later");
+            assert_eq!(commits(&f), 0);
+            f.answers_left = None;
+            d.run_op(&Op::SettingsCommit, &mut f, &mut |_, _, _| {}).unwrap();
+            assert_eq!((commits(&f), levels(&f.flash), d.raised.is_none()), (1, (0.4, 0.0), true));
+        }
+    }
+
+    /// Why: the profile button of the controller commits the whole working copy by itself.
+    #[test]
+    fn a_level_committed_by_the_profile_button_is_put_right() {
+        let (mut d, mut f) = (test_dev(), weak());
+        d.run_op(&Op::ProfileList, &mut f, &mut |_, _, _| {}).unwrap();
+        d.run_op(&FULL, &mut f, &mut |_, _, _| {}).unwrap();
+        f.obj[18] = 1;
+        f.flash = f.obj;
+        d.polled(Ok(Outcome { active: Some(1), ..Outcome::default() }), Instant::now());
+        d.run_op(&FULL, &mut f, &mut |_, _, _| {}).unwrap();
+        assert_eq!((levels(&f.obj), d.raised.unwrap().slot), ((0.4, 0.0), 1), "the new profile is lent it instead");
+        assert!(d.unsaved && d.commit_due(Instant::now() + COMMIT_DELAY));
+        d.run_op(&Op::SettingsCommit, &mut f, &mut |_, _, _| {}).unwrap();
+        let c = Config::from_slice(&f.flash).unwrap();
+        assert_eq!((levels(&f.flash), c.slots[1].rumble.left), ((0.4, 0.0), 0.4));
+    }
+
+    /// Why: the link can be lost without the controller being switched off, e.g. when the cable is
+    /// plugged in: its working copy still has the level. Switched off, it has forgotten it.
+    #[test]
+    fn a_lent_level_is_remembered_when_the_link_is_lost() {
+        let mut f = weak();
+        let mut d = test_dev();
+        d.run_op(&FULL, &mut f, &mut |_, _, _| {}).unwrap();
+        let mut w = test_worker();
+        w.devs.insert("X".into(), d);
+        w.forget_missing(&BTreeMap::new(), Instant::now());
+        for off in [false, true] {
+            let mut d = test_dev();
+            w.adopt(&mut d);
+            assert!(d.raised.is_some() && d.rumble_until == Some(d.ready_at));
+            w.raised.insert("X".into(), d.raised.unwrap());
+            f.sent.clear();
+            d.stop_rumble(&mut f).unwrap();
+            assert_eq!((levels(&f.obj), f.sent.iter().any(|r| r[2] == 0x01)), ((0.4, 0.0), !off));
+        }
     }
 
     /// Why: writes are planned against the working copy. "Nothing to write" would be reported as
@@ -1334,7 +1564,7 @@ mod tests {
     #[test]
     fn calibration_session_refuses_everything_but_save_and_abort() {
         let d = calibrating_dev();
-        let hold = Op::RumbleHold { left: 1, right: 1 };
+        let hold = Op::RumbleHold { left: 1, right: 1, full: false };
         for op in [Op::ProfileList, Op::LedGet, Op::CalibrateStart(CalTarget::Sticks), Op::Reset, hold] {
             assert_eq!(d.gate(&op).unwrap_err().code, "device_busy", "{op:?}");
         }
@@ -1367,6 +1597,7 @@ mod tests {
             netlink: None,
             devs: BTreeMap::new(),
             settle: BTreeMap::new(),
+            raised: BTreeMap::new(),
             opts: Options { uhid: false },
             rescan_at: None,
             next_full_rescan: Instant::now() + FULL_RESCAN,

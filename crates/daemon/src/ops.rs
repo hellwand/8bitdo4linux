@@ -14,8 +14,8 @@ use eightbitdo_proto::commands::{self, CalTarget, ObjectReader, Request};
 use eightbitdo_proto::macros::{self, MacroUpload, steps_from_wire};
 use eightbitdo_proto::plan::{self, Diff, PlanKind};
 use eightbitdo_proto::profile::{
-    Config, GamepadMode, LedEffect, MACROS_PER_SLOT, MacroRecord, Marker, OBJECT_LEN, RecordKind, SLOT_COUNT, Slot,
-    slot_marker_offset,
+    Config, GamepadMode, LedEffect, MACROS_PER_SLOT, MacroRecord, Marker, OBJECT_LEN, RecordKind, Rumble, SLOT_COUNT,
+    Slot, slot_marker_offset,
 };
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use serde_json::{Value, json};
@@ -168,9 +168,14 @@ pub enum Op {
     },
     /// Runs the motors for as long as it is repeated; the worker stops them if it is not (see
     /// `worker::RUMBLE_HOLD`). Returns at once.
+    ///
+    /// `full`: as if the active profile had both motors saved at the highest level. The controller
+    /// multiplies with the saved levels, so the worker replaces them in its working copy, never in
+    /// its flash, until the motors stop (see `worker::Dev::raise`).
     RumbleHold {
         left: u8,
         right: u8,
+        full: bool,
     },
     /// Starts a calibration session (the worker keeps it, see `worker::Dev::calibration`).
     CalibrateStart(CalTarget),
@@ -325,8 +330,9 @@ pub fn parse(args: &[String]) -> Result<Option<Op>, OpError> {
             Op::RumbleTest { left: num_arg("left (0-255)", a[2])?, right: num_arg("right (0-255)", a[3])?, ms }
         }
         ["rumble", "hold", ..] => {
-            arity(4)?;
-            Op::RumbleHold { left: num_arg("left (0-255)", a[2])?, right: num_arg("right (0-255)", a[3])? }
+            let full = a.last() == Some(&"--full");
+            arity(4 + usize::from(full))?;
+            Op::RumbleHold { left: num_arg("left (0-255)", a[2])?, right: num_arg("right (0-255)", a[3])?, full }
         }
         ["calibrate", "start", ..] => {
             arity(3)?;
@@ -690,6 +696,34 @@ fn settings_set_quick(
     Ok(Some(Outcome { result, config: Some(after), changed: true, uncommitted: !commit, ..Outcome::default() }))
 }
 
+/// `known` with the header and the vibration levels of all slots as the controller has them now.
+pub fn read_rumble(t: &mut dyn Transport, known: Option<&Config>) -> Result<Config, OpError> {
+    let sink: &mut Sink = &mut |_, _, _| {};
+    let Some(known) = known else { return read_config(t, "read", sink) };
+    let mut ranges = vec![(0, 20)];
+    ranges.extend((0..SLOT_COUNT).map(|n| (RecordKind::Rumble.offset(n), RecordKind::Rumble.size())));
+    read_parts(t, known, &ranges, "read", sink)
+}
+
+/// Changes the vibration levels of slot `n` in the controller's working copy only. `old`: what
+/// [`read_rumble`] has just returned.
+pub fn write_rumble(t: &mut dyn Transport, old: &Config, n: usize, rumble: Rumble) -> Result<(), OpError> {
+    let sink: &mut Sink = &mut |_, _, _| {};
+    let mut new = old.clone();
+    new.slots[n].rumble = rumble;
+    let mut p = plan::write_plan(old, &new);
+    if p.kind != PlanKind::Partial {
+        return Err(OpError { code: "internal", msg: "the vibration levels are no partial write".into() });
+    }
+    // The plan ends with commit, leave.
+    p.steps.remove(p.steps.len() - 2);
+    execute(t, &p.steps, "write", sink)?;
+    if read_rumble(t, Some(&new))?.slots[n].rumble != rumble {
+        return Err(OpError::device("the controller did not take over the vibration levels"));
+    }
+    Ok(())
+}
+
 fn delete_slot(s: &mut Slot) {
     // Like the app's clearConfigWith: markers of all records but motion and LED go to 0.
     s.marker = Marker::DELETED;
@@ -821,7 +855,7 @@ pub fn run(op: &Op, known: Option<&Config>, t: &mut dyn Transport, sink: &mut Si
             t.send(&commands::rumble_report(0, 0))?;
             Ok(Outcome { result: json!({"left": left, "right": right, "ms": ms}), ..Outcome::default() })
         }
-        Op::RumbleHold { left, right } => {
+        Op::RumbleHold { left, right, .. } => {
             t.send(&commands::rumble_report(*left, *right))?;
             Ok(Outcome { result: json!({"left": left, "right": right}), ..Outcome::default() })
         }

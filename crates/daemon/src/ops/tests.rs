@@ -487,7 +487,9 @@ fn parse_accepts_the_contract_shapes_and_rejects_bad_ones() {
         parse(&args(&["rumble", "test", "1", "2", "300"])).unwrap(),
         Some(Op::RumbleTest { left: 1, right: 2, ms: 300 })
     );
-    assert_eq!(parse(&args(&["rumble", "hold", "255", "0"])).unwrap(), Some(Op::RumbleHold { left: 255, right: 0 }));
+    for (a, full) in [(&["rumble", "hold", "255", "0"][..], false), (&["rumble", "hold", "255", "0", "--full"], true)] {
+        assert_eq!(parse(&args(a)).unwrap(), Some(Op::RumbleHold { left: 255, right: 0, full }));
+    }
     assert_eq!(parse(&args(&["status"])).unwrap(), None);
     for bad in [
         vec!["profile", "get", "3"],
