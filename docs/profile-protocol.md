@@ -43,7 +43,8 @@ Swap 0x8000000 are known values). Unknown masks and bits are preserved
 (`Output::Other`).
 
 With 0x100 the left stick only presses D-pad directions, from about half way, and the D-pad moves the left stick
-fully; what is mapped to the D-pad and its macros do nothing meanwhile [V code, firmware 1.10; not tried by us].
+fully; the functions and macros of the four D-pad buttons do nothing meanwhile. Another button mapped to a D-pad
+direction still presses it [V code, firmware 1.10; not tried by us].
 The vendor app switches 0x10, 0x1 and 0x2 off with it, and it off with those. The triggers have no vibration of their
 own: rumble drives two motors only, and the X-input vibration range has no effect either [V code].
 
