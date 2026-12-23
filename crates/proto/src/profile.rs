@@ -57,7 +57,7 @@ macro_rules! raw_enum {
                 match v { $($val => Self::$var,)+ _ => Self::Other(v) }
             }
             /// The raw value written to the device.
-            pub fn raw(self) -> $ty {
+            pub const fn raw(self) -> $ty {
                 match self { $(Self::$var => $val,)+ Self::Other(v) => v }
             }
         }
@@ -79,9 +79,9 @@ raw_enum! {
     /// Output mask of a mapping entry (what a physical input is mapped to). [V values from
     /// `BasicAdvanceUIData.cs`; names follow the app]. `0` disables the input.
     ///
-    /// **[?]** The app calls `0x1000` "B" and `0x2000` "A"; whether that is the Xbox or the
-    /// Nintendo position naming is unproven (one evdev test would settle it). The factory
-    /// default maps entry 0 ("A") to 0x1000, the GTA preset to 0x2000.
+    /// The names are the ones printed on the controller: `0x2000` comes out as A, `0x1000` as B,
+    /// `0x10` as X, `0x20` as Y, in mappings and in macro steps [V, evdev]. (The vendor app's
+    /// table for deleted profiles has them crossed.)
     /// **[?]** Turbo and Swap targets: values are known, firmware behaviour is not.
     Output: u32 {
         Disabled = 0,

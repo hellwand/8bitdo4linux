@@ -26,7 +26,11 @@ pub struct MacroStep {
     pub ms: u16,
     /// Pressed buttons: low 16 bits of the output masks (see [`Output`]).
     pub keys: u16,
-    /// Analog triggers, X-input: high byte LT, low byte RT.
+    /// Analog trigger. The firmware (1.10, over the dongle) plays the high byte as RT and ignores
+    /// the low byte; there is none for LT. The key bits of LT and RT press them fully [V, evdev].
+    ///
+    /// The vendor app writes LT to the high and RT to the low byte. [`MacroFile::parse_ini`] turns
+    /// that into key bits, so that its files play as they were meant.
     pub trigger: u16,
     /// Left stick: low byte X, high byte Y, centre 0x7F7F.
     pub left_joy: u16,
@@ -34,7 +38,23 @@ pub struct MacroStep {
     pub right_joy: u16,
 }
 
+const LT_KEY: u16 = Output::Lt.raw() as u16;
+const RT_KEY: u16 = Output::Rt.raw() as u16;
+
 impl MacroStep {
+    /// A step of the vendor app's file, with the triggers as key bits.
+    fn file_triggers_as_keys(mut self) -> MacroStep {
+        self.keys |=
+            if self.trigger >> 8 != 0 { LT_KEY } else { 0 } | if self.trigger & 0xFF != 0 { RT_KEY } else { 0 };
+        self.trigger = 0;
+        self
+    }
+    /// The opposite for a step from the controller, where the high byte is RT.
+    fn played_trigger_as_key(mut self) -> MacroStep {
+        self.keys |= if self.trigger >> 8 != 0 { RT_KEY } else { 0 };
+        self.trigger = 0;
+        self
+    }
     fn read(b: &[u8]) -> MacroStep {
         let w = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
         MacroStep { ms: w(0), keys: w(2), trigger: w(4), left_joy: w(6), right_joy: w(8) }
@@ -98,7 +118,7 @@ impl MacroFile {
                 .as_chunks::<STEP_LEN>()
                 .0
                 .iter()
-                .map(|c| MacroStep::read(c))
+                .map(|c| MacroStep::read(c).file_triggers_as_keys())
                 .collect(),
         })
     }
@@ -111,7 +131,7 @@ impl MacroFile {
         out.extend_from_slice(&self.cycles.to_le_bytes());
         out.extend_from_slice(&self.interval_ms.to_le_bytes());
         for s in &self.steps {
-            s.write(&mut out);
+            s.played_trigger_as_key().write(&mut out);
         }
         out.resize(INI_LEN, 0);
         out
@@ -237,4 +257,27 @@ pub fn read_plan(mode: GamepadMode, slot: u8, index: u8, max_steps: u16) -> Plan
     steps.extend(commands::macro_read(mode, slot, index, max_steps));
     steps.push(commands::leave_config());
     Plan { kind: crate::plan::PlanKind::Macro, steps }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn one(keys: u16, trigger: u16) -> MacroFile {
+        let step = MacroStep { ms: 100, keys, trigger, left_joy: 0x7F7F, right_joy: 0x7F7F };
+        MacroFile { cycles: 1, interval_ms: 0, steps: vec![step] }
+    }
+
+    /// Why: the vendor app writes LT as 0xFF00, which the controller plays as RT (measured). Its
+    /// files must play the trigger their author recorded.
+    #[test]
+    fn triggers_of_vendor_files_become_the_key_bits_the_controller_plays() {
+        for (vendor, keys) in [(0xFF00, 0x4000), (0x00FF, 0x8000), (0xFFFF, 0xC000), (0, 0)] {
+            let mut ini = one(0, 0).to_ini();
+            ini[16..18].copy_from_slice(&u16::to_le_bytes(vendor));
+            assert_eq!(MacroFile::parse_ini(&ini).unwrap(), one(keys, 0), "{vendor:#x}");
+        }
+        // A macro from the controller with RT in the high byte still is RT after export and import.
+        assert_eq!(MacroFile::parse_ini(&one(0, 0xFF00).to_ini()).unwrap(), one(0x8000, 0));
+    }
 }

@@ -132,14 +132,14 @@ calibration lives on the second chip and is not touched. Result:
 
 ## Open points
 
-1. A/B and X/Y naming of the output masks (0x1000 "B", 0x2000 "A") is the app's naming; one evdev test settles it. [?]
-   The desktop app shows the vendor's factory table (button A sends code "B", and so on) as identity:
-   it displays code "B" as "A", "A" as "B", "Y" as "X" and "X" as "Y", so an untouched profile reads
-   "A acts as A". The raw names stay in the JSON of the socket commands. If the evdev test shows the
-   masks are named correctly, only `output_label` in `crates/app/src/model.rs` changes. Turbo targets and the
-   P1..P4 to paddle pairing (P1 = right back paddle, P2 = left, P3 = L4, P4 = R4) are untested.
+1. A/B and X/Y naming of the output masks: settled by an evdev test, the names are the printed ones (0x2000 A, 0x1000 B, 0x10 X, 0x20 Y). [V]
+   The vendor app's table for deleted profiles has them crossed. Turbo targets are untested. P3 is L4
+   and P4 is R4. [V]
 2. `07 00/01`, `14`: whether they only bracket/select or change device state. [H]
-3. Macro upload was never captured: erase/write wrapping, ack format of `03 01`, padding byte. [H]
+3. Macros: upload, read-back, playback and delete work on the controller (firmware 1.10, dongle). [V]
+   Step field `trigger`: the high byte is RT, the low byte does nothing, LT has none; the key bits
+   0x4000 (LT) and 0x8000 (RT) press them. The vendor app writes LT high and RT low. A macro is bound
+   to the button itself and replaces its mapping. After the last step everything is released. [V]
 4. Feature bits other than 0x1, 0x8, 0x80 are unconfirmed; Turbo/Swap output values are untested. [H]
 5. Whether the LED effect is per slot or global; `20 01` reply semantics (byte 18 vs byte 6). [?]
 6. Partial writes outside the app's 12 writer shapes (e.g. a whole mapping record) are not used on purpose; the device was only tested with the app's shapes.

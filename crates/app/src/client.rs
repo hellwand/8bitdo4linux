@@ -529,7 +529,7 @@ mod tests {
         let f = parse_line(
             r#"{"event":"input","device":"A","connected":true,"left":[0.5,-1.0],"right":[0.0,0.012],"lt":0.2,"rt":1.0,"buttons":["A","Home"],"ms":77}"#,
         );
-        let want = InputSample { left: [0.5, -1.0], right: [0.0, 0.012], lt: 0.2, rt: 1.0, keys: 0x1000, ms: 77 };
+        let want = InputSample { left: [0.5, -1.0], right: [0.0, 0.012], lt: 0.2, rt: 1.0, keys: 0x2000, ms: 77 };
         assert_eq!(f.unwrap(), Frame::Input(Some(want)));
         assert_eq!(parse_line(r#"{"event":"input","device":"A","connected":false}"#).unwrap(), Frame::Input(None));
     }

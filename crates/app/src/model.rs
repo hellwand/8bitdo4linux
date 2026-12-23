@@ -38,10 +38,10 @@ pub fn button_label(b: Button) -> &'static str {
 /// of unknown firmware behaviour (Swap, Bluetooth connect) are not offered; they still display if
 /// already set.
 pub const OUTPUT_CHOICES: &[Output] = &[
-    Output::B, // shown as "A", see output_label
     Output::A,
-    Output::Y,
+    Output::B,
     Output::X,
+    Output::Y,
     Output::Lb,
     Output::Rb,
     Output::Lt,
@@ -76,10 +76,10 @@ pub const OUTPUT_CHOICES: &[Output] = &[
 
 /// Buttons that may start a macro or enable motion control (the vendor app's list).
 pub const TRIGGER_CHOICES: &[Output] = &[
-    Output::B, // shown as "A"
     Output::A,
-    Output::Y,
+    Output::B,
     Output::X,
+    Output::Y,
     Output::Up,
     Output::Down,
     Output::Left,
@@ -100,17 +100,14 @@ pub const TRIGGER_CHOICES: &[Output] = &[
 
 /// Label of any output, including values without a name.
 ///
-/// The vendor's output codes for the face buttons are crossed relative to the button names: its
-/// own factory table maps the bottom button (A) to the code it calls "B" (0x1000) and so on. So
-/// the codes are shown by the position they stand for: code "B" is shown as "A", "A" as "B", "Y"
-/// as "X" and "X" as "Y", which makes the factory table read as identity. The raw names stay in
-/// the JSON sent to the daemon.
+/// The codes mean what their names say (measured on the controller: code `A`, 0x2000, comes out as
+/// A). The vendor app's table for deleted profiles has them crossed; do not follow it.
 pub fn output_label(o: Output) -> String {
     match o {
-        Output::B => "A".into(),
-        Output::A => "B".into(),
-        Output::Y => "X".into(),
-        Output::X => "Y".into(),
+        Output::A => "A".into(),
+        Output::B => "B".into(),
+        Output::X => "X".into(),
+        Output::Y => "Y".into(),
         Output::Lb => "Left bumper (LB)".into(),
         Output::Rb => "Right bumper (RB)".into(),
         Output::Lt => "Left trigger (LT)".into(),
@@ -197,16 +194,15 @@ pub const BUTTON_GROUPS: &[(&str, &[Button])] = &[
     ("Extra buttons", &[Button::P1, Button::P2, Button::P3, Button::P4]),
 ];
 
-/// Factory mapping of an input: the four face buttons are crossed in the vendor's code names
-/// (A -> output B ...), the rest map to themselves, and the extra buttons (P1..P4) do nothing
+/// Factory mapping of an input: every button is itself, and the extra buttons (P1..P4) do nothing
 /// (seen on a factory-fresh controller; on the hardware, with no profile active, P1, P2, L4 and R4
 /// send no input at all).
 pub fn default_output(b: Button) -> Output {
     match b {
-        Button::A => Output::B,
-        Button::B => Output::A,
-        Button::X => Output::Y,
-        Button::Y => Output::X,
+        Button::A => Output::A,
+        Button::B => Output::B,
+        Button::X => Output::X,
+        Button::Y => Output::Y,
         Button::Lb => Output::Lb,
         Button::Rb => Output::Rb,
         Button::Lt => Output::Lt,
@@ -226,6 +222,24 @@ pub fn default_output(b: Button) -> Output {
         Button::P3 => Output::Disabled,
         Button::P4 => Output::Disabled,
     }
+}
+
+/// The macro that pressing `b` plays; it replaces what the button is mapped to. Macros are bound to
+/// the button itself, not to its mapping.
+pub fn macro_on(s: &Slot, b: Button) -> Option<String> {
+    let code = match b {
+        Button::P1 => Output::P1,
+        Button::P2 => Output::P2,
+        Button::P3 => Output::P3,
+        Button::P4 => Output::P4,
+        b => default_output(b),
+    };
+    used_macros(s).into_iter().find(|(_, r)| r.key_map == code).map(|(i, r)| macro_title(i, r))
+}
+
+/// Name of a macro, or "Macro N".
+pub fn macro_title(index: usize, r: &eightbitdo_proto::profile::MacroRecord) -> String {
+    r.name.text().filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Macro {}", index + 1))
 }
 
 /// What "no profile active" is called everywhere: the controller then runs its factory settings.
@@ -596,12 +610,21 @@ mod tests {
         Config::from_slice(include_bytes!("../../proto/tests/fixtures/img_17_R_972.bin")).unwrap().slots[0].clone()
     }
 
-    /// A screen reader hears the same names the list shows: the crossed face-button codes are
-    /// spoken by position (factory B acts as B), never by their raw vendor names.
+    /// Why: the face buttons were once crossed here (A was written as B). Profiles made by the app
+    /// then swapped A with B and X with Y in games. The codes were measured on the controller.
+    #[test]
+    fn face_buttons_are_not_crossed() {
+        for (b, code) in [(Button::A, 0x2000), (Button::B, 0x1000), (Button::X, 0x10), (Button::Y, 0x20)] {
+            assert_eq!(default_output(b).raw(), code);
+            assert_eq!(output_label(default_output(b)), button_short(b));
+        }
+    }
+
+    /// A screen reader hears the same names the list shows.
     #[test]
     fn selection_description_uses_the_shown_labels() {
         assert_eq!(selection_description(Some((Button::B, default_output(Button::B)))), "Selected: B, acts as B");
-        assert_eq!(selection_description(Some((Button::B, Output::B))), "Selected: B, acts as A");
+        assert_eq!(selection_description(Some((Button::B, Output::A))), "Selected: B, acts as A");
         assert!(selection_description(None).starts_with("No button selected"));
     }
 
@@ -829,7 +852,7 @@ mod tests {
         let s = default_slot(1);
         assert!(s.marker.is_enabled() && s.map.marker.is_enabled() && s.sticks.marker.is_enabled());
         assert_eq!(s.name.text().as_deref(), Some("Profile 2"));
-        assert_eq!(s.map.get(Button::A), Output::B);
+        assert_eq!(s.map.get(Button::A), Output::A);
         assert_eq!(s.sticks.left_end, 128);
         assert_eq!(s.triggers.lt_end, 255);
         assert!(!s.motion.enabled());

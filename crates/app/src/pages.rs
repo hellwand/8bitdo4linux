@@ -635,6 +635,15 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
         });
         bin.add_controller(keys);
     }
+    // A macro replaces what its button is mapped to, which the dropdown alone would hide.
+    let rows: Vec<adw::ComboRow> = choices.iter().map(|c| c.row.clone()).collect();
+    ctl.listeners.borrow_mut().push(Box::new(move |ctl| {
+        let prof = ctl.profile.borrow();
+        for (i, r) in rows.iter().enumerate() {
+            let name = prof.as_ref().and_then(|p| model::macro_on(p, Button::ALL[i]));
+            r.set_subtitle(&name.map_or(String::new(), |n| format!("Plays macro \"{n}\" instead")));
+        }
+    }));
     for (i, c) in choices.iter().enumerate() {
         let b = Button::ALL[i];
         let (st1, page1, refresh1) = (st.clone(), page.clone(), refresh_all.clone());
@@ -2077,7 +2086,7 @@ fn macros(ctl: &Rc<Ctl>) -> gtk::Widget {
         let used = prof.as_ref().map(model::used_macros).unwrap_or_default();
         empty.set_visible(used.is_empty());
         for (i, r) in used {
-            let name = r.name.text().filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Macro {}", i + 1));
+            let name = model::macro_title(i, r);
             let row = plain_row(
                 &name,
                 &format!(

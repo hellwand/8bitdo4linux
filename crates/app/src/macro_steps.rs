@@ -1,8 +1,7 @@
 //! Macro steps as the editor shows them, and recording them from the live input. No GTK.
 //!
 //! A step holds a set of buttons, both triggers and both stick positions for a time. The codes are
-//! the ones of the profile's output masks (see [`model::output_label`] for the crossed face
-//! buttons); over the dongle and the cable the triggers have their own field.
+//! the ones of the profile's output masks, for the triggers too (see [`MacroStep::trigger`]).
 
 use crate::client::InputSample;
 use crate::model;
@@ -15,10 +14,10 @@ pub const CENTRE: u16 = 0x7F7F;
 /// The buttons a step can hold down, in the order of the editor, with the name the daemon's live
 /// input uses.
 pub const KEYS: [(Output, &str); 14] = [
-    (Output::B, "A"),
-    (Output::A, "B"),
-    (Output::Y, "X"),
-    (Output::X, "Y"),
+    (Output::A, "A"),
+    (Output::B, "B"),
+    (Output::X, "X"),
+    (Output::Y, "Y"),
     (Output::Lb, "LB"),
     (Output::Rb, "RB"),
     (Output::L3, "L3"),
@@ -58,15 +57,16 @@ pub fn idle_step(ms: u16) -> MacroStep {
     MacroStep { ms, keys: 0, trigger: 0, left_joy: CENTRE, right_joy: CENTRE }
 }
 
-/// LT and RT of a step (0..=255); the two key bits are how the other modes store them.
-pub fn triggers(s: &MacroStep) -> (u8, u8) {
-    let or_key = |v: u8, o: Output| if s.keys & key_bit(o) != 0 { 255 } else { v };
-    (or_key((s.trigger >> 8) as u8, Output::Lt), or_key(s.trigger as u8, Output::Rt))
+/// Whether the controller presses LT and RT in this step.
+pub fn triggers(s: &MacroStep) -> (bool, bool) {
+    (s.keys & key_bit(Output::Lt) != 0, s.keys & key_bit(Output::Rt) != 0 || s.trigger >> 8 != 0)
 }
 
-pub fn set_triggers(s: &mut MacroStep, lt: u8, rt: u8) {
-    s.trigger = u16::from(lt) << 8 | u16::from(rt);
-    s.keys &= !(key_bit(Output::Lt) | key_bit(Output::Rt));
+/// Sets both as key bits: the analog field cannot press LT.
+pub fn set_triggers(s: &mut MacroStep, lt: bool, rt: bool) {
+    let bit = |on: bool, o: Output| if on { key_bit(o) } else { 0 };
+    s.trigger = 0;
+    s.keys = s.keys & !(key_bit(Output::Lt) | key_bit(Output::Rt)) | bit(lt, Output::Lt) | bit(rt, Output::Rt);
 }
 
 /// Position in [`DIRECTIONS`], or `None` for one in between (recorded by the vendor app).
@@ -78,7 +78,7 @@ pub fn direction_index(joy: u16) -> Option<usize> {
 pub fn describe(s: &MacroStep) -> String {
     let mut held: Vec<&str> = KEYS.iter().filter(|(o, _)| s.keys & key_bit(*o) != 0).map(|(_, n)| *n).collect();
     let (lt, rt) = triggers(s);
-    held.extend([(lt, "LT"), (rt, "RT")].iter().filter(|(v, _)| *v > 0).map(|(_, n)| *n));
+    held.extend([(lt, "LT"), (rt, "RT")].iter().filter(|(v, _)| *v).map(|(_, n)| *n));
     let mut parts = Vec::new();
     if !held.is_empty() {
         parts.push(held.join(" + "));
@@ -107,7 +107,7 @@ pub fn trigger_taken(slot: &eightbitdo_proto::profile::Slot, trigger: Output, ow
     model::used_macros(slot)
         .into_iter()
         .find(|(i, r)| Some(*i) != own && r.key_map == trigger)
-        .map(|(i, r)| r.name.text().filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Macro {}", i + 1)))
+        .map(|(i, r)| model::macro_title(i, r))
 }
 
 /// Turns live samples into steps. Sticks count as pushed fully in one of eight directions beyond
@@ -134,8 +134,7 @@ impl Recorder {
     pub fn feed(&mut self, s: &InputSample) -> bool {
         let mut held = idle_step(0);
         held.keys = s.keys;
-        let full = |v: f64| if v > 0.5 { 255 } else { 0 };
-        set_triggers(&mut held, full(s.lt), full(s.rt));
+        set_triggers(&mut held, s.lt > 0.5, s.rt > 0.5);
         (held.left_joy, held.right_joy) = (direction(s.left), direction(s.right));
         match self.now {
             // The recording starts with the first press.
@@ -185,12 +184,11 @@ mod tests {
         InputSample { left, right: [0.0, 0.0], lt: 0.0, rt, keys: keys_from_names(names), ms }
     }
 
-    /// The face button codes are crossed in the firmware's table: "A" on the pad is the code the
-    /// vendor calls B. Getting this wrong would press the other button in the game.
+    /// Why: measured on the controller; a wrong code presses another button in the game.
     #[test]
     fn names_from_the_pad_become_the_codes_of_the_same_buttons() {
-        assert_eq!(keys_from_names(&["A"]), 0x1000);
-        assert_eq!(keys_from_names(&["X", "Up"]), 0x20 | 0x200);
+        assert_eq!(keys_from_names(&["A"]), 0x2000);
+        assert_eq!(keys_from_names(&["X", "Up"]), 0x10 | 0x200);
         assert_eq!(keys_from_names(&["Home"]), 0, "not available in macros");
         for (o, n) in KEYS {
             assert!(model::output_label(o).to_lowercase().contains(&n.to_lowercase()), "{n}");
@@ -258,6 +256,11 @@ mod tests {
         s.left_joy = 0x5533;
         s.keys = key_bit(Output::Lt); // as stored outside X-input
         assert_eq!(describe(&s), "LT, left stick moved");
-        assert_eq!(triggers(&s), (255, 0));
+        assert_eq!(triggers(&s), (true, false));
+        // Measured: the high byte of the analog field presses RT, the low byte nothing.
+        assert_eq!(triggers(&MacroStep { trigger: 0xFF00, ..idle_step(1) }), (false, true));
+        assert_eq!(triggers(&MacroStep { trigger: 0x00FF, ..idle_step(1) }), (false, false));
+        set_triggers(&mut s, true, true);
+        assert_eq!((s.keys, s.trigger), (0xC000, 0));
     }
 }

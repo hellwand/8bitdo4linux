@@ -16,6 +16,12 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
+- **Buttons: A was swapped with B, and X with Y.** Profiles created by the app swapped them in games,
+  and the Buttons page showed profiles made with the vendor app as swapped although they were not.
+  Measured on the controller. Profiles created with earlier versions still hold the swapped mapping:
+  the Buttons page now shows it, and the orange dots reset it.
+- Buttons: a button that starts a macro now says so.
+- Macro files of the vendor app: the triggers did not play (RT) or played the wrong one (LT).
 - Profiles: creating, renaming, copying or deleting a profile was reported as done even if reading
   it back did not confirm it.
 

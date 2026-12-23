@@ -265,7 +265,7 @@ fn empty_slot_is_created_from_the_factory_default_with_the_edit_merged_in() {
     assert!(l.slots[1].valid);
     assert_eq!(l.slots[1].name.as_deref(), Some("Profile 2"));
     let got = c::parse_profile_get(&s.ok(c::profile_get(1))).unwrap();
-    assert_eq!(got.map.get(eightbitdo_proto::profile::Button::A), Output::B, "factory mapping");
+    assert_eq!(got.map.get(eightbitdo_proto::profile::Button::A), Output::A, "factory mapping");
     assert_eq!(eightbitdo_proto::profile::Rumble::value_to_level(got.rumble.right), 3);
 }
 

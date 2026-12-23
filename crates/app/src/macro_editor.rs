@@ -285,7 +285,7 @@ pub fn open(ctl: &Rc<Ctl>, draft: Draft) -> Option<adw::Window> {
 /// Screenshot helper: the editor with a few steps.
 pub fn open_demo(ctl: &Rc<Ctl>, name: &str) -> Option<adw::Window> {
     let step = |ms, keys, left_joy| MacroStep { keys, left_joy, ..steps::idle_step(ms) };
-    let (a, x) = (key_bit(Output::B), key_bit(Output::Y));
+    let (a, x) = (key_bit(Output::A), key_bit(Output::X));
     let mut steps = vec![step(60, a, 0x007F), step(40, 0, 0x007F), step(60, a, 0x007F), step(120, 0, steps::CENTRE)];
     steps.push(step(250, x | key_bit(Output::Rb), 0x7FFF));
     let file = MacroFile { cycles: 1, interval_ms: 0, steps };
@@ -430,8 +430,8 @@ impl Editor {
             b.set_active(s.keys & key_bit(o) != 0);
         }
         let (lt, rt) = steps::triggers(&s);
-        self.triggers[0].set_active(lt > 0);
-        self.triggers[1].set_active(rt > 0);
+        self.triggers[0].set_active(lt);
+        self.triggers[1].set_active(rt);
         for (c, joy) in self.sticks.iter().zip([s.left_joy, s.right_joy]) {
             // A position in between (from a file of the vendor app) is shown as nothing selected.
             c.set_selected(steps::direction_index(joy).map_or(gtk::INVALID_LIST_POSITION, |i| i as u32));
@@ -445,13 +445,10 @@ impl Editor {
         {
             let mut all = self.steps.borrow_mut();
             let s = &mut all[i];
-            let (lt, rt) = steps::triggers(s);
-            let pick = |old: u8, b: &gtk::ToggleButton| match (b.is_active(), old) {
-                (false, _) => 0,
-                (true, 0) => 255,
-                (true, v) => v,
-            };
-            steps::set_triggers(s, pick(lt, &self.triggers[0]), pick(rt, &self.triggers[1]));
+            let now = (self.triggers[0].is_active(), self.triggers[1].is_active());
+            if now != steps::triggers(s) {
+                steps::set_triggers(s, now.0, now.1);
+            }
             for (b, (o, _)) in self.keys.iter().zip(KEYS) {
                 s.keys = s.keys & !key_bit(o) | if b.is_active() { key_bit(o) } else { 0 };
             }
