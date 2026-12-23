@@ -107,6 +107,19 @@ pub fn combination(now: Output) -> Vec<(Output, bool)> {
     COMBINABLE.iter().chain(more).map(|o| (*o, start.contains(o))).collect()
 }
 
+/// Outputs that silence the whole button, also in a combination. From the code of firmware 1.10.
+const SILENCING: &[Output] = &[Output::Share, Output::TurboAuto, Output::Swap, Output::LeftStickRight];
+
+/// What the dialog for several buttons says about the parts of a combination that it does not offer.
+pub fn not_offered_note(parts: &[Output]) -> String {
+    let silencing: Vec<String> = parts.iter().filter(|o| SILENCING.contains(o)).map(|o| part_label(*o)).collect();
+    let set = "Set by another program.";
+    if silencing.is_empty() {
+        return set.to_owned();
+    }
+    format!("{set} The button does nothing while this is selected: {}.", silencing.join(", "))
+}
+
 /// Buttons that may start a macro or enable motion control (the vendor app's list).
 pub const TRIGGER_CHOICES: &[Output] = &[
     Output::A,
@@ -838,6 +851,21 @@ mod tests {
         for raw in [0x3000, 0x1_2000, 0x8000_2000, 0x0800_2001] {
             assert_eq!(pressed(Output::Other(raw)).iter().fold(0, |all, o| all | o.raw()), raw, "{raw:#x}");
         }
+    }
+
+    /// Why: with Share in it the button is dead. Who adds A to such a combination has to be told.
+    #[test]
+    fn the_dialog_says_what_silences_the_button() {
+        let note = |raw| not_offered_note(&Output::Other(raw).parts());
+        assert_eq!(note(0x8000_2000), "Set by another program.");
+        assert!(note(0x1_2000).ends_with("does nothing while this is selected: Share."), "{}", note(0x1_2000));
+        // A right stick direction in a combination is Swap and a button.
+        assert!(
+            note(0x0901_2001).ends_with(": Share, Turbo (auto-repeat), Swap (unverified)."),
+            "{}",
+            note(0x0901_2001)
+        );
+        assert!(note(0x1000_2000).ends_with(": Left stick right."));
     }
 
     /// Why: files, scripts and other versions of the daemon and the app use this form.

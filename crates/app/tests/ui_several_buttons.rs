@@ -20,6 +20,7 @@ fn an_extra_button_can_press_several() {
     let mut s = app.stored(0);
     s.map.set(Button::P1, Output::Disabled);
     s.map.set(Button::P2, Output::Other(0x8000_3000));
+    s.map.set(Button::P3, Output::Other(0x2005_3000));
     app.request(commands::settings_set(0, &model::buttons_patch(&s.map.outputs, &s.macros)));
     pump(2000);
     app.open("Profile 1: GTA");
@@ -40,6 +41,11 @@ fn an_extra_button_can_press_several() {
     assert!(!dialog().is_response_enabled("set"));
     toggle("A").set_active(true);
     toggle("B").set_active(true);
+    // In logical pixels, the least it can be made.
+    let width = || dialog().measure(gtk::Orientation::Horizontal, -1).0;
+    let says = |text: &str| find_in(dialog().upcast_ref(), |l: &gtk::Label| l.text().contains(text)).is_some();
+    let narrow = width();
+    assert!(!says("another program"));
     app.answer("cancel");
     assert!(app.chosen(P1) == "Disabled" && !app.shows("Unsaved changes"));
 
@@ -58,8 +64,15 @@ fn an_extra_button_can_press_several() {
     app.choose("P2 (left paddle)", SEVERAL);
     pump(500);
     assert!(toggle("Unknown (0x80000000)").is_active());
+    assert!(width() <= narrow, "{} fits where {narrow} does", width());
+    assert!(says("Set by another program.") && !says("does nothing"));
     toggle("X").set_active(true);
     app.answer("set");
+    app.choose("L4 (P3)", SEVERAL);
+    pump(500);
+    assert!(width() <= narrow, "{} fits where {narrow} does", width());
+    assert!(toggle("Share").is_active() && says("The button does nothing while this is selected: Share."));
+    app.answer("cancel");
     app.click("Apply");
     let map = app.stored(0).map;
     assert_eq!([Button::P1, Button::P2].map(|b| map.get(b).raw()), [0x2200, 0x8000_3010]);

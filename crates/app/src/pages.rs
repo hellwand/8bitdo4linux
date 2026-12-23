@@ -102,14 +102,28 @@ pub fn toggles(labels: &[&str]) -> (gtk::FlowBox, Vec<gtk::ToggleButton>) {
 fn several_dialog(window: &adw::ApplicationWindow, b: Button, now: Output, f: impl Fn(Output) + 'static) {
     let all = model::combination(now);
     let labels: Vec<String> = all.iter().map(|(o, _)| model::part_label(*o)).collect();
-    let (flow, buttons) = toggles(&labels.iter().map(String::as_str).collect::<Vec<_>>());
+    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let (offered, more) = labels.split_at(model::COMBINABLE.len());
+    let (flow, mut buttons) = toggles(offered);
     flow.set_max_children_per_line(4);
+    let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+    content.append(&flow);
+    if !more.is_empty() {
+        // Their names are long: among the others they would make every column as wide.
+        let (flow, more) = toggles(more);
+        flow.set_min_children_per_line(1);
+        flow.set_max_children_per_line(2);
+        let parts: Vec<Output> = all[offered.len()..].iter().map(|(o, _)| *o).collect();
+        content.append(&gtk::Label::builder().label(model::not_offered_note(&parts)).wrap(true).xalign(0.0).build());
+        content.append(&flow);
+        buttons.extend(more);
+    }
     let d = adw::MessageDialog::new(
         Some(window),
         Some(&format!("Buttons for {}", model::button_short(b))),
         Some("All of them are pressed together, LT and RT fully."),
     );
-    d.set_extra_child(Some(&flow));
+    d.set_extra_child(Some(&content));
     d.add_response("cancel", "Cancel");
     d.add_response("set", "Set");
     d.set_response_appearance("set", adw::ResponseAppearance::Suggested);
