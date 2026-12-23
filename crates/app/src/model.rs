@@ -356,7 +356,7 @@ pub fn trigger_percent(raw: f64) -> f64 {
 pub const LED_CHOICES: &[(LedEffect, &str, &str)] = &[
     (LedEffect::Dynamic, "Dynamic", "Colors follow the controller state."),
     (LedEffect::Hotwheel, "Fire Ring", "An animated ring of light."),
-    (LedEffect::Custom, "Custom", "One color of your choice."),
+    (LedEffect::Custom, "Custom", "Your own color for every light."),
     (LedEffect::Off, "Off", "No lighting."),
 ];
 
@@ -516,6 +516,26 @@ impl Lighting {
             single: s.single.colours.map(|c| c.rgb()),
         }
     }
+}
+
+/// The effect as the Lighting page shows it (codes it does not know appear as Off).
+pub fn shown_effect(led: Option<LedEffect>) -> LedEffect {
+    led.filter(|l| LED_CHOICES.iter().any(|(e, _, _)| e == l)).unwrap_or(LedEffect::Off)
+}
+
+/// The slider value for `l`: all colours black means "nothing chosen yet", not "0 %", or the first
+/// colour picked would stay invisible.
+pub fn brightness_shown(l: &Lighting) -> u8 {
+    match l.brightness() {
+        0 => 255,
+        v => v,
+    }
+}
+
+/// The patch for the edited colours, or `None` if they are those of `loaded`: changing only the
+/// controller-wide effect must not write the profile (on an empty slot that would create one).
+pub fn lighting_change(loaded: &Slot, l: &Lighting) -> Option<Value> {
+    (Lighting::of(loaded) != *l).then(|| lighting_patch(l))
 }
 
 /// All three colour records of a profile in one merge patch (the daemon writes only what changed).
@@ -861,6 +881,23 @@ mod tests {
         let mut fast = l;
         fast.speed = 99;
         assert_eq!(lighting_patch(&fast)["hotwheel"]["speed"], 15, "speed stays in the firmware's range");
+    }
+
+    #[test]
+    fn an_effect_change_alone_writes_no_profile() {
+        let slot = default_slot(1);
+        let mut l = Lighting::of(&slot);
+        assert_eq!(lighting_change(&slot, &l), None);
+        l.speed = 1;
+        assert!(lighting_change(&slot, &l).is_some());
+    }
+
+    #[test]
+    fn black_lights_do_not_hide_the_next_colour() {
+        let black = Lighting::of(&default_slot(0)).scaled(0, 255);
+        assert_eq!(brightness_shown(&black), 255);
+        assert_eq!(brightness_shown(&black.scaled(255, 255)), 255);
+        assert_eq!(brightness_shown(&Lighting::of(&default_slot(0))), 0xCC);
     }
 
     /// The page shows full-brightness colours plus a brightness and writes them back combined: a

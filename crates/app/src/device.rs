@@ -153,7 +153,14 @@ pub struct EditPage {
     /// Writes every change by itself shortly after the last one, like the vendor app's lighting
     /// page; no Apply needed.
     instant: Cell<bool>,
+    /// The last write failed: an instant page then shows Apply and Revert like any other, or its
+    /// edits could be neither saved nor dropped (and would block the Profiles page).
+    write_failed: Cell<bool>,
     pending: RefCell<Option<glib::SourceId>>,
+}
+
+fn shows_apply(dirty: bool, instant: bool, write_failed: bool) -> bool {
+    dirty && (!instant || write_failed)
 }
 
 impl EditPage {
@@ -166,6 +173,7 @@ impl EditPage {
             reload: RefCell::new(None),
             commands: RefCell::new(None),
             instant: Cell::new(false),
+            write_failed: Cell::new(false),
             pending: RefCell::new(None),
         });
         ctl.edit_pages.borrow_mut().push(p.clone());
@@ -186,6 +194,11 @@ impl EditPage {
     /// Makes the page write each change by itself (see [`EditPage::mark`]).
     pub fn set_instant(&self) {
         self.instant.set(true);
+    }
+
+    /// Whether the page shows Apply and Revert.
+    fn needs_apply(&self) -> bool {
+        shows_apply(self.dirty.get(), self.instant.get(), self.write_failed.get())
     }
 
     /// Call from every change handler.
@@ -237,6 +250,7 @@ impl EditPage {
         }
         self.loading.set(false);
         self.dirty.set(false);
+        self.write_failed.set(false);
     }
 
     fn build_commands(&self, ctl: &Rc<Ctl>) -> Result<Vec<Args>, String> {
@@ -806,7 +820,7 @@ impl Ctl {
         let key = *self.current.borrow();
         let pages = self.edit_pages.borrow();
         // An instant page writes by itself: no Apply bar for the moment until its write starts.
-        let cur_dirty = pages.iter().any(|p| p.key == key && p.dirty.get() && !p.instant.get());
+        let cur_dirty = pages.iter().any(|p| p.key == key && p.needs_apply());
         self.cur_dirty.set(cur_dirty);
         self.refresh_status();
         for (k, dot) in self.dots.borrow().iter() {
@@ -924,8 +938,10 @@ impl Ctl {
         let cmds = cmds.into_iter().map(|c| self.fill_slot(c)).collect();
         self.run("Writing to the controller", cmds, true, move |ctl, res| {
             let failed = res.iter().find_map(|r| r.as_ref().err());
+            page.write_failed.set(failed.is_some());
             if let Some(e) = failed {
                 ctl.toast_error(e);
+                ctl.update_chrome();
                 return;
             }
             let unverified = res
@@ -1406,7 +1422,8 @@ impl DeviceView {
 fn build_overview(dev: &Device) -> Overview {
     let art = Art::new(&dev.model, false);
     art.area.set_content_height(300);
-    art.area.set_content_width(420);
+    // The minimum width, not the size: two such columns must fit from `pages::COLUMNS_SP` on.
+    art.area.set_content_width(320);
     let toggle_front = gtk::ToggleButton::builder().label("Front").active(true).build();
     let toggle_back = gtk::ToggleButton::builder().label("Back").group(&toggle_front).build();
     let toggles = gtk::Box::builder().css_classes(["linked"]).halign(gtk::Align::Center).build();
@@ -1552,6 +1569,16 @@ mod tests {
         assert_eq!(split_brand("My Pad"), ("My Pad", ""));
         assert_eq!(split_brand("8BitDoUltimate"), ("8BitDoUltimate", ""), "only the word 8BitDo");
         assert_eq!(split_brand("8BitDo "), ("8BitDo ", ""), "never an empty title");
+    }
+
+    /// A page that saves by itself hides Apply, except after a failed write: without the buttons
+    /// its edits could be neither saved nor reverted, and they block the Profiles page.
+    #[test]
+    fn a_failed_instant_write_brings_apply_back() {
+        assert!(shows_apply(true, false, false), "ordinary page");
+        assert!(!shows_apply(true, true, false), "instant page: its write is on the way");
+        assert!(shows_apply(true, true, true));
+        assert!(!shows_apply(false, true, true), "nothing left to save");
     }
 
     /// Motion is global on the controller: switching the edited profile does not touch it, so only

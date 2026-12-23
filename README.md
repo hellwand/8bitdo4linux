@@ -28,6 +28,12 @@ and bootloader commands are never sent.
 <img src="docs/screenshots/sticks.png" width="47%" alt="The Sticks and Triggers page in a light theme: live stick views, dead zone, outer limit and invert switches">
 </p>
 
+<p align="center">
+<img src="docs/screenshots/profiles-dark.png" width="47%" alt="The Profiles page in a dark theme: the three slots and the factory default on the left, the profile library on this computer on the right">
+&nbsp;&nbsp;&nbsp;
+<img src="docs/screenshots/lighting.png" width="47%" alt="The Lighting page in a dark theme: effect and speed on the left, color wheels for ring and background with a brightness slider on the right">
+</p>
+
 ## How it works
 
 ```

@@ -210,6 +210,11 @@ const COLUMNS_SP: f64 = 760.0;
 /// two columns from [`COLUMNS_SP`] on, stacked below that. Wider windows grow the columns up to
 /// the clamp instead of leaving a 575 px strip in the middle.
 pub fn columns(left: &[&gtk::Widget], right: &[&gtk::Widget]) -> gtk::Widget {
+    columns_from(COLUMNS_SP, left, right)
+}
+
+/// [`columns`] with its own width for the switch to two columns.
+fn columns_from(min_sp: f64, left: &[&gtk::Widget], right: &[&gtk::Widget]) -> gtk::Widget {
     let col = |ws: &[&gtk::Widget]| {
         let b = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -242,7 +247,7 @@ pub fn columns(left: &[&gtk::Widget], right: &[&gtk::Widget]) -> gtk::Widget {
     if !right.is_empty() {
         let wide = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
             adw::BreakpointConditionLengthType::MinWidth,
-            COLUMNS_SP,
+            min_sp,
             adw::LengthUnit::Sp,
         ));
         wide.add_setter(&row, "orientation", Some(&gtk::Orientation::Horizontal.to_value()));
@@ -1135,13 +1140,12 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     let (br1, br2) = (bright.clone(), bright);
     page.set_hooks(
         move |ctl| {
-            let cur = ctl.led.borrow().unwrap_or(LedEffect::Off);
-            let cur = if model::LED_CHOICES.iter().any(|(e, _, _)| *e == cur) { cur } else { LedEffect::Off };
+            let cur = model::shown_effect(*ctl.led.borrow());
             set_combo_by_value(&e1, &model::LED_CHOICES.iter().map(|(e, n, _)| (*e, *n)).collect::<Vec<_>>(), cur);
             if let Some(p) = ctl.profile.borrow().as_ref() {
                 // The colour buttons show full-brightness colours, the slider the brightness.
                 let dim = model::Lighting::of(p);
-                let v = dim.brightness().max(1);
+                let v = model::brightness_shown(&dim);
                 let l = dim.scaled(255, v);
                 br1.set(f64::from(v));
                 db1.set(l.dynamic.0, false);
@@ -1153,7 +1157,7 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
             }
             e1.notify("selected");
         },
-        move |_| {
+        move |ctl| {
             let eff = model::LED_CHOICES.get(e2.selected() as usize).map_or(LedEffect::Off, |(e, _, _)| *e);
             let l = model::Lighting {
                 dynamic: (db2.rgb(), dbb2.rgb()),
@@ -1162,7 +1166,15 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
                 single: rg2.colours(),
             }
             .scaled(br2.get().max(1), 255);
-            Ok(vec![commands::settings_set(CURRENT_SLOT, &model::lighting_patch(&l)), commands::led_set(eff)])
+            let patch = match ctl.profile.borrow().as_ref() {
+                Some(p) => model::lighting_change(p, &l),
+                None => Some(model::lighting_patch(&l)),
+            };
+            let mut cmds: Vec<_> = patch.iter().map(|p| commands::settings_set(CURRENT_SLOT, p)).collect();
+            if eff != model::shown_effect(*ctl.led.borrow()) {
+                cmds.push(commands::led_set(eff));
+            }
+            Ok(cmds)
         },
     );
     columns(
@@ -1583,7 +1595,8 @@ fn profiles(ctl: &Rc<Ctl>) -> gtk::Widget {
             r.delete.set_visible(valid);
         }
     }));
-    columns(&[g.upcast_ref()], &[lib.group.upcast_ref()])
+    // The rows carry many buttons: side by side only where the profile names still fit on a line.
+    columns_from(920.0, &[g.upcast_ref()], &[lib.group.upcast_ref()])
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1800,10 +1813,9 @@ impl Library {
             true,
             move || {
                 let f = gtk::gio::File::for_path(&e.path);
-                if f.trash(gtk::gio::Cancellable::NONE).is_err()
-                    && let Err(err) = std::fs::remove_file(&e.path)
-                {
-                    c.toast(&format!("Could not delete the file: {err}"));
+                // No permanent delete as a fallback: the dialog promised the trash.
+                if let Err(err) = f.trash(gtk::gio::Cancellable::NONE) {
+                    c.toast(&format!("Could not move {} to the trash: {err}", e.path.display()));
                 }
                 l.refresh(&c);
             },
