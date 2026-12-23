@@ -9,6 +9,8 @@ use std::time::SystemTime;
 use clap::Args;
 use eightbitdo_proto::backup::{Backup, Restore, Store, quoted};
 use eightbitdo_proto::kept::{Kept, Reading};
+use nix::errno::Errno;
+use nix::fcntl::{AT_FDCWD, RenameFlags, renameat2};
 
 use crate::cli::request;
 
@@ -69,20 +71,22 @@ fn read(socket: &Path, device: Option<&str>) -> Result<Backup, String> {
 
 /// Writes a new file: all of it or nothing, and never over another one.
 fn write_new(path: &Path, text: &str) -> io::Result<()> {
-    // Takes the name first. What is written then gets it in one step.
-    OpenOptions::new().write(true).create_new(true).open(path)?;
     let mut part = path.as_os_str().to_owned();
     part.push(format!(".part-{}", std::process::id()));
     let write = || {
         let mut f = OpenOptions::new().write(true).create_new(true).open(&part)?;
         f.write_all(text.as_bytes())?;
         f.sync_all()?;
-        fs::rename(&part, path)
+        match renameat2(AT_FDCWD, part.as_os_str(), AT_FDCWD, path, RenameFlags::RENAME_NOREPLACE) {
+            // Some network drives cannot do that. Then the name is taken first, only now that all is written.
+            Err(Errno::EINVAL | Errno::ENOSYS | Errno::EOPNOTSUPP) => {
+                OpenOptions::new().write(true).create_new(true).open(path)?;
+                fs::rename(&part, path).inspect_err(|_| _ = fs::remove_file(path))
+            }
+            r => r.map_err(io::Error::from),
+        }
     };
-    write().inspect_err(|_| {
-        let _ = fs::remove_file(&part);
-        let _ = fs::remove_file(path);
-    })
+    write().inspect_err(|_| _ = fs::remove_file(&part))
 }
 
 fn with_path(path: &Path) -> impl Fn(io::Error) -> String {

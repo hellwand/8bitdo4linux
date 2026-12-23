@@ -229,6 +229,20 @@ fn bluetooth_leaves_the_macros_out_and_says_so() {
     assert!(text.contains("for Bluetooth, but the switch on the controller is at the one for 2.4 GHz"), "{text}");
 }
 
+/// Why: an empty file under the name that was asked for looks like a backup, and trying again is refused.
+#[test]
+fn a_backup_that_is_killed_while_writing_does_not_take_the_name() {
+    let c = Controller::new("killed");
+    // More than 1 KiB in one file ends the process.
+    let limited = r#"ulimit -c 0; ulimit -f 1; exec "$0" --socket s.sock backup all.json --device A1B2C3D4E5"#;
+    let mut sh = Command::new("bash");
+    let o = sh.args(["-c", limited, env!("CARGO_BIN_EXE_8bitdo4linux")]).current_dir(&c.dir).output().unwrap();
+    assert_eq!(std::os::unix::process::ExitStatusExt::signal(&o.status), Some(nix::libc::SIGXFSZ), "{o:?}");
+    assert!(!c.dir.join("all.json").exists());
+    c.ok(&["backup", "all.json"]);
+    c.ok(&["restore", "all.json", "--dry-run"]);
+}
+
 #[test]
 fn nothing_is_written_from_a_bad_file_or_without_the_copy() {
     let c = Controller::new("bad");
