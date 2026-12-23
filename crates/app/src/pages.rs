@@ -1191,6 +1191,7 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
         .margin_bottom(12)
         .build();
     picture.append(&caption);
+    let caption2 = caption.clone();
     let g2 = g.clone();
     ctl.listeners.borrow_mut().push(Box::new(move |ctl| {
         if !is_file {
@@ -1317,7 +1318,7 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
 
     {
         let (page, effect2) = (page.clone(), effect.clone());
-        let (dr, hr, sr, pic) = (dyn_g.clone(), hot_g.clone(), speed_g.clone(), picture.clone());
+        let (dr, hr, sr, pic) = (dyn_g.clone(), hot_g.clone(), speed_g.clone(), art.area.clone());
         let (sg, cu, tl) = (sel_g.clone(), custom.clone(), tools.clone());
         let update = move || {
             let e = model::LED_CHOICES.get(effect2.selected() as usize).map(|(e, _, _)| *e);
@@ -1328,8 +1329,9 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
             sg.set_visible(is(LedEffect::Custom));
             cu.set_visible(is(LedEffect::Custom));
             tl.set_visible(is(LedEffect::Custom));
-            // Its own two rings show the lights already.
+            // Its own two rings show the lights already; the caption is about them too.
             pic.set_visible(!is(LedEffect::Custom));
+            caption2.set_margin_top(if is(LedEffect::Custom) { 12 } else { 0 });
             effect2.set_subtitle(model::LED_CHOICES.get(effect2.selected() as usize).map_or("", |c| c.2));
         };
         let (u, c) = (update.clone(), Rc::downgrade(ctl));
@@ -2001,7 +2003,11 @@ impl Library {
         let (entries, bad) = library::list(&library::dir());
         let mut rows = Vec::new();
         if entries.is_empty() {
-            let how = "Choose \"Save to this computer\" in the menu of a profile to keep a copy here.";
+            let how = if self.ctl.is_some() {
+                "Choose \"Save to this computer\" in the menu of a profile to keep a copy here."
+            } else {
+                "Import a profile file, or connect a controller to save its profiles here."
+            };
             rows.push(plain_row("No profiles yet", how));
         }
         for e in entries {
@@ -2180,6 +2186,7 @@ fn put_on(ctl: &Rc<Ctl>, e: &library::Entry, slot: usize, done: impl Fn(&Rc<Ctl>
         }
     };
     if ctl.known.list.borrow().as_ref().and_then(|l| l.slots.get(slot)).is_some_and(|s| s.valid) {
+        let (c, asked) = (ctl.clone(), ctl.known.slot(slot));
         confirm_dialog(
             &ctl.window,
             &format!("Replace \"{}\"?", slot_titles(ctl)[slot]),
@@ -2189,7 +2196,13 @@ fn put_on(ctl: &Rc<Ctl>, e: &library::Entry, slot: usize, done: impl Fn(&Rc<Ctl>
             ),
             "Replace",
             true,
-            write,
+            move || {
+                if asked.is_some() && c.known.slot(slot) == asked {
+                    write();
+                } else {
+                    c.toast("This slot has changed meanwhile. Nothing was replaced.");
+                }
+            },
         );
     } else {
         write();

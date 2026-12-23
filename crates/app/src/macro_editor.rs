@@ -687,6 +687,9 @@ impl Editor {
         if self.ctl.busy.get() {
             return self.show_problem("The controller is busy. Try again in a moment.");
         }
+        if !self.ctl.connected.get() {
+            return self.show_problem("Not saved: the controller was disconnected.");
+        }
         self.win.set_sensitive(false);
         let e = self.clone();
         self.ctl.run("Saving the macro (this takes a few seconds)", cmds, true, move |ctl, res| {
@@ -702,6 +705,7 @@ impl Editor {
             });
             e.changed.set(false);
             e.win.close();
+            ctl.saved_macro.set(Some(e.index));
             ctl.load();
         });
     }

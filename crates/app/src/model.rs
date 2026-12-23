@@ -408,6 +408,26 @@ pub fn keep_chosen_buttons(base: &MacroBindings, mine: &MacroBindings, merged: &
     }
 }
 
+/// Before [`merge_edits`], when the macro editor has just saved macro `index`: the start button it
+/// got there (`now`) is the later choice, so the unsaved one (`mine`) is dropped, and also that of
+/// another macro for the same button. Returns that other macro.
+pub fn keep_saved_button(
+    base: &MacroBindings,
+    mine: &mut MacroBindings,
+    now: &MacroBindings,
+    index: usize,
+) -> Option<usize> {
+    let (old, saved) = (base.records[index], now.records[index].key_map);
+    if old.is_used() && old.key_map == saved {
+        return None; // not chosen there, only kept
+    }
+    mine.records[index].key_map = old.key_map;
+    let same = |i: &usize| *i != index && saved != Output::Disabled && mine.records[*i].key_map == saved;
+    let other = (0..mine.records.len()).filter(same).find(|i| base.records[*i].key_map != saved)?;
+    mine.records[other].key_map = base.records[other].key_map;
+    Some(other)
+}
+
 /// Stick range 0..=128 as percent.
 pub fn stick_percent(raw: f64) -> f64 {
     (raw * 100.0 / 128.0).round()
@@ -1030,6 +1050,29 @@ mod tests {
         theirs.macros.records[0] = default_slot(0).macros.records[0];
         bind_macro(&mut theirs.macros, Button::X, Some(1));
         assert_eq!(merge(0, &theirs), (Output::Disabled, Output::X));
+    }
+
+    /// Why: a start button saved in the macro editor is the user's last word. Older unsaved choices on
+    /// the Buttons page took it away again, without a message.
+    #[test]
+    fn a_start_button_saved_in_the_editor_beats_older_unsaved_ones() {
+        let base = with_macros().macros;
+        let mut mine = base;
+        bind_macro(&mut mine, Button::X, Some(0));
+        // The other macro got X in the editor.
+        let (mut m, mut now) = (mine, base);
+        now.records[1].key_map = Output::X;
+        assert_eq!(keep_saved_button(&base, &mut m, &now, 1), Some(0));
+        assert_eq!(m, base);
+        // The same macro got another button there.
+        let (mut m, mut now) = (mine, base);
+        now.records[0].key_map = Output::P3;
+        assert_eq!(keep_saved_button(&base, &mut m, &now, 0), None);
+        assert_eq!(m, base);
+        // Only its steps were edited: the unsaved choice still counts.
+        let mut m = mine;
+        assert_eq!(keep_saved_button(&base, &mut m, &base, 0), None);
+        assert_eq!(m, mine);
     }
 
     /// Why: both sliders stop at each other, or Apply could only complain afterwards.

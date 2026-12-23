@@ -21,13 +21,13 @@ fn a_switch_on_the_controller_leaves_the_edited_profile_alone() {
     assert_eq!(active(), Some(1), "leaving does not switch back");
     app.open("Profile 1: GTA");
     assert_eq!(active(), Some(0));
-    assert!(!app.shows("The controller switched"));
+    assert!(!app.shows("The controller uses"));
 
     let (gta, racing) = (app.stored(0), app.stored(1));
     let edit = app.edit("vibration");
     app.request(commands::profile_activate(Some(1), false));
     pump(1500);
-    assert!(app.shows("The controller switched to Profile 2: Racing. You are still editing GTA."));
+    assert!(app.shows("The controller uses Profile 2: Racing. You are editing GTA."));
     assert_eq!(app.slider("vibration"), edit, "the edit is still there");
     assert!(app.shows("Unsaved changes in GTA: Vibration"));
 
@@ -40,7 +40,7 @@ fn a_switch_on_the_controller_leaves_the_edited_profile_alone() {
     let edit = app.edit("sticks");
     app.click("Make GTA active");
     assert_eq!(active(), Some(0));
-    assert!(!app.shows("The controller switched"));
+    assert!(!app.shows("The controller uses"));
     assert_eq!(app.slider("sticks"), edit);
     assert!(app.shows("Unsaved changes in GTA"));
 }

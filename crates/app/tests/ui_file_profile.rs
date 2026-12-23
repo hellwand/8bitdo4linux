@@ -9,7 +9,7 @@ use app::{App, pump};
 
 use adw::prelude::*;
 use eightbitdo_proto::profile::Slot;
-use eightbitdo4linux_app::library;
+use eightbitdo4linux_app::{commands, library, model};
 
 fn file() -> Slot {
     library::list(&library::dir()).0.remove(0).slot
@@ -40,6 +40,9 @@ fn a_profile_on_this_computer_never_writes_to_the_controller() {
     effect.set_selected(if effect.selected() == 0 { 1 } else { 0 });
     pump(1000);
     assert_eq!(file(), saved, "the effect is no part of the profile");
+    effect.set_selected(2); // Custom shows no picture, but these are no lights of the controller either
+    pump(300);
+    assert!(app.shows("Preview only."));
     let s = app.find::<gtk::Scale>(|s| s.adjustment().upper() == 255.0).expect("brightness");
     s.set_value(40.0);
     pump(1500);
@@ -59,8 +62,18 @@ fn a_profile_on_this_computer_never_writes_to_the_controller() {
     assert!(question.contains("Replace \"Profile 2: Racing\"?"), "{question}");
     assert_eq!(app.stored(1), racing);
     assert_ne!(file().sticks, saved.sticks, "the edit is saved to the file");
+    // Replace is about what the question named, not about what came into the slot meanwhile.
+    app.put(1);
+    pump(500);
+    app.request(commands::settings_set(1, &model::name_patch("Other")));
+    pump(1500);
+    app.answer("go");
+    assert_eq!(app.stored(1).name.text().as_deref(), Some("Other"));
+    assert!(app.shows("This slot has changed meanwhile."));
+    pump(2000);
     app.put(2);
-    pump(3000);
+    pump(2500);
+    assert!(app.shows("\"Fighting\" is now profile 3."), "on the page that replaced the one it was chosen on");
     assert_eq!(app.stored(2).sticks, file().sticks);
     assert!(app.shows("Profile 3 on the controller \u{b7} Active"));
     assert_eq!(app.find::<gtk::Scale>(|_| true).map(|s| s.value()), Some(edit), "on the same page");

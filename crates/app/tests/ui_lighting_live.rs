@@ -90,10 +90,12 @@ fn saving_neither_takes_the_focus_nor_drops_later_changes() {
         .and_then(|s| serde_json::from_value(s.get("devices").and_then(|d| d.get(0)).cloned().unwrap_or(json!({}))))
         .unwrap();
     let (known, open) = (Rc::default(), Rc::new(|_, _| {}));
+    let toasts = adw::ToastOverlay::new(); // the pages show their messages in the window's
+    win.set_content(Some(&toasts));
     let view = DeviceView::new(&win, path.clone(), Some(&dev), false, Target::Slot(0), known, open);
     let nav = adw::NavigationView::new();
     nav.push(&view.nav_page);
-    win.set_content(Some(&nav));
+    toasts.set_child(Some(&nav));
     win.present();
     view.ctl.start();
     view.show("lighting");

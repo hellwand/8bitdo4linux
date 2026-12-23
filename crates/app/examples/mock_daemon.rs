@@ -12,7 +12,8 @@
 //! its centre and a left trigger pulsing, at 30 Hz.
 //! Environment: MOCK_NO_DEVICES=1 empty state, MOCK_DENY=1 access_denied for every client,
 //! MOCK_FRESH=1 starts like a factory-fresh controller (all three slots empty, no active slot),
-//! MOCK_FAIL_WRITES=1 every write fails with `device_error`, MOCK_NO_PROFILES=1 answers the profile
+//! MOCK_FAIL_WRITES=1 every write fails with `device_error`, MOCK_UNVERIFIED=n the first n writes get lost
+//! and are answered with `verified: false`, MOCK_NO_PROFILES=1 answers the profile
 //! commands with `unknown_command` (an old daemon), MOCK_SLOW_MS=n pause per progress step, MOCK_CAL_MS=n centering time, MOCK_CAL_LIMIT=s session limit,
 //! MOCK_FULL_INPUT=1 streams both sticks at the edge and both triggers fully pressed (for the
 //! calibration wizard), MOCK_SWITCH_EVERY=s switches the active profile to the next saved one every s seconds while a
@@ -63,6 +64,8 @@ pub struct Mock {
     /// Set by `mock tear`; `torn` like in the daemon.
     pub tear: bool,
     pub torn: bool,
+    /// So many writes are still to get lost.
+    pub lost_writes: u64,
 }
 
 /// Shorter than the daemon's, for the tests.
@@ -125,6 +128,7 @@ impl Mock {
             commits: 0,
             tear: false,
             torn: false,
+            lost_writes: std::env::var("MOCK_UNVERIFIED").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
         }
     }
 
@@ -223,8 +227,13 @@ impl Mock {
             );
             std::thread::sleep(Duration::from_millis(pause));
         }
-        self.config = new;
-        Ok(json!({"plan": kind, "writes": writes, "verified": true}))
+        let verified = self.lost_writes == 0;
+        if verified {
+            self.config = new;
+        } else {
+            self.lost_writes -= 1;
+        }
+        Ok(json!({"plan": kind, "writes": writes, "verified": verified}))
     }
 
     pub fn handle(&mut self, args: &[String], progress: &mut dyn FnMut(Value)) -> Result<Value, Fail> {

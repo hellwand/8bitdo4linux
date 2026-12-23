@@ -14,7 +14,7 @@ use std::rc::{Rc, Weak};
 struct Ui {
     window: adw::ApplicationWindow,
     nav: adw::NavigationView,
-    /// Over every page; the device list's messages (a device page has its own).
+    /// Over every page.
     toasts: adw::ToastOverlay,
     stack: gtk::Stack,
     status: adw::StatusPage,
@@ -416,6 +416,12 @@ impl Ui {
             } else {
                 unwritten = v.has_unsaved();
                 self.close_editor(v);
+            }
+        }
+        // A question about this controller must not be answered for the next one.
+        for d in gtk::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<adw::MessageDialog>().ok()) {
+            if d.transient_for().as_ref() == Some(self.window.upcast_ref()) {
+                d.close();
             }
         }
         // Nothing can be written any more; at least say so.

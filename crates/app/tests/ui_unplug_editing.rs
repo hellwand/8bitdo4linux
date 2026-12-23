@@ -6,6 +6,7 @@
 
 mod app;
 
+use adw::prelude::*;
 use app::{App, pump};
 
 use eightbitdo4linux_app::library;
@@ -31,10 +32,27 @@ fn losing_the_controller_closes_only_profiles_that_are_on_it() {
     app.back();
     assert!(app.shows("On the controller"));
 
-    app.open("Profile 1: GTA");
-    app.edit("vibration");
+    // Questions about this controller go with it: Replace would write to the next one, and Apply would
+    // close the window as if it had saved.
+    app.open("Fighting");
+    app.put(1);
+    pump(500);
+    assert_eq!(app.dialogs().len(), 1);
     app.stop_daemon();
     pump(2500);
+    assert!(app.dialogs().is_empty() && app.shows("Fighting"));
+    app.start_daemon();
+    pump(6000);
+    app.back();
+
+    app.open("Profile 1: GTA");
+    app.edit("vibration");
+    app.win.close();
+    pump(500);
+    assert_eq!(app.dialogs().len(), 1);
+    app.stop_daemon();
+    pump(2500);
+    assert!(app.dialogs().is_empty() && app.win.is_visible());
     assert!(app.shows("Unsaved changes were not written"));
     assert!(!app.shows("Unsaved changes in GTA"));
     // What is on this computer can be opened from here.

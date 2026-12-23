@@ -89,6 +89,8 @@ fn a_macro_is_chosen_like_a_function_and_kept_without_a_button() {
     nav.push(&view.nav_page);
     win.set_content(Some(&nav));
     win.present();
+    let title = find::<gtk::Label>(win.upcast_ref(), &|l| l.has_css_class("title-1")).unwrap();
+    assert_eq!(title.text(), "Profile 1", "the heading is not empty while (or if never) the profile is read");
     view.ctl.start();
     view.show("buttons");
     pump(2000);
@@ -154,12 +156,14 @@ fn a_macro_is_chosen_like_a_function_and_kept_without_a_button() {
     let tip = |t: &'static str| move |b: &gtk::Button| b.tooltip_text().is_some_and(|x| x == t);
     find::<gtk::Button>(win.upcast_ref(), &tip("Edit the macro")).unwrap().emit_clicked();
     pump(1500);
-    let editor = gtk::Window::list_toplevels()
-        .into_iter()
-        .find(|w| w.downcast_ref::<adw::Window>().is_some_and(|w| w.title().is_some_and(|t| t == "Edit macro")))
-        .expect("the editor");
-    assert_eq!(shown(&find(&editor, &|r: &adw::ComboRow| r.title() == "Starts with").unwrap()), "No button");
-    let save: gtk::Button = find(&editor, &|b: &gtk::Button| b.label().is_some_and(|l| l == "Save")).unwrap();
+    let editor = || {
+        let is = |w: &adw::Window| w.is_visible() && w.title().is_some_and(|t| t == "Edit macro");
+        let mut all = gtk::Window::list_toplevels().into_iter();
+        all.find(|w| w.downcast_ref().is_some_and(is)).expect("the editor")
+    };
+    let window = editor();
+    assert_eq!(shown(&find(&window, &|r: &adw::ComboRow| r.title() == "Starts with").unwrap()), "No button");
+    let save: gtk::Button = find(&window, &|b: &gtk::Button| b.label().is_some_and(|l| l == "Save")).unwrap();
     assert!(save.is_sensitive());
     save.emit_clicked();
     pump(4000);
@@ -182,6 +186,26 @@ fn a_macro_is_chosen_like_a_function_and_kept_without_a_button() {
     pump(2000);
     let m = stored().0.macros;
     assert_eq!((m.records[0].key_map, m.records[1].key_map), (Output::X, Output::Disabled));
+
+    // A start button saved in the macro editor is a later choice than one not applied yet.
+    choose(&p1, "\"Run\"");
+    find::<gtk::Button>(x.upcast_ref(), &tip("Reset to factory setting")).unwrap().emit_clicked();
+    choose(&row(Button::Y), "Y");
+    view.show("macros");
+    pump(300);
+    find::<gtk::Button>(win.upcast_ref(), &tip("Edit the macro")).unwrap().emit_clicked();
+    pump(1500);
+    let editor = editor();
+    choose(&find(&editor, &|r: &adw::ComboRow| r.title() == "Starts with").unwrap(), &model::output_label(Output::P1));
+    find::<gtk::Button>(&editor, &|b| b.label().is_some_and(|l| l == "Save")).unwrap().emit_clicked();
+    pump(4000);
+    assert!(view.has_unsaved(), "the other edits are kept");
+    assert_eq!((shown(&p1).as_str(), shown(&row(Button::Y)).as_str()), ("\"Jump\"", "Y"));
+    view.show("buttons");
+    view.ctl.apply();
+    pump(2000);
+    let s = stored().0;
+    assert_eq!((s.macros.records[0].key_map, s.map.get(Button::Y)), (Output::P1, Output::Y));
     mock.kill().unwrap();
     mock.wait().unwrap();
 }

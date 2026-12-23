@@ -93,6 +93,11 @@ impl Known {
         self.slots.borrow().get(self.active()?)?.clone().ok()?
     }
 
+    /// What a slot holds; `None` if that has to be read (again).
+    pub fn slot(&self, n: usize) -> Option<Result<Option<Slot>, String>> {
+        self.slots.borrow().get(n).filter(|_| !self.stale.get()).cloned()
+    }
+
     /// Returns whether that is a change.
     fn set_active(&self, active: Option<usize>) -> bool {
         let raw = active.map_or(3, |s| s as u16);
@@ -368,7 +373,16 @@ impl EditPage {
         let mine = self.build_commands(ctl);
         ctl.show(now.clone());
         let (Ok(mine), Some(unchanged)) = (mine, self.unchanged.borrow().clone()) else { return };
-        let (Some(old), Some(new)) = (with_commands(&base, &unchanged), with_commands(&base, &mine)) else { return };
+        let (Some(old), Some(mut new)) = (with_commands(&base, &unchanged), with_commands(&base, &mine)) else {
+            return;
+        };
+        if let (Some(i), Some(old), Some(new), Some(now)) = (ctl.saved_macro.get(), &old.0, &mut new.0, &now.0)
+            && let Some(lost) = model::keep_saved_button(&old.macros, &mut new.macros, &now.macros, i)
+        {
+            let title = |i: usize| model::macro_title(i, &now.macros.records[i]);
+            let button = model::output_label(now.macros.records[i].key_map);
+            ctl.toast(&format!("{button} starts \"{}\" now, not \"{}\".", title(i), title(lost)));
+        }
         let json = |s: &Shown| serde_json::to_value(&s.0).unwrap_or(Value::Null);
         let mut merged = json(&now);
         model::merge_edits(&json(&old), &json(&new), &mut merged);
@@ -409,6 +423,7 @@ pub struct Ctl {
     pub multi: Cell<bool>,
     /// A profile that is only on this computer stays open without a controller.
     pub connected: Cell<bool>,
+    /// The window's, over every page: a message outlives the page it is about.
     pub toasts: adw::ToastOverlay,
     pub window: adw::ApplicationWindow,
     /// The profile this page edits, as it is stored.
@@ -425,6 +440,8 @@ pub struct Ctl {
     /// Called whenever the unsaved-changes state may have changed (see [`Ctl::update_chrome`]).
     pub chrome_listeners: RefCell<Vec<Box<dyn Fn()>>>,
     pub busy: Cell<bool>,
+    /// The macro that the editor has just saved, until the pages are filled again.
+    pub saved_macro: Cell<Option<usize>>,
     /// The running requests belong to this page, which stays usable meanwhile.
     quiet: Cell<Option<&'static str>>,
     /// The status bar: constant height, its text is a live region.
@@ -612,6 +629,7 @@ impl Ctl {
     }
 
     /// Runs requests in order on a worker; shows busy state and progress; `then` gets the results.
+    /// Does nothing once the controller is gone: the requests could reach the next one.
     pub fn run(
         self: &Rc<Self>,
         label: &str,
@@ -619,7 +637,7 @@ impl Ctl {
         stop_on_error: bool,
         then: impl FnOnce(&Rc<Ctl>, Vec<Result<Value, RpcError>>) + 'static,
     ) {
-        if self.busy.get() {
+        if self.busy.get() || !self.connected.get() {
             return;
         }
         self.set_busy(true, label);
@@ -684,10 +702,8 @@ impl Ctl {
             (Some(e), _) => (e.clone(), "Retry".to_owned()),
             (None, Some(other)) => {
                 let name = self.name();
-                (
-                    format!("The controller switched to {other}. You are still editing {name}."),
-                    format!("Make {name} active"),
-                )
+                // Also after a failed activation: this says nothing about the reason.
+                (format!("The controller uses {other}. You are editing {name}."), format!("Make {name} active"))
             }
             _ => return self.banner.set_revealed(false),
         };
@@ -747,23 +763,15 @@ impl Ctl {
         }
     }
 
-    /// Fills a new page. A profile of the controller also becomes the active one: the lighting is
-    /// then visible and the buttons can be tried at once. That is not saved to the flash.
+    /// Fills a new page.
     pub fn start(self: &Rc<Self>) {
-        let activate = |c: &Rc<Ctl>| {
-            if let Target::Slot(n) = c.target
-                && c.known.active() != Some(n)
-            {
-                c.activate(Some(n), false);
-            }
-        };
         if let Target::File(e) = &self.target {
             *self.profile.borrow_mut() = Some(e.slot.clone());
             self.after_load();
         } else if self.known.list.borrow().is_none() || self.known.stale.get() {
-            self.load_then(activate);
-        } else if self.show_known() {
-            activate(self);
+            self.load();
+        } else {
+            self.show_known();
         }
     }
 
@@ -805,7 +813,10 @@ impl Ctl {
     }
 
     /// Fills the pages from what is known of the controller; false if the profile cannot be shown.
+    /// When it is shown for the first time it also becomes the active one: the lighting is then
+    /// visible and the buttons can be tried at once. That is not saved to the flash.
     fn show_known(self: &Rc<Self>) -> bool {
+        let first = self.profile.borrow().is_none();
         if let Target::Slot(n) = self.target {
             let error = match self.known.slots.borrow().get(n) {
                 Some(Ok(Some(s))) => {
@@ -823,6 +834,12 @@ impl Ctl {
         self.load_error.take();
         self.stack.set_sensitive(true);
         self.after_load();
+        if let Target::Slot(n) = self.target
+            && first
+            && self.known.active() != Some(n)
+        {
+            self.activate(Some(n), false);
+        }
         true
     }
 
@@ -849,6 +866,7 @@ impl Ctl {
         for p in pages.iter().filter(|p| !keep.contains(&p.key)) {
             p.rebase(self);
         }
+        self.saved_macro.set(None);
         self.known_changed();
     }
 
@@ -1012,6 +1030,12 @@ impl Ctl {
             dot.set_visible(pages.iter().any(|p| p.key == *k && p.dirty.get()));
         }
         drop(pages);
+        self.update_heading();
+        self.update_banner();
+        self.chrome_listeners.borrow().iter().for_each(|l| l());
+    }
+
+    fn update_heading(&self) {
         self.heading.name.set_text(&self.name());
         self.heading.line.set_text(&match self.target {
             Target::Slot(n) => {
@@ -1020,8 +1044,6 @@ impl Ctl {
             }
             _ => "Only on this computer".to_owned(),
         });
-        self.update_banner();
-        self.chrome_listeners.borrow().iter().for_each(|l| l());
     }
 
     /// Makes a saved slot (or none) the active profile. Without `persist` that lasts until the
@@ -1213,6 +1235,8 @@ impl Ctl {
             ctl.adopt(&sent);
             ctl.update_chrome();
             if unverified {
+                // Also if `next` goes on with another page: read what it really holds.
+                ctl.known.stale.set(true);
                 let done = if ctl.known.forgets() { "Sent to the controller" } else { "Saved" };
                 ctl.toast(&format!("{done}, but reading the controller back did not confirm every value."));
             } else if !ctl.known.forgets() {
@@ -1220,7 +1244,7 @@ impl Ctl {
             }
             next(ctl);
             if unverified {
-                ctl.load(); // show what it really holds (nothing if `next` is reading already)
+                ctl.load(); // nothing if `next` is reading already
             }
         });
     }
@@ -1241,6 +1265,8 @@ impl Ctl {
     pub fn close(&self) {
         // The vibration test stops its motors: nothing is left to do that afterwards.
         self.connected.set(false);
+        // Nor is anything saved any more that a waiting `leave` could go on after.
+        self.leaving.set(self.leaving.get().wrapping_add(1));
         self.chrome_listeners.borrow().iter().for_each(|l| l());
         for p in self.edit_pages.take() {
             p.cancel_write();
@@ -1484,12 +1510,11 @@ impl DeviceView {
         toolbar.add_bottom_bar(&status_inner);
         // Raised: the status bar stands out from the page like the header bar does.
         toolbar.set_bottom_bar_style(adw::ToolbarStyle::Raised);
-        let toasts = adw::ToastOverlay::new();
         toolbar.set_content(Some(&content_area));
-        toasts.set_child(Some(&toolbar));
+        let toasts = window.content().and_downcast::<adw::ToastOverlay>().unwrap_or_default();
         let sections = if is_device { CONTROLLER_SECTIONS } else { PROFILE_SECTIONS };
         let content_page =
-            adw::NavigationPage::builder().title(sections[0].title).tag("content").child(&toasts).build();
+            adw::NavigationPage::builder().title(sections[0].title).tag("content").child(&toolbar).build();
 
         let split = adw::NavigationSplitView::new();
         // Without a known effect, or with none, the preview starts with one that has colors.
@@ -1518,6 +1543,7 @@ impl DeviceView {
             listeners: RefCell::new(Vec::new()),
             chrome_listeners: RefCell::new(Vec::new()),
             busy: Cell::new(false),
+            saved_macro: Cell::new(None),
             quiet: Cell::new(None),
             status,
             status_icon,
@@ -1752,6 +1778,7 @@ impl DeviceView {
 
         let view = DeviceView { nav_page, ctl, side_list, device, version };
         view.update(dev, multi);
+        view.ctl.update_heading(); // the profile may have to be read first, or cannot be
         view
     }
 
