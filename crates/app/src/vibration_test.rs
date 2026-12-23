@@ -194,13 +194,13 @@ impl VibrationTest {
     }
 
     fn active(&self) -> Option<Slot> {
-        self.ctl.upgrade()?.active_slot()
+        self.ctl.upgrade()?.known.active_profile()
     }
 
     /// The page is in front and the controller free. Another window of the app (calibration, macro
     /// editor) takes the focus from the main one, so nothing runs behind those either.
     fn in_front(&self) -> bool {
-        self.mapped.get() && self.ctl.upgrade().is_some_and(|c| c.window.is_active() && !c.gone.get())
+        self.mapped.get() && self.ctl.upgrade().is_some_and(|c| c.window.is_active() && c.connected.get())
     }
 
     /// The strengths both motors should have now.
@@ -261,7 +261,8 @@ impl VibrationTest {
         let cmd =
             commands::with_device(commands::rumble_hold(want.0[0], want.0[1], want.1), ctl.device_arg().as_deref());
         let rx = client::spawn_job(ctl.path.clone(), vec![cmd], true);
-        let w = Rc::downgrade(self);
+        // Kept until the answer, also if the page closes meanwhile: the motors still have to be stopped.
+        let t = self.clone();
         glib::spawn_future_local(async move {
             let mut res = None;
             while let Ok(m) = rx.recv().await {
@@ -269,10 +270,9 @@ impl VibrationTest {
                     res = r.pop();
                 }
             }
-            let Some(t) = w.upgrade() else { return };
             t.waiting.set(false);
             // A failed stop is no news: the daemon stops the motors by itself.
-            if let (Some(Err(e)), true, Some(ctl)) = (&res, want.0 != [0; 2], t.ctl.upgrade()) {
+            if let (Some(Err(e)), true) = (&res, want.0 != [0; 2]) {
                 t.failed.set(true);
                 if matches!(e.code(), Some("bad_args" | "unknown_command")) {
                     ctl.toast("The running daemon is too old for this test. Update and restart it.");

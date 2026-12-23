@@ -6,7 +6,10 @@
 //! Needs a display and the mock daemon; run it like `ui_unplug`.
 
 use adw::prelude::*;
-use eightbitdo4linux_app::{client, commands, device::DeviceView};
+use eightbitdo4linux_app::{
+    client, commands,
+    device::{DeviceView, Target},
+};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::process::Command;
@@ -86,11 +89,13 @@ fn saving_neither_takes_the_focus_nor_drops_later_changes() {
     let dev: client::Device = serde_json::from_value::<Value>(state)
         .and_then(|s| serde_json::from_value(s.get("devices").and_then(|d| d.get(0)).cloned().unwrap_or(json!({}))))
         .unwrap();
-    let view = DeviceView::new(&win, path.clone(), &dev, false);
+    let (known, open) = (Rc::default(), Rc::new(|_, _| {}));
+    let view = DeviceView::new(&win, path.clone(), Some(&dev), false, Target::Slot(0), known, open);
     let nav = adw::NavigationView::new();
     nav.push(&view.nav_page);
     win.set_content(Some(&nav));
     win.present();
+    view.ctl.start();
     view.show("lighting");
     pump(2000);
     let before = get(0);
@@ -116,7 +121,7 @@ fn saving_neither_takes_the_focus_nor_drops_later_changes() {
     // As the window does with every state event.
     let tell = |view: &DeviceView| {
         let s = client::request(&path, 1, &["status".into()], &mut |_| {}).unwrap();
-        view.update(&serde_json::from_value(s["devices"][0].clone()).unwrap(), false);
+        view.update(Some(&serde_json::from_value(s["devices"][0].clone()).unwrap()), false);
     };
     let commits = || {
         let s = client::request(&path, 1, &["status".into()], &mut |_| {}).unwrap();
@@ -133,7 +138,7 @@ fn saving_neither_takes_the_focus_nor_drops_later_changes() {
             let now = summary();
             if now != seen {
                 tell(&view);
-                view.profiles_changed(Some(&now));
+                view.ctl.profiles_changed(Some(&now));
                 seen = now;
             }
         }
@@ -187,16 +192,16 @@ fn saving_neither_takes_the_focus_nor_drops_later_changes() {
     scale.set_value(60.0);
     pump(1000);
     tell(&view);
-    assert!(view.ctl.forgets() && !view.ctl.busy.get(), "the test needs a change that is not saved yet");
+    assert!(view.ctl.known.forgets() && !view.ctl.busy.get(), "the test needs a change that is not saved yet");
     let state = client::request(&path, 1, &["status".into()], &mut |_| {}).unwrap();
     let mut anew = state["devices"][0].clone();
     anew["profiles"] = Value::Null;
-    view.update(&serde_json::from_value(anew).unwrap(), false);
-    view.profiles_changed(None);
+    view.update(Some(&serde_json::from_value(anew).unwrap()), false);
+    view.ctl.profiles_changed(None);
     pump(1500);
     let mut read = state["devices"][0].clone();
     read["profiles"]["unsaved"] = json!(false);
-    view.update(&serde_json::from_value(read).unwrap(), false);
+    view.update(Some(&serde_json::from_value(read).unwrap()), false);
     pump(300);
     let says = |t| has_text(win.upcast_ref(), t);
     let (lost, saved) = (says("before the last changes were saved"), says("Saved to the controller."));
@@ -208,10 +213,12 @@ fn saving_neither_takes_the_focus_nor_drops_later_changes() {
     std::thread::sleep(Duration::from_secs(1));
     let state = client::request(&path, 1, &["status".into()], &mut |_| {}).unwrap();
     let dev = serde_json::from_value(state["devices"][0].clone()).unwrap();
-    let old = DeviceView::new(&win, path.clone(), &dev, false);
+    let (known, open) = (Rc::default(), Rc::new(|_, _| {}));
+    let old = DeviceView::new(&win, path.clone(), Some(&dev), false, Target::Slot(0), known, open);
     let nav = adw::NavigationView::new();
     nav.push(&old.nav_page);
     win.set_content(Some(&nav));
+    old.ctl.start();
     old.show("lighting");
     pump(2000);
     let gesture = wheel(old.nav_page.upcast_ref()).expect("a wheel");

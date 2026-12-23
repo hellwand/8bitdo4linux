@@ -1,5 +1,5 @@
 //! GTK regression test: "Delete" in the macro dialog must delete the macro the dialog was opened
-//! for, also if the profile button on the controller was pressed meanwhile (editing follows it).
+//! for, also if the profile button on the controller was pressed meanwhile.
 //!
 //! Needs a display and the mock daemon; run it like `ui_unplug`.
 
@@ -34,6 +34,22 @@ fn find_button(w: &gtk::Widget, tip: &str) -> Option<gtk::Button> {
     None
 }
 
+fn find_row(w: &gtk::Widget, title: &str) -> Option<adw::ActionRow> {
+    if let Some(r) = w.downcast_ref::<adw::ActionRow>()
+        && r.title() == title
+    {
+        return Some(r.clone());
+    }
+    let mut c = w.first_child();
+    while let Some(w) = c {
+        if let Some(r) = find_row(&w, title) {
+            return Some(r);
+        }
+        c = w.next_sibling();
+    }
+    None
+}
+
 #[test]
 #[ignore = "needs a display and the mock daemon"]
 fn deletes_the_macro_the_dialog_was_opened_for() {
@@ -48,7 +64,7 @@ fn deletes_the_macro_the_dialog_was_opened_for() {
         let up = MacroUpload { slot, index: 1, name: "Jump".into(), trigger: Output::P1, file };
         req(commands::macro_upload(&up));
     }
-    req(commands::profile_activate(Some(0)));
+    req(commands::profile_activate(Some(0), true));
 
     adw::init().unwrap();
     let app = adw::Application::builder().application_id("test.macrodelete").build();
@@ -56,13 +72,15 @@ fn deletes_the_macro_the_dialog_was_opened_for() {
     ui::activate(&app);
     pump(3000);
     let win = app.windows().into_iter().next().expect("main window");
+    find_row(win.upcast_ref(), "Profile 1: GTA").map(|r| ActionRowExt::activate(&r)).expect("a profile");
+    pump(2000);
     find_button(win.upcast_ref(), "Delete the macro").expect("a macro row").emit_clicked();
     pump(300);
     let dialog = gtk::Window::list_toplevels()
         .into_iter()
         .find_map(|w| w.downcast::<adw::MessageDialog>().ok())
         .expect("confirmation");
-    req(commands::profile_activate(Some(1)));
+    req(commands::profile_activate(Some(1), true));
     pump(2000);
     dialog.response("go");
     pump(3000);

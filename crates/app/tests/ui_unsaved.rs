@@ -4,9 +4,13 @@
 //! Needs a display and the mock daemon; run it like `ui_unplug`.
 
 use adw::prelude::*;
-use eightbitdo4linux_app::{client, device::DeviceView};
+use eightbitdo4linux_app::{
+    client,
+    device::{DeviceView, Target},
+};
 use serde_json::{Value, json};
 use std::process::Command;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 fn pump(ms: u64) {
@@ -47,11 +51,13 @@ fn moving_a_slider_back_leaves_nothing_unsaved() {
     let dev: client::Device = serde_json::from_value::<Value>(state)
         .and_then(|s| serde_json::from_value(s.get("devices").and_then(|d| d.get(0)).cloned().unwrap_or(json!({}))))
         .unwrap();
-    let view = DeviceView::new(&win, path.clone(), &dev, false);
+    let (known, open) = (Rc::default(), Rc::new(|_, _| {}));
+    let view = DeviceView::new(&win, path.clone(), Some(&dev), false, Target::Slot(0), known, open);
     let nav = adw::NavigationView::new();
     nav.push(&view.nav_page);
     win.set_content(Some(&nav));
     win.present();
+    view.ctl.start();
     view.show("vibration");
     pump(2000);
 

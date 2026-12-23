@@ -5,7 +5,11 @@
 
 use adw::prelude::*;
 use eightbitdo_proto::profile::Slot;
-use eightbitdo4linux_app::{client, commands, device::DeviceView, model};
+use eightbitdo4linux_app::{
+    client, commands,
+    device::{DeviceView, Target},
+    model,
+};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::process::Command;
@@ -50,17 +54,19 @@ fn apply_adopts_its_own_write_and_notices_others() {
     let dev: client::Device = serde_json::from_value::<Value>(state)
         .and_then(|s| serde_json::from_value(s.get("devices").and_then(|d| d.get(0)).cloned().unwrap_or(json!({}))))
         .unwrap();
-    let view = DeviceView::new(&win, path.clone(), &dev, false);
+    let (known, open) = (Rc::default(), Rc::new(|_, _| {}));
+    let view = DeviceView::new(&win, path.clone(), Some(&dev), false, Target::Slot(0), known, open);
     let nav = adw::NavigationView::new();
     nav.push(&view.nav_page);
     win.set_content(Some(&nav));
     win.present();
+    view.ctl.start();
     let request = |args: commands::Args| client::request(&path, 1, &args, &mut |_| {}).unwrap();
     let stored = || serde_json::from_value::<Slot>(request(commands::profile_get(0))["profile"].clone()).unwrap();
     let rename = |name: &str| request(commands::settings_set(0, &model::name_patch(name)));
     let ctl = view.ctl.clone();
     let shown = || ctl.profile.borrow().clone().unwrap();
-    let title = || ctl.list.borrow().as_ref().unwrap().slots[0].name.clone().unwrap();
+    let title = || ctl.known.list.borrow().as_ref().unwrap().slots[0].name.clone().unwrap();
     pump(2000);
     // How often the app went busy: a write is one time, reading again would be another.
     let (runs, was) = (Rc::new(Cell::new(0)), Cell::new(false));
@@ -111,7 +117,7 @@ fn apply_adopts_its_own_write_and_notices_others() {
     // An event that comes while there are unsaved edits is caught up with after Revert.
     rename("Third");
     let state = request(vec!["status".into()]);
-    view.profiles_changed(Some(&state["devices"][0]["profiles"]));
+    view.ctl.profiles_changed(Some(&state["devices"][0]["profiles"]));
     pump(500);
     assert_eq!((title().as_str(), dirty("sticks")), ("Other", true), "the edits are kept");
     view.show("sticks");
@@ -122,7 +128,7 @@ fn apply_adopts_its_own_write_and_notices_others() {
     // The command line changes other fields of two pages with unsaved edits. Applying one of them
     // must keep that, and the other page must know it too: also when its edit is put back.
     let tell = || {
-        view.profiles_changed(Some(&request(vec!["status".into()])["devices"][0]["profiles"]));
+        view.ctl.profiles_changed(Some(&request(vec!["status".into()])["devices"][0]["profiles"]));
         pump(300);
     };
     let (stick, old) = change("sticks");

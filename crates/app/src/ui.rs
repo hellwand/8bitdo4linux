@@ -2,13 +2,14 @@
 
 use crate::art::Art;
 use crate::client::{self, ClientEvent, Device, Problem, State};
-use crate::device::{Battery, DeviceView, Leave, connection_text, display_name};
-use crate::menu;
+use crate::device::{Battery, Ctl, DeviceView, Known, Open, Target, connection_text, display_name};
+use crate::pages::{self, Library};
+use crate::{library, menu};
 use adw::prelude::*;
 use gtk::{gio, glib};
 use serde_json::Value;
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 struct Ui {
     window: adw::ApplicationWindow,
@@ -17,9 +18,16 @@ struct Ui {
     toasts: adw::ToastOverlay,
     stack: gtk::Stack,
     status: adw::StatusPage,
+    /// What the status page adds to its text: a spinner or a command.
+    status_extra: adw::Bin,
     list: gtk::ListBox,
     version: gtk::Label,
     page: RefCell<Option<OpenDevice>>,
+    /// The opened profile, on top of the controller's page or (without a controller) of the list.
+    editor: RefCell<Option<DeviceView>>,
+    open: Open,
+    /// The profiles on this computer, for the time without a controller.
+    _library: Rc<Library>,
     state: RefCell<Option<State>>,
     shot: Option<Shot>,
     shot_scheduled: std::cell::Cell<bool>,
@@ -40,7 +48,8 @@ struct OpenDevice {
 
 /// Debug aid for reviewing the UI without a desktop: renders the window to a PNG and quits.
 /// `EIGHTBITDO4LINUX_SHOT="page=buttons;scheme=dark;view=back;select=P1;dirty=1;slot=1;size=700x800;out=/path.png"`
-/// (`slot`: the profile to edit, 0-based)
+/// (`slot`: the profile to edit, 0-based; `file=GTA`: one on this computer; `page=list`: the start page;
+/// `sidebar=1`: the list of pages in a narrow window; `delay=5000`: ms before the picture)
 struct Shot {
     page: String,
     dark: bool,
@@ -48,17 +57,20 @@ struct Shot {
     select: Option<String>,
     dirty: bool,
     apply: bool,
-    /// Switch to the next profile after `dirty`, and render the discard dialog it opens.
+    /// Leave the profile after `dirty`, and render the dialog that opens.
     guard: bool,
     /// Show the busy state of the status bar (no request is sent).
     busy: bool,
     poke: bool,
-    /// "menu", "about", "shortcuts", or the app action "quit", "apply", "revert": open/run that before the shot.
+    /// "menu", "more" (the first row's), "about", "shortcuts", or the app action "quit", "apply", "revert": open/run that before the shot.
     open: Option<String>,
     wizard: Option<String>,
     /// Render the macro editor for a macro with this name.
     macro_stem: Option<String>,
     slot: Option<usize>,
+    file: Option<String>,
+    sidebar: bool,
+    delay: u64,
     size: Option<(i32, i32)>,
     out: String,
 }
@@ -80,6 +92,9 @@ fn parse_shot() -> Option<Shot> {
         wizard: get("wizard"),
         macro_stem: get("macro"),
         slot: get("slot").and_then(|s| s.parse().ok()),
+        file: get("file"),
+        sidebar: get("sidebar").is_some(),
+        delay: get("delay").and_then(|s| s.parse().ok()).unwrap_or(900),
         size: get("size").and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))),
         out: get("out")?,
     })
@@ -102,19 +117,24 @@ pub fn activate(app: &adw::Application) {
     if let Some(settings) = gtk::Settings::default() {
         settings.set_gtk_overlay_scrolling(false);
     }
-    let ui = Rc::new(build(app));
+    let ui = Rc::new_cyclic(|weak| build(app, weak.clone()));
     install_actions(app, &ui);
     let weak = Rc::downgrade(&ui);
     ui.window.connect_close_request(move |w| {
-        let ctl = weak.upgrade().and_then(|ui| ui.page.borrow().as_ref().map(|p| p.view.ctl.clone()));
-        match ctl {
+        match weak.upgrade().and_then(|ui| ui.editor()) {
             Some(c) if c.any_dirty() => {
                 let w = w.clone();
                 // Discard and a successful Apply clear the edits, so this close goes through.
-                c.guard(Leave::Device, move |_| w.close(), |_| {});
+                c.leave(move |_| w.close());
                 glib::Propagation::Stop
             }
             _ => glib::Propagation::Proceed,
+        }
+    });
+    let weak = Rc::downgrade(&ui);
+    ui.nav.connect_popped(move |_, page| {
+        if let Some(ui) = weak.upgrade() {
+            ui.popped(page);
         }
     });
     let rx = client::spawn(client::socket_path());
@@ -155,16 +175,12 @@ fn install_actions(app: &adw::Application, ui: &Rc<Ui>) {
             ui.window.close();
         }
     });
-    for (a, f) in [
-        (&ui.apply_action, (|c: &Rc<crate::device::Ctl>| c.apply()) as fn(&Rc<crate::device::Ctl>)),
-        (&ui.revert_action, |c| c.revert()),
-    ] {
+    for (a, f) in [(&ui.apply_action, (|c: &Rc<Ctl>| c.apply()) as fn(&Rc<Ctl>)), (&ui.revert_action, |c| c.revert())] {
         a.set_enabled(false);
         let weak = Rc::downgrade(ui);
         a.connect_activate(move |_, _| {
             let Some(ui) = weak.upgrade() else { return };
-            let ctl = ui.page.borrow().as_ref().map(|p| p.view.ctl.clone());
-            if let Some(c) = ctl
+            if let Some(c) = ui.editor()
                 && main(&ui)
                 && c.can_edit_action()
             {
@@ -178,7 +194,7 @@ fn install_actions(app: &adw::Application, ui: &Rc<Ui>) {
     }
 }
 
-fn build(app: &adw::Application) -> Ui {
+fn build(app: &adw::Application, weak: Weak<Ui>) -> Ui {
     let status = adw::StatusPage::new();
     let list = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
@@ -194,8 +210,10 @@ fn build(app: &adw::Application) -> Ui {
         .child(&list)
         .build();
     let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&clamp).build();
+    let status_bin = pages::rows_page();
+    status_bin.set_child(Some(&status));
     let stack = gtk::Stack::new();
-    stack.add_named(&status, Some("status"));
+    stack.add_named(&status_bin, Some("status"));
     stack.add_named(&scroll, Some("devices"));
 
     let header = adw::HeaderBar::new();
@@ -227,15 +245,31 @@ fn build(app: &adw::Application) -> Ui {
     }
     window.present();
 
+    let open: Open = Rc::new(move |target, section| {
+        if let Some(ui) = weak.upgrade() {
+            ui.open_profile(target, section);
+        }
+    });
+    let library = Library::new(&status_bin, &window, &toasts, &open, None);
+    let status_extra = adw::Bin::new();
+    let below = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(24).build();
+    below.append(&status_extra);
+    below.append(&adw::Clamp::builder().maximum_size(640).child(&library.group).build());
+    status.set_child(Some(&below));
+
     let ui = Ui {
         window,
         nav,
         toasts,
         stack,
         status,
+        status_extra,
         list,
         version,
         page: RefCell::new(None),
+        editor: RefCell::new(None),
+        open,
+        _library: library,
         state: RefCell::new(None),
         shot: parse_shot(),
         shot_scheduled: Default::default(),
@@ -271,10 +305,11 @@ impl Ui {
         self.status.set_description(Some(&glib::markup_escape_text(text)));
         if busy {
             let spinner = gtk::Spinner::builder().spinning(true).width_request(32).height_request(32).build();
-            self.status.set_child(Some(&spinner));
+            self.status_extra.set_child(Some(&spinner));
             self.status.set_icon_name(None);
         } else {
-            self.status.set_child(if title == "Daemon not running" { Some(start_command()) } else { None }.as_ref());
+            self.status_extra
+                .set_child(if title == "Daemon not running" { Some(start_command()) } else { None }.as_ref());
             self.status.set_icon_name(Some(match title {
                 "Access denied" => "dialog-password-symbolic",
                 _ => "dialog-warning-symbolic",
@@ -291,7 +326,7 @@ impl Ui {
         menu::show_daemon_version(&self.version, st.as_ref().and_then(|s| s.daemon.as_deref()));
         if let Some(st) = &st {
             if st.devices.is_empty() {
-                self.status.set_child(gtk::Widget::NONE);
+                self.status_extra.set_child(gtk::Widget::NONE);
                 self.status.set_icon_name(Some("input-gaming-symbolic"));
                 self.status.set_title("No controller found");
                 self.status.set_description(Some(
@@ -304,60 +339,157 @@ impl Ui {
         }
         let before = self.last_count.replace(devices.len());
         let open = self.page.borrow().as_ref().map(|p| p.id.clone());
-        if open.is_none()
+        match open.map(|id| devices.iter().find(|d| d.id == id)) {
+            Some(Some(d)) => self.update_device(d, devices.len() > 1),
+            Some(None) => self.device_gone(st.is_some()),
+            None => {}
+        }
+        // A profile that stayed open without a controller gets the one that comes: its page goes
+        // below the profile.
+        if self.page.borrow().is_none()
             && self.shot.is_none()
             && let [d] = devices
-            && should_auto_open(self.auto_open.get(), before, devices.len())
+            && (self.editor().is_some() || should_auto_open(self.auto_open.get(), before, devices.len()))
         {
             self.open_device(&d.id.clone());
         }
-        if let Some(id) = open {
-            match devices.iter().find(|d| d.id == id) {
-                Some(d) => {
-                    let mut page = self.page.borrow_mut();
-                    if let Some(p) = page.as_mut() {
-                        p.view.update(d, devices.len() > 1);
-                        if p.profiles != d.profiles {
-                            p.profiles = d.profiles.clone();
-                            p.view.profiles_changed(d.profiles.as_ref());
-                        }
-                    }
-                }
-                None => {
-                    // Its own statement: without animations the pop below runs `connect_hidden` at
-                    // once, which borrows `page` again.
-                    let taken = self.page.borrow_mut().take();
-                    if let Some(p) = taken {
-                        p.view.ctl.gone.set(true);
-                        self.apply_action.set_enabled(false);
-                        self.revert_action.set_enabled(false);
-                        if p.view.has_unsaved() {
-                            // Nothing can be written any more; at least say so.
-                            self.toasts.add_toast(
-                                adw::Toast::builder()
-                                    .title("Controller disconnected. Unsaved changes were not written.")
-                                    .timeout(0)
-                                    .build(),
-                            );
-                        } else if p.view.ctl.forgets() && st.is_some() {
-                            // Without the daemon (`st`) it is not lost: the daemon saves when it ends.
-                            self.toasts
-                                .add_toast(adw::Toast::builder().title(crate::device::FORGOTTEN).timeout(0).build());
-                        }
-                        self.nav.pop_to_page(&self.nav.find_page("devices").expect("root page"));
-                    }
-                }
-            }
-        }
         if let Some(shot) = &self.shot
             && !self.shot_scheduled.get()
-            && let Some(d) = devices.first()
+            && (!devices.is_empty() || shot.page == "list" || st.is_some() && shot.file.is_some())
         {
             self.shot_scheduled.set(true);
-            if shot.page != "list" {
+            if let Some(d) = devices.first().filter(|_| shot.page != "list") {
                 self.open_device(&d.id.clone());
             }
             self.schedule_shot();
+        }
+    }
+
+    /// The opened profile.
+    fn editor(&self) -> Option<Rc<Ctl>> {
+        self.editor.borrow().as_ref().map(|v| v.ctl.clone())
+    }
+
+    /// New state of the open controller.
+    fn update_device(&self, d: &Device, multi: bool) {
+        if let Some(v) = self.editor.borrow().as_ref() {
+            v.update(Some(d), multi);
+        }
+        let ctl = {
+            let mut page = self.page.borrow_mut();
+            let Some(p) = page.as_mut() else { return };
+            p.view.update(Some(d), multi);
+            if p.profiles == d.profiles {
+                return;
+            }
+            p.profiles = d.profiles.clone();
+            p.view.ctl.clone()
+        };
+        // The page that shows what is on the controller; a profile on this computer does not.
+        let editor = self.editor().filter(|c| matches!(c.target, Target::Slot(_)));
+        editor.unwrap_or(ctl).profiles_changed(d.profiles.as_ref());
+    }
+
+    /// The controller of the open page (or the daemon) is gone. Its page and a profile on it close;
+    /// a profile on this computer stays open with its unsaved edits.
+    fn device_gone(&self, daemon: bool) {
+        let Some(p) = self.page.borrow_mut().take() else { return };
+        // Without the daemon it is not lost: the daemon saves when it ends.
+        let forgotten = p.view.ctl.known.forgets() && daemon;
+        p.view.ctl.known.forget();
+        p.view.ctl.close();
+        let mut pages = vec![self.nav.find_page("devices").expect("root page")];
+        let toast = |text| self.toasts.add_toast(adw::Toast::builder().title(text).timeout(0).build());
+        let mut unwritten = false;
+        let editor = self.editor.borrow_mut().take();
+        if let Some(v) = editor {
+            if matches!(v.ctl.target, Target::File(_)) {
+                v.update(None, false);
+                pages.push(v.nav_page.clone());
+                *self.editor.borrow_mut() = Some(v);
+            } else {
+                unwritten = v.has_unsaved();
+                self.close_editor(v);
+            }
+        }
+        // Nothing can be written any more; at least say so.
+        if unwritten {
+            toast("Controller disconnected. Unsaved changes were not written.");
+        } else if forgotten {
+            toast(crate::device::FORGOTTEN);
+        }
+        self.nav.replace(&pages);
+    }
+
+    fn close_editor(&self, v: DeviceView) {
+        v.ctl.close();
+        self.apply_action.set_enabled(false);
+        self.revert_action.set_enabled(false);
+    }
+
+    /// Opens a profile over the page it was chosen on; instead of the profile that is open, if any.
+    fn open_profile(self: &Rc<Self>, target: Target, section: Option<&'static str>) {
+        let old = self.editor.borrow_mut().take();
+        let view = {
+            let page = self.page.borrow();
+            let state = self.state.borrow();
+            let dev = page.as_ref().and_then(|p| state.as_ref()?.devices.iter().find(|d| d.id == p.id));
+            let known = page.as_ref().map(|p| p.view.ctl.known.clone()).unwrap_or_default();
+            let view = DeviceView::new(
+                &self.window,
+                client::socket_path(),
+                dev,
+                self.last_count.get() > 1,
+                target,
+                known,
+                self.open.clone(),
+            );
+            menu::show_daemon_version(&view.version, state.as_ref().and_then(|s| s.daemon.as_deref()));
+            view
+        };
+        // Ctrl+S / Ctrl+Z follow this page's unsaved state and the busy lock.
+        let (c, a, r) = (Rc::downgrade(&view.ctl), self.apply_action.clone(), self.revert_action.clone());
+        view.ctl.chrome_listeners.borrow_mut().push(Box::new(move || {
+            let on = c.upgrade().is_some_and(|c| c.can_edit_action());
+            a.set_enabled(on);
+            r.set_enabled(on);
+        }));
+        if let Some(s) = section {
+            view.show(s);
+        }
+        let (ctl, nav_page) = (view.ctl.clone(), view.nav_page.clone());
+        *self.editor.borrow_mut() = Some(view);
+        match old {
+            Some(old) => {
+                self.close_editor(old);
+                self.show_pages();
+            }
+            None => self.nav.push(&nav_page),
+        }
+        self.link_editor();
+        ctl.start();
+    }
+
+    /// The controller's page and the profile over it, from the start page on.
+    fn show_pages(&self) {
+        let mut pages = vec![self.nav.find_page("devices").expect("root page")];
+        pages.extend(self.page.borrow().as_ref().map(|p| p.view.nav_page.clone()));
+        pages.extend(self.editor.borrow().as_ref().map(|v| v.nav_page.clone()));
+        self.nav.replace(&pages);
+    }
+
+    /// A profile on this computer does not read the controller; it follows the page below it.
+    fn link_editor(&self) {
+        let (Some(p), Some(e)) = (self.page.borrow().as_ref().map(|p| p.view.ctl.clone()), self.editor()) else {
+            return;
+        };
+        if matches!(e.target, Target::File(_)) {
+            let e = Rc::downgrade(&e);
+            p.listeners.borrow_mut().push(Box::new(move |_| {
+                if let Some(e) = e.upgrade() {
+                    e.known_changed();
+                }
+            }));
         }
     }
 
@@ -411,35 +543,47 @@ impl Ui {
             },
             None => return,
         };
-        let view = DeviceView::new(&self.window, client::socket_path(), &dev, multi);
+        // A profile that is open already gets to know the controller with its page.
+        let known = self.editor().map_or_else(|| Rc::new(Known::default()), |e| e.known.clone());
+        let path = client::socket_path();
+        let view = DeviceView::new(&self.window, path, Some(&dev), multi, Target::Controller, known, self.open.clone());
         // Fixed for this page: it closes when the connection to the daemon ends.
         menu::show_daemon_version(&view.version, daemon.as_deref());
-        {
-            // Ctrl+S / Ctrl+Z follow this page's unsaved state and the busy lock.
-            let (c, a, r) = (Rc::downgrade(&view.ctl), self.apply_action.clone(), self.revert_action.clone());
-            view.ctl.chrome_listeners.borrow_mut().push(Box::new(move || {
-                let on = c.upgrade().is_some_and(|c| c.can_edit_action());
-                a.set_enabled(on);
-                r.set_enabled(on);
-            }));
-        }
-        let nav_page = view.nav_page.clone();
-        self.nav.push(&nav_page);
-        let weak = Rc::downgrade(self);
-        nav_page.connect_hidden(move |p| {
-            // Back navigation closes the page; stop updating it. A disconnect takes the page out
-            // before it pops, so only the user's own Back gets here with the page still registered.
-            if let Some(ui) = weak.upgrade() {
-                let mut cur = ui.page.borrow_mut();
-                if cur.as_ref().is_some_and(|c| &c.view.nav_page == p) {
-                    *cur = None;
-                    ui.apply_action.set_enabled(false);
-                    ui.revert_action.set_enabled(false);
-                    ui.auto_open.set(false);
-                }
-            }
-        });
+        let (ctl, nav_page) = (view.ctl.clone(), view.nav_page.clone());
         *self.page.borrow_mut() = Some(OpenDevice { id: id.to_owned(), profiles: dev.profiles.clone(), view });
+        if let Some(e) = self.editor.borrow().as_ref() {
+            e.update(Some(&dev), multi);
+        }
+        if self.editor().is_some() {
+            self.show_pages();
+            self.link_editor();
+        } else {
+            self.nav.push(&nav_page);
+        }
+        ctl.start();
+    }
+
+    /// The user went back. Pages that close by themselves are replaced, which does not get here.
+    fn popped(&self, page: &adw::NavigationPage) {
+        let is = |v: &DeviceView| v.nav_page == *page;
+        if self.editor.borrow().as_ref().is_some_and(is) {
+            let editor = self.editor.borrow_mut().take();
+            if let Some(v) = editor {
+                self.close_editor(v);
+            }
+            // The profile's page took the events meanwhile.
+            let below = self.page.borrow().as_ref().map(|p| (p.view.ctl.clone(), p.profiles.clone()));
+            if let Some((c, summary)) = below {
+                c.known_changed();
+                c.profiles_changed(summary.as_ref());
+            }
+        } else if self.page.borrow().as_ref().is_some_and(|p| is(&p.view)) {
+            let closed = self.page.borrow_mut().take();
+            if let Some(p) = closed {
+                p.view.ctl.close();
+            }
+            self.auto_open.set(false);
+        }
     }
 
     fn schedule_shot(self: &Rc<Self>) {
@@ -448,26 +592,39 @@ impl Ui {
             (shot.page.clone(), shot.view.clone(), shot.select.clone(), shot.dirty, shot.apply);
         let (wizard, poke, slot, guard) = (shot.wizard.clone(), shot.poke, shot.slot, shot.guard);
         let (busy, open) = (shot.busy, shot.open.clone());
+        let (file, sidebar, delay) = (shot.file.clone(), shot.sidebar, shot.delay);
         let macro_stem = shot.macro_stem.clone();
         let ui = self.clone();
         glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
-            if let Some(p) = ui.page.borrow().as_ref() {
-                if let Some(n) = slot {
-                    p.view.ctl.select_slot(n);
-                }
-                p.view.show(&page);
+            let device = ui.page.borrow().as_ref().map(|p| p.view.ctl.clone());
+            if let Some(name) = file {
+                let entry = library::list(&library::dir()).0.into_iter().find(|e| e.name() == name);
+                ui.open_profile(Target::File(Box::new(entry.expect("no such profile"))), None);
+            } else if let Some(c) = &device
+                && (slot.is_some() || crate::device::PROFILE_SECTIONS.iter().any(|s| s.key == page))
+            {
+                ui.open_profile(Target::Slot(slot.or(c.known.active()).unwrap_or(0)), None);
+            }
+            match (ui.editor.borrow().as_ref(), ui.page.borrow().as_ref()) {
+                _ if sidebar => {}
+                (Some(v), _) => v.show(&page),
+                (None, Some(p)) => p.view.show(&page),
+                _ => {}
+            }
+            let editor = ui.editor();
+            if let Some(c) = editor.as_ref().or(device.as_ref()) {
                 if poke {
                     // Debug: change every control of the page once, to catch handler loops (a hang here
                     // makes the screenshot time out).
-                    eprintln!("poked {} controls", p.view.ctl.poke_controls());
+                    eprintln!("poked {} controls", c.poke_controls());
                 }
                 if dirty {
-                    let pages = p.view.ctl.edit_pages.borrow().clone();
+                    let pages = c.edit_pages.borrow().clone();
                     for e in pages.iter().filter(|e| e.key == page) {
                         e.mark();
                     }
                 }
-                if let Some((art, toggles)) = p.view.ctl.buttons_art.borrow().as_ref() {
+                if let Some((art, toggles)) = c.buttons_art.borrow().as_ref() {
                     let idx = match view.as_deref() {
                         Some("back") => 1,
                         Some("top") => 2,
@@ -483,30 +640,30 @@ impl Ui {
                 }
             }
             if let Some(step) = wizard.as_deref()
-                && let Some(p) = ui.page.borrow().as_ref()
+                && let Some(c) = &device
             {
-                *ui.shot_target.borrow_mut() =
-                    Some(crate::calibrate::open_at(&p.view.ctl, Some(step)).upcast::<gtk::Widget>());
+                *ui.shot_target.borrow_mut() = Some(crate::calibrate::open_at(c, Some(step)).upcast::<gtk::Widget>());
             }
             if let Some(stem) = macro_stem.as_deref()
-                && let Some(p) = ui.page.borrow().as_ref()
+                && let Some(c) = &editor
             {
                 *ui.shot_target.borrow_mut() =
-                    crate::macro_editor::open_demo(&p.view.ctl, stem).map(|w| w.upcast::<gtk::Widget>());
+                    crate::macro_editor::open_demo(c, stem).map(|w| w.upcast::<gtk::Widget>());
             }
-            if apply && let Some(p) = ui.page.borrow().as_ref() {
-                p.view.ctl.apply();
-            }
-            if busy && let Some(p) = ui.page.borrow().as_ref() {
-                p.view.ctl.set_busy(true, "Writing to the controller");
-            }
-            if guard && let Some(p) = ui.page.borrow().as_ref() {
-                let c = p.view.ctl.clone();
-                c.select_slot((c.slot.get() + 1) % 3);
-                *ui.shot_target.borrow_mut() = gtk::Window::list_toplevels()
-                    .into_iter()
-                    .find_map(|w| w.downcast::<adw::MessageDialog>().ok())
-                    .map(|d| d.upcast::<gtk::Widget>());
+            if let Some(c) = &editor {
+                if apply {
+                    c.apply();
+                }
+                if busy {
+                    c.set_busy(true, "Writing to the controller");
+                }
+                if guard {
+                    c.leave(|_| {});
+                    *ui.shot_target.borrow_mut() = gtk::Window::list_toplevels()
+                        .into_iter()
+                        .find_map(|w| w.downcast::<adw::MessageDialog>().ok())
+                        .map(|d| d.upcast::<gtk::Widget>());
+                }
             }
             match open.as_deref() {
                 Some("about") => *ui.shot_target.borrow_mut() = Some(menu::about(ui.window.upcast_ref()).upcast()),
@@ -523,8 +680,9 @@ impl Ui {
                         .find_map(|w| w.downcast::<adw::MessageDialog>().ok())
                         .map(|d| d.upcast::<gtk::Widget>());
                 }
-                Some("menu") => {
-                    let btn = find_menu_button(ui.window.upcast_ref());
+                Some(which @ ("menu" | "more")) => {
+                    let icon = if which == "menu" { "open-menu-symbolic" } else { "view-more-symbolic" };
+                    let btn = find_menu_button(ui.window.upcast_ref(), icon);
                     if let Some(b) = btn {
                         b.popup();
                         *ui.shot_target.borrow_mut() = b.popover().map(|p| p.upcast());
@@ -534,7 +692,7 @@ impl Ui {
             }
             let ui2 = ui.clone();
             glib::timeout_add_local_once(
-                std::time::Duration::from_millis(if wizard.is_some() { 2600 } else { 900 }),
+                std::time::Duration::from_millis(if wizard.is_some() { 2600 } else { delay }),
                 move || ui2.take_shot(),
             );
         });
@@ -564,17 +722,17 @@ impl Ui {
     }
 }
 
-/// The first visible "Main menu" button (debug shots only).
-fn find_menu_button(w: &gtk::Widget) -> Option<gtk::MenuButton> {
+/// The first visible menu button with this icon (debug shots only).
+fn find_menu_button(w: &gtk::Widget, icon: &str) -> Option<gtk::MenuButton> {
     if let Some(b) = w.downcast_ref::<gtk::MenuButton>()
-        && b.icon_name().as_deref() == Some("open-menu-symbolic")
+        && b.icon_name().as_deref() == Some(icon)
         && b.is_mapped()
     {
         return Some(b.clone());
     }
     let mut c = w.first_child();
     while let Some(ch) = c {
-        if let Some(b) = find_menu_button(&ch) {
+        if let Some(b) = find_menu_button(&ch, icon) {
             return Some(b);
         }
         c = ch.next_sibling();

@@ -60,7 +60,7 @@ pub struct ColourPick {
     preview: Cell<Option<Rgb>>,
     drag_start: Cell<(f64, f64)>,
     /// Called on every change; `true` when the user made it.
-    on_set: RefCell<Option<SetHook>>,
+    on_set: RefCell<Vec<SetHook>>,
     /// Whether to report every movement of a drag too.
     live: Box<dyn Fn() -> bool>,
 }
@@ -77,7 +77,7 @@ impl ColourPick {
             rgb: Cell::new((255, 255, 255)),
             preview: Cell::new(None),
             drag_start: Cell::new((0.0, 0.0)),
-            on_set: RefCell::new(None),
+            on_set: RefCell::default(),
             live: Box::new(live),
         });
 
@@ -184,9 +184,7 @@ impl ColourPick {
     pub fn set(&self, rgb: Rgb, user: bool) {
         self.rgb.set(rgb);
         self.wheel.queue_draw();
-        if let Some(f) = self.on_set.borrow().as_ref() {
-            f(rgb, user);
-        }
+        self.on_set.borrow().iter().for_each(|f| f(rgb, user));
     }
 
     /// Lets the user pick, or greys the wheel and presets out (other widgets on the panel stay).
@@ -205,7 +203,7 @@ impl ColourPick {
     }
 
     pub fn connect_set(&self, f: impl Fn(Rgb, bool) + 'static) {
-        *self.on_set.borrow_mut() = Some(Box::new(f));
+        self.on_set.borrow_mut().push(Box::new(f));
     }
 }
 

@@ -26,6 +26,10 @@ All notable changes to this project are documented in this file. The format foll
   works for a level above the saved one and for a motor saved as off (#79, #81).
 - `rumble hold` in the daemon's socket: runs the motors until it is not repeated any more, with `--full`
   as if the highest level was saved (#81).
+- Profiles that are only on this computer can be opened and edited like the ones on the controller,
+  also without a controller. Nothing is written to the controller until you choose "Put on
+  controller" (#82).
+- Lighting: a picture of the controller shows the colors of the Dynamic and Fire Ring effects (#82).
 
 ### Changed
 
@@ -33,6 +37,17 @@ All notable changes to this project are documented in this file. The format foll
   and are saved to its flash memory once, a few seconds after the last change or when you close the app,
   instead of after every change. The status bar says when they are saved (#79).
 - Stopping the daemon saves such changes first.
+- **Choose a profile first, then edit it (#82).** A controller opens with its profiles. Opening one
+  makes it the active profile (without writing to the flash) and shows its pages: Buttons, Sticks &
+  Triggers, Vibration, Macros, Lighting and Motion. Its name is always above them. Overview, Firmware
+  and Maintenance are under "Controller".
+- If the controller switches to another profile while you edit, the page stays as it is, says so, and
+  saves to the profile you opened (#82).
+- Leaving a profile with unsaved changes asks once for all pages, and Apply saves all of them. Creating
+  and editing macros and the calibration no longer wait for unsaved changes on other pages (#82).
+- Empty profiles are created with "Set up" on the Profiles page instead of by their first Apply (#82).
+- The app shows its version as `v0.1.5` at the bottom left; the full text is in the tooltip and in
+  About (#83).
 - Saving a setting and opening a controller are faster: the app and the daemon no longer read the whole
   configuration several times. What was saved is still read back and compared (#78).
 

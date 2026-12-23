@@ -1,5 +1,8 @@
-//! The page of one controller: sidebar of sections, shared state (`Ctl`), the Apply/Revert model,
-//! busy and progress display, and the overview.
+//! The pages of a controller or of one profile: sidebar of sections, shared state (`Ctl`), the
+//! Apply/Revert model, busy and progress display, and the overview.
+//!
+//! A page has a fixed [`Target`]: the controller (its profiles, overview, firmware, maintenance) or
+//! one profile, in a slot or only on this computer. Another profile means another page.
 //!
 //! Editing model: every settings page edits a local copy; nothing is written until the page's
 //! "Apply" is pressed (flash writes are slow and wear the memory, so no write per change). A page
@@ -9,6 +12,7 @@
 use crate::art::{Art, View};
 use crate::client::{self, Connection, Device, JobMsg, RpcError};
 use crate::commands::{self, Args, ProfileList};
+use crate::library::{self, Entry};
 use crate::model;
 use crate::pages;
 use adw::prelude::*;
@@ -24,43 +28,96 @@ pub struct Section {
     pub key: &'static str,
     pub title: &'static str,
     pub icon: &'static str,
-    /// Uses the profile selector in the header.
-    pub per_profile: bool,
 }
 
-pub const SECTIONS: &[Section] = &[
-    Section { key: "overview", title: "Overview", icon: "go-home-symbolic", per_profile: false },
-    Section { key: "profiles", title: "Profiles", icon: "view-list-symbolic", per_profile: false },
-    Section { key: "buttons", title: "Buttons", icon: "applications-games-symbolic", per_profile: true },
-    Section { key: "sticks", title: "Sticks & Triggers", icon: "find-location-symbolic", per_profile: true },
-    Section { key: "vibration", title: "Vibration", icon: "audio-volume-high-symbolic", per_profile: true },
-    Section { key: "macros", title: "Macros", icon: "media-playlist-repeat-symbolic", per_profile: true },
-    Section { key: "lighting", title: "Lighting", icon: "display-brightness-symbolic", per_profile: true },
-    Section { key: "motion", title: "Motion", icon: "object-rotate-right-symbolic", per_profile: true },
-    Section { key: "firmware", title: "Firmware", icon: "software-update-available-symbolic", per_profile: false },
-    Section { key: "maintenance", title: "Maintenance", icon: "applications-utilities-symbolic", per_profile: false },
+/// The pages of the controller. The first one opens.
+pub const CONTROLLER_SECTIONS: &[Section] = &[
+    Section { key: "profiles", title: "Profiles", icon: "view-list-symbolic" },
+    Section { key: "overview", title: "Overview", icon: "go-home-symbolic" },
+    Section { key: "firmware", title: "Firmware", icon: "software-update-available-symbolic" },
+    Section { key: "maintenance", title: "Maintenance", icon: "applications-utilities-symbolic" },
 ];
 
-fn per_profile(key: &str) -> bool {
-    SECTIONS.iter().any(|s| s.key == key && s.per_profile)
-}
+/// The pages of one profile.
+pub const PROFILE_SECTIONS: &[Section] = &[
+    Section { key: "buttons", title: "Buttons", icon: "applications-games-symbolic" },
+    Section { key: "sticks", title: "Sticks & Triggers", icon: "find-location-symbolic" },
+    Section { key: "vibration", title: "Vibration", icon: "audio-volume-high-symbolic" },
+    Section { key: "macros", title: "Macros", icon: "media-playlist-repeat-symbolic" },
+    Section { key: "lighting", title: "Lighting", icon: "display-brightness-symbolic" },
+    Section { key: "motion", title: "Motion", icon: "object-rotate-right-symbolic" },
+];
 
 fn section_title(key: &str) -> &'static str {
-    SECTIONS.iter().find(|s| s.key == key).map_or("", |s| s.title)
+    PROFILE_SECTIONS.iter().find(|s| s.key == key).map_or("", |s| s.title)
 }
 
-/// What an action leaves behind; decides which unsaved edits it would drop.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Leave {
-    /// Another profile to edit: the pages of the edited profile.
-    Slot,
-    /// Back to the device list or closing the window: every page.
-    Device,
+/// What a page is about; it never changes while the page is open.
+#[derive(Clone)]
+pub enum Target {
+    Controller,
+    /// The profile in this slot of the controller (0-based).
+    Slot(usize),
+    /// A profile that is only on this computer.
+    File(Box<Entry>),
 }
 
-/// The pages with unsaved edits (key, dirty) that `leave` would drop.
-fn lost_pages(pages: &[(&'static str, bool)], leave: Leave) -> Vec<&'static str> {
-    pages.iter().filter(|(k, d)| *d && (leave == Leave::Device || per_profile(k))).map(|(k, _)| *k).collect()
+/// Opens a profile, on the page with this key if one is given.
+pub type Open = Rc<dyn Fn(Target, Option<&'static str>)>;
+
+/// What is known of the controller. Its page and the profile opened from there share it, so neither
+/// has to read again what the other wrote.
+#[derive(Default)]
+pub struct Known {
+    pub list: RefCell<Option<ProfileList>>,
+    /// The profile of each slot: `None` if it is empty, an error if it cannot be read.
+    slots: RefCell<Vec<Result<Option<Slot>, String>>>,
+    led: Rc<RefCell<Option<LedEffect>>>,
+    /// Revision of the controller's content after the app's last request; `None` while it is read
+    /// and with a daemon that does not tell it.
+    rev: Cell<Option<u64>>,
+    /// The controller shows settings it has not saved yet (see [`commands::unsaved`]).
+    unsaved: Cell<Option<bool>>,
+    /// Somebody else changed the controller: what is shown has to be read again (see `refresh`).
+    stale: Cell<bool>,
+}
+
+impl Known {
+    /// The active slot; `None` with the factory default and before the list is read.
+    pub fn active(&self) -> Option<usize> {
+        self.list.borrow().as_ref().map(|l| usize::from(l.cur_slot)).filter(|s| *s < 3)
+    }
+
+    /// The stored settings the controller runs with.
+    pub fn active_profile(&self) -> Option<Slot> {
+        self.slots.borrow().get(self.active()?)?.clone().ok()?
+    }
+
+    /// Returns whether that is a change.
+    fn set_active(&self, active: Option<usize>) -> bool {
+        let raw = active.map_or(3, |s| s as u16);
+        self.list.borrow_mut().as_mut().is_some_and(|l| std::mem::replace(&mut l.cur_slot, raw) != raw)
+    }
+
+    /// Has the controller settings it would forget when switched off?
+    pub fn forgets(&self) -> bool {
+        self.unsaved.get() == Some(true)
+    }
+
+    /// The app itself wrote something that changes more than one profile's settings.
+    pub fn outdate(&self) {
+        self.stale.set(true);
+    }
+
+    /// The controller is gone; another one may come.
+    pub fn forget(&self) {
+        self.list.take();
+        self.slots.take();
+        self.led.take();
+        self.rev.set(None);
+        self.unsaved.set(None);
+        self.stale.set(false);
+    }
 }
 
 /// Pages that are filled again after reading the controller: never one with unsaved edits, so an
@@ -69,18 +126,14 @@ fn pages_to_reload(pages: &[(&'static str, bool)]) -> Vec<&'static str> {
     pages.iter().filter(|(_, d)| !*d).map(|(k, _)| *k).collect()
 }
 
-/// The text of the discard dialog for the given page titles.
-fn guard_body(titles: &[&str]) -> String {
+/// The text of the dialog on leaving, for the given page titles.
+fn leave_body(titles: &[&str]) -> String {
     let names = match titles {
         [] => String::new(),
         [one] => (*one).to_owned(),
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     };
-    if titles.len() > 1 {
-        format!("Your changes on {names} are not written to the controller yet. To keep them, apply each page first.")
-    } else {
-        format!("Your changes on {names} are not written to the controller yet.")
-    }
+    format!("Your changes on {names} are not saved yet.")
 }
 
 /// What the one status bar at the bottom shows.
@@ -116,34 +169,6 @@ fn idle_line(parts: &[&str]) -> String {
     parts.iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(" \u{b7} ")
 }
 
-/// The rows of the header menu: title and whether the controller uses that profile.
-fn profile_rows(l: &ProfileList) -> Vec<(String, bool)> {
-    (0..3)
-        .map(|i| {
-            let s = l.slots.get(i);
-            (
-                model::slot_title(i, s.and_then(|s| s.name.as_deref()), s.is_some_and(|s| s.valid)),
-                usize::from(l.cur_slot) == i,
-            )
-        })
-        .collect()
-}
-
-/// The slot to edit after the controller switched from `before` to `after`: editing follows when
-/// it was on the running profile (or none was running) and nothing is unsaved. A profile picked on
-/// purpose while another runs stays.
-fn edit_follows(edited: usize, before: Option<usize>, after: Option<usize>, any_dirty: bool) -> Option<usize> {
-    let was_running = before.is_none_or(|b| b == edited);
-    after.filter(|a| *a != edited && was_running && !any_dirty)
-}
-
-/// Below the list: "Activate Profile N" for the edited profile, if it is saved and not active
-/// (an empty slot would only apply defaults, so the daemon refuses it).
-fn activate_offer(l: &ProfileList, edited: usize) -> Option<String> {
-    let saved = l.slots.get(edited).is_some_and(|s| s.valid);
-    (saved && usize::from(l.cur_slot) != edited).then(|| format!("Activate Profile {}", edited + 1))
-}
-
 type Hook = Box<dyn Fn(&Rc<Ctl>)>;
 /// What the pages are filled from: the profile and the LED effect.
 type Shown = (Option<Slot>, Option<LedEffect>);
@@ -167,7 +192,7 @@ pub struct EditPage {
     /// Counts the edits: a write that ends knows whether the page moved on meanwhile.
     edits: Cell<u32>,
     /// The last write failed: an instant page then shows Apply and Revert like any other, or its
-    /// edits could be neither saved nor dropped (and would block the Profiles page).
+    /// edits could be neither saved nor dropped.
     write_failed: Cell<bool>,
     pending: RefCell<Option<glib::SourceId>>,
 }
@@ -224,10 +249,16 @@ impl EditPage {
         self.instant.get() && !self.write_failed.get()
     }
 
-    /// Can every step of a drag go to the controller? Not if each write is a flash commit, creates the
-    /// profile (which reads everything again and locks the page) or has just failed.
-    pub fn live(&self) -> bool {
-        self.saves_itself() && self.ctl.upgrade().is_some_and(|c| c.live() && c.slot_valid())
+    /// Can every step of a drag go to the controller? Not if each write is a flash commit or has just
+    /// failed.
+    fn live(&self) -> bool {
+        self.saves_itself() && self.ctl.upgrade().is_some_and(|c| c.live())
+    }
+
+    /// Is every step of a drag taken over? For a profile on this computer the picture follows; its
+    /// file is written once the drag rests.
+    pub fn follows_drag(&self) -> bool {
+        self.live() || self.saves_itself() && self.ctl.upgrade().is_some_and(|c| c.is_file())
     }
 
     fn cancel_write(&self) {
@@ -366,22 +397,21 @@ impl EditPage {
 
 pub struct Ctl {
     pub path: PathBuf,
+    pub target: Target,
+    pub known: Rc<Known>,
+    pub open: Open,
     pub dev_id: RefCell<String>,
     pub model: String,
     /// More than one controller connected: requests then carry `--device <id>`.
     pub multi: Cell<bool>,
+    /// A profile that is only on this computer stays open without a controller.
+    pub connected: Cell<bool>,
     pub toasts: adw::ToastOverlay,
     pub window: adw::ApplicationWindow,
-    pub slot: Cell<usize>,
-    pub list: RefCell<Option<ProfileList>>,
-    /// The profile of the selected slot; the factory default when the slot is empty.
+    /// The profile this page edits, as it is stored.
     pub profile: RefCell<Option<Slot>>,
-    /// What the pages without a slot (Lighting, Motion) read: the records are global on the
-    /// controller, so any valid slot has them; the factory default when no slot is set up.
-    pub global: RefCell<Option<Slot>>,
-    /// What the slots hold, as last read or written; `None` for one that cannot be read.
-    saved: RefCell<Vec<Option<Slot>>>,
-    pub led: RefCell<Option<LedEffect>>,
+    /// The LED effect: the controller's, or for a profile on this computer the one to preview.
+    pub led: Rc<RefCell<Option<LedEffect>>>,
     /// The interactive illustration of the Buttons page (used by the screenshot helper).
     /// Every front-view picture of this device; they show the active profile's LED.
     pub arts: RefCell<Vec<Art>>,
@@ -391,8 +421,6 @@ pub struct Ctl {
     pub listeners: RefCell<Vec<Hook>>,
     /// Called whenever the unsaved-changes state may have changed (see [`Ctl::update_chrome`]).
     pub chrome_listeners: RefCell<Vec<Box<dyn Fn()>>>,
-    /// The controller disappeared from the state (set by the window).
-    pub gone: Cell<bool>,
     pub busy: Cell<bool>,
     /// The running requests belong to this page, which stays usable meanwhile.
     quiet: Cell<Option<&'static str>>,
@@ -406,32 +434,30 @@ pub struct Ctl {
     device_info: RefCell<(String, String)>,
     cur_dirty: Cell<bool>,
     recently_saved: Cell<bool>,
+    /// What the status bar says for a few seconds after that.
+    saved_text: RefCell<String>,
     saved_gen: Cell<u32>,
-    slot_chosen: Cell<bool>,
-    /// The latest active profile reported while busy (see `catch_up`).
-    missed_active: Cell<Option<Option<usize>>>,
+    /// Counts the attempts to leave the page: only the last one counts.
+    leaving: Cell<u32>,
     /// The profile summary of a state event that came while requests were running.
     missed: RefCell<Option<Value>>,
-    /// Revision of the controller's content after the app's last request; `None` while it is read
-    /// and with a daemon that does not tell it.
-    known_rev: Cell<Option<u64>>,
-    /// The controller shows settings it has not saved yet (see [`commands::unsaved`]).
-    unsaved: Cell<Option<bool>>,
-    /// Somebody else changed the controller: what is shown has to be read again (see `refresh`).
-    stale: Cell<bool>,
+    load_error: RefCell<Option<String>>,
     current: RefCell<&'static str>,
     // chrome
     banner: adw::Banner,
     busy_bar: gtk::ProgressBar,
     content_area: gtk::Box,
     stack: gtk::Stack,
-    /// The header's one profile menu: which profile the pages edit; its list marks the active one.
-    profile_menu: gtk::MenuButton,
-    /// The menu button's text; ellipsized so the header fits narrow windows (full text in the tooltip).
-    profile_label: gtk::Label,
+    heading: Heading,
     dots: RefCell<Vec<(&'static str, gtk::Image)>>,
     content_page: adw::NavigationPage,
     split: adw::NavigationSplitView,
+}
+
+/// The strip under the header bar that names the profile; it does not scroll away.
+struct Heading {
+    name: gtk::Label,
+    line: gtk::Label,
 }
 
 impl Ctl {
@@ -445,28 +471,30 @@ impl Ctl {
         self.toasts.add_toast(t);
     }
 
-    /// Picks the profile slot to edit (0-based) and loads it; asks first when that would drop
-    /// unsaved edits of the edited profile (see [`Ctl::guard`]).
-    pub fn select_slot(self: &Rc<Self>, n: usize) {
-        // The write of a page that saves by itself is waited for (in `guard`).
-        if n >= 3 || n == self.slot.get() || self.busy.get() && self.quiet.get().is_none() {
-            return;
-        }
-        // After an Apply from the dialog the list is read again (the write may have created the
-        // profile); `load` keeps the chosen slot.
-        self.guard(
-            Leave::Slot,
-            move |c| {
-                c.slot.set(n);
-                c.rebuild_profile_menu();
-                c.load(false);
-            },
-            |_| {},
-        );
+    /// The slot this page edits. [`CURRENT_SLOT`], which the daemon refuses, if it edits none.
+    pub fn slot(&self) -> usize {
+        if let Target::Slot(n) = self.target { n } else { CURRENT_SLOT }
     }
 
-    pub fn slot_valid(&self) -> bool {
-        self.list.borrow().as_ref().and_then(|l| l.slots.get(self.slot.get())).is_some_and(|s| s.valid)
+    fn is_file(&self) -> bool {
+        matches!(self.target, Target::File(_))
+    }
+
+    /// The profile's name, as the heading and the messages show it.
+    pub fn name(&self) -> String {
+        match &self.target {
+            Target::Controller => String::new(),
+            Target::Slot(n) => {
+                let name = self.profile.borrow().as_ref().and_then(|p| p.name.text());
+                model::slot_name(*n, name.as_deref())
+            }
+            Target::File(e) => e.name(),
+        }
+    }
+
+    /// Whether a profile can be written into a slot now.
+    pub fn can_put(&self) -> bool {
+        self.connected.get() && self.known.list.borrow().is_some()
     }
 
     pub fn device_arg(&self) -> Option<String> {
@@ -481,7 +509,6 @@ impl Ctl {
             self.quiet.set(None);
         }
         self.lock_content();
-        self.profile_menu.set_sensitive(!on || self.quiet.get().is_some());
         self.refresh_status();
         self.chrome_listeners.borrow().iter().for_each(|l| l());
     }
@@ -493,40 +520,39 @@ impl Ctl {
         self.content_area.set_sensitive(!self.busy.get() || free);
     }
 
-    /// Can changes be shown on the controller without saving each of them?
+    /// Can changes be shown on the controller without saving each of them? Not those of a profile on
+    /// this computer: they never reach it.
     fn live(&self) -> bool {
-        self.unsaved.get().is_some()
-    }
-
-    /// Has the controller settings it would forget when switched off?
-    pub fn forgets(&self) -> bool {
-        self.unsaved.get() == Some(true)
+        !self.is_file() && self.known.unsaved.get().is_some()
     }
 
     /// Takes over from the state whether everything is saved; an event older than the last reply
     /// does not count.
     fn note_unsaved(self: &Rc<Self>, summary: Option<&Value>) {
+        let known = &self.known;
         // Without a summary the daemon has met the controller anew, so quickly that the page is still
         // open. Whether it still has those settings shows when it is read again.
         let Some(summary) = summary else {
-            if self.forgets() {
-                self.unsaved.set(Some(false));
+            if known.forgets() {
+                known.unsaved.set(Some(false));
                 self.recently_saved.set(false); // about an earlier change
                 self.toasts.add_toast(adw::Toast::builder().title(FORGOTTEN).timeout(0).build());
             }
             return;
         };
-        if matches!((self.known_rev.get(), commands::revision(summary)), (Some(k), Some(r)) if r < k) {
+        if matches!((known.rev.get(), commands::revision(summary)), (Some(k), Some(r)) if r < k) {
             return;
         }
-        let before = self.unsaved.replace(commands::unsaved(summary));
-        if before == Some(true) && !self.forgets() {
-            self.show_saved();
+        let before = known.unsaved.replace(commands::unsaved(summary));
+        if before == Some(true) && !known.forgets() {
+            // All that was pending, maybe also from a profile that was open before this one.
+            self.show_saved("Saved to the controller.".to_owned());
         }
     }
 
-    /// Shows "Saved to the controller." in the status bar for a few seconds.
-    fn show_saved(self: &Rc<Self>) {
+    /// Shows what was saved in the status bar for a few seconds.
+    fn show_saved(self: &Rc<Self>, text: String) {
+        *self.saved_text.borrow_mut() = text;
         self.recently_saved.set(true);
         let n = self.saved_gen.get().wrapping_add(1);
         self.saved_gen.set(n);
@@ -546,22 +572,19 @@ impl Ctl {
     fn refresh_status(&self) {
         // The short writes of a page that saves by itself would only make the bar flicker.
         let busy = self.busy.get() && !(self.live() && self.quiet.get().is_some());
-        let state = status_state(busy, self.cur_dirty.get(), self.forgets(), self.recently_saved.get());
-        let key = *self.current.borrow();
+        let shown = self.known.forgets() && !self.is_file();
+        let state = status_state(busy, self.cur_dirty.get(), shown, self.recently_saved.get());
         let text = match state {
             Status::Busy => format!("{}\u{2026}", self.busy_text.borrow().trim_end_matches('\u{2026}')),
             Status::Unsaved => {
-                let new_profile = SECTIONS.iter().any(|s| s.key == key && s.per_profile) && !self.slot_valid();
-                format!(
-                    "Unsaved changes on {}{}",
-                    section_title(key),
-                    if new_profile { " (new profile, not on the controller yet)" } else { "" }
-                )
+                format!("Unsaved changes in {}: {}", self.name(), section_title(*self.current.borrow()))
             }
             Status::Shown => "On the controller, but not saved yet".to_owned(),
-            Status::Saved => "Saved to the controller.".to_owned(),
+            Status::Saved => self.saved_text.borrow().clone(),
             Status::Idle => {
-                let active = self.active_name().map(|n| format!("{n} active"));
+                // A profile's page says in its heading whether that one is active.
+                let active = matches!(self.target, Target::Controller).then(|| self.active_name()).flatten();
+                let active = active.map(|n| format!("{n} active"));
                 let info = self.device_info.borrow();
                 idle_line(&[active.as_deref().unwrap_or(""), &info.0, &info.1])
             }
@@ -618,12 +641,12 @@ impl Ctl {
                     JobMsg::Done(results) => {
                         ctl.set_busy(false, "");
                         for v in results.iter().flatten() {
-                            if commands::foreign_change(ctl.known_rev.get(), v) {
-                                ctl.stale.set(true);
+                            if commands::foreign_change(ctl.known.rev.get(), v) {
+                                ctl.known.stale.set(true);
                             }
-                            ctl.known_rev.set(commands::revision(v).or(ctl.known_rev.get()));
+                            ctl.known.rev.set(commands::revision(v).or(ctl.known.rev.get()));
                             if let (true, Some(saved)) = (ctl.live(), v.get("saved").and_then(Value::as_bool)) {
-                                ctl.unsaved.set(Some(!saved));
+                                ctl.known.unsaved.set(Some(!saved));
                             }
                         }
                         if let Some(t) = then.take() {
@@ -644,34 +667,53 @@ impl Ctl {
     fn show_load_error(&self, msg: &str) {
         // Edits still have to be moved onto what the controller holds (see `apply_page`); without
         // any, `refresh` would only repeat the failed reading.
-        self.stale.set(self.any_dirty());
-        self.banner.set_title(&glib::markup_escape_text(msg));
-        self.banner.set_button_label(Some("Retry"));
-        self.banner.set_revealed(true);
+        self.known.stale.set(self.any_dirty());
+        *self.load_error.borrow_mut() = Some(msg.to_owned());
         self.stack.set_sensitive(false);
+        self.update_banner();
+    }
+
+    /// The banner on every page: a failed reading, or that the controller runs another profile.
+    fn update_banner(&self) {
+        let own = self.known.active() == Some(self.slot());
+        let other = self.active_name().filter(|_| matches!(self.target, Target::Slot(_)) && !own);
+        let (text, button) = match (self.load_error.borrow().as_ref(), other) {
+            (Some(e), _) => (e.clone(), "Retry".to_owned()),
+            (None, Some(other)) => {
+                let name = self.name();
+                (
+                    format!("The controller switched to {other}. You are still editing {name}."),
+                    format!("Make {name} active"),
+                )
+            }
+            _ => return self.banner.set_revealed(false),
+        };
+        self.banner.set_title(&glib::markup_escape_text(&text));
+        // The label takes an underscore for a mnemonic.
+        self.banner.set_button_label(Some(&button.replace('_', "__")));
+        self.banner.set_revealed(true);
+    }
+
+    fn banner_clicked(self: &Rc<Self>) {
+        if self.load_error.borrow().is_some() {
+            self.load();
+        } else {
+            self.activate(Some(self.slot()), false);
+        }
     }
 
     /// The write of a page that saves by itself: the page stays usable, and nothing is read again
     /// afterwards, because the daemon has compared what the controller holds.
     fn write_quietly(self: &Rc<Self>, page: Rc<EditPage>) {
-        let cmds = match page.build_commands(self) {
-            Ok(c) => c,
-            Err(m) => return self.toast(&m),
-        };
-        // Moved and put back, easily within one drag: that must not end in reading everything again.
-        if cmds.is_empty() && self.slot_valid() && !page.write_failed.get() {
+        // Moved and put back, easily within one drag: nothing to write, nor to fill in again.
+        if !page.write_failed.get() && page.build_commands(self).is_ok_and(|c| c.is_empty()) {
             page.dirty.set(false);
             self.update_chrome();
             return self.refresh();
         }
-        // An empty slot becomes a profile by the write; the lists have to follow.
-        if !self.slot_valid() || cmds.is_empty() {
-            return self.apply_page(page, |c, _| c.load(false));
-        }
         self.quiet.set(Some(page.key));
         let p = page.clone();
-        self.apply_page(page, move |c, sent| {
-            c.adopt(sent);
+        self.apply_page(page, move |c| {
             *p.base.borrow_mut() = c.shown();
             c.notify_listeners();
             c.update_chrome();
@@ -681,50 +723,60 @@ impl Ctl {
     /// Takes over what was just written, as if it had been read.
     fn adopt(self: &Rc<Self>, cmds: &[Args]) {
         let Some(new) = with_commands(&self.shown(), cmds) else {
-            self.stale.set(true);
+            self.known.stale.set(true);
             return;
         };
-        if self.global_slot() == self.slot.get() {
-            self.global.borrow_mut().clone_from(&new.0);
-        }
-        if let Some(s) = self.saved.borrow_mut().get_mut(self.slot.get()) {
-            s.clone_from(&new.0);
+        if let Some(s) = self.known.slots.borrow_mut().get_mut(self.slot()) {
+            *s = Ok(new.0.clone());
         }
         self.show(new);
     }
 
-    /// The profile the controller runs; `None` if it runs none. Also right after a switch on the
-    /// controller, when `global` still waits for unsaved edits.
-    pub fn active_slot(&self) -> Option<Slot> {
-        let list = self.list.borrow();
-        let l = list.as_ref()?;
-        let i = usize::from(l.cur_slot);
-        l.slots.get(i).filter(|s| s.valid)?;
-        self.saved.borrow().get(i)?.clone()
-    }
-
+    /// The effect to preview is no part of a profile on this computer.
     fn shown(&self) -> Shown {
-        (self.profile.borrow().clone(), *self.led.borrow())
+        (self.profile.borrow().clone(), self.led.borrow().filter(|_| !self.is_file()))
     }
 
     fn show(&self, (profile, led): Shown) {
         *self.profile.borrow_mut() = profile;
-        *self.led.borrow_mut() = led;
+        if !self.is_file() {
+            *self.led.borrow_mut() = led;
+        }
+    }
+
+    /// Fills a new page. A profile of the controller also becomes the active one: the lighting is
+    /// then visible and the buttons can be tried at once. That is not saved to the flash.
+    pub fn start(self: &Rc<Self>) {
+        let activate = |c: &Rc<Ctl>| {
+            if let Target::Slot(n) = c.target
+                && c.known.active() != Some(n)
+            {
+                c.activate(Some(n), false);
+            }
+        };
+        if let Target::File(e) = &self.target {
+            *self.profile.borrow_mut() = Some(e.slot.clone());
+            self.after_load();
+        } else if self.known.list.borrow().is_none() || self.known.stale.get() {
+            self.load_then(activate);
+        } else if self.show_known() {
+            activate(self);
+        }
     }
 
     /// (Re)loads the profiles, the active slot and the LED effect.
-    pub fn load(self: &Rc<Self>, pick_slot: bool) {
-        self.load_then(pick_slot, |_| {});
+    pub fn load(self: &Rc<Self>) {
+        self.load_then(|_| {});
     }
 
     /// [`Ctl::load`], then `then` if it worked.
-    fn load_then(self: &Rc<Self>, pick_slot: bool, then: impl FnOnce(&Rc<Ctl>) + 'static) {
+    fn load_then(self: &Rc<Self>, then: impl FnOnce(&Rc<Ctl>) + 'static) {
         if self.busy.get() {
             return;
         }
         // Before the reading, so that a failed one is not repeated without end.
-        self.stale.set(false);
-        self.known_rev.set(None);
+        self.known.stale.set(false);
+        self.known.rev.set(None);
         self.run(
             "Reading the controller",
             vec![commands::profile_get_all(), commands::led_get()],
@@ -739,42 +791,42 @@ impl Ctl {
                     Some(Err(e)) => return ctl.show_load_error(&load_error_text(&e)),
                     None => return,
                 };
-                *ctl.led.borrow_mut() = it.next().and_then(Result::ok).and_then(|v| commands::parse_led(&v).ok());
-                let valid = |i: usize| list.slots.get(i).is_some_and(|s| s.valid);
-                if pick_slot || !ctl.slot_chosen.get() {
-                    let cur = usize::from(list.cur_slot);
-                    ctl.slot.set(if valid(cur) { cur } else { (0..3).find(|i| valid(*i)).unwrap_or(0) });
-                    ctl.slot_chosen.set(true);
+                *ctl.known.led.borrow_mut() = it.next().and_then(Result::ok).and_then(|v| commands::parse_led(&v).ok());
+                *ctl.known.list.borrow_mut() = Some(list);
+                *ctl.known.slots.borrow_mut() = slots;
+                if ctl.show_known() {
+                    then(ctl);
                 }
-                *ctl.list.borrow_mut() = Some(list);
-                // An empty slot is edited from the factory default.
-                let get = |i: usize| match slots.get(i) {
-                    Some(Err(m)) => Err(m.clone()),
-                    Some(Ok(Some(s))) => Ok(s.clone()),
-                    _ => Ok(model::default_slot(i)),
-                };
-                *ctl.saved.borrow_mut() = (0..slots.len()).map(|i| get(i).ok()).collect();
-                let (own, global) = match (get(ctl.slot.get()), get(ctl.global_slot())) {
-                    (Ok(o), Ok(g)) => (o, g),
-                    (Err(m), _) | (_, Err(m)) => {
-                        ctl.rebuild_profile_menu(); // another profile can still be chosen
-                        return ctl.show_load_error(&m);
-                    }
-                };
-                *ctl.profile.borrow_mut() = Some(own);
-                *ctl.global.borrow_mut() = Some(global);
-                ctl.banner.set_revealed(false);
-                ctl.stack.set_sensitive(true);
-                ctl.after_load();
-                then(ctl);
             },
         );
+    }
+
+    /// Fills the pages from what is known of the controller; false if the profile cannot be shown.
+    fn show_known(self: &Rc<Self>) -> bool {
+        if let Target::Slot(n) = self.target {
+            let error = match self.known.slots.borrow().get(n) {
+                Some(Ok(Some(s))) => {
+                    *self.profile.borrow_mut() = Some(s.clone());
+                    None
+                }
+                Some(Err(m)) => Some(m.clone()),
+                _ => Some("This profile is not on the controller any more.".to_owned()),
+            };
+            if let Some(m) = error {
+                self.show_load_error(&m);
+                return false;
+            }
+        }
+        self.load_error.take();
+        self.stack.set_sensitive(true);
+        self.after_load();
+        true
     }
 
     /// What the controller runs, as the menus name it ("Profile 1: GTA", "Factory default");
     /// `None` before the list is read.
     pub fn active_name(&self) -> Option<String> {
-        let list = self.list.borrow();
+        let list = self.known.list.borrow();
         let l = list.as_ref()?;
         let s = usize::from(l.cur_slot);
         Some(if s < 3 {
@@ -784,16 +836,7 @@ impl Ctl {
         })
     }
 
-    /// The slot whose values the live view explains: the active one.
-    pub fn global_slot(&self) -> usize {
-        self.list.borrow().as_ref().map_or(0, |l| usize::from(l.cur_slot)).min(2)
-    }
-
     fn after_load(self: &Rc<Self>) {
-        let active = self.list.borrow().as_ref().map(|l| usize::from(l.cur_slot)).filter(|s| *s < 3);
-        for a in self.arts.borrow().iter() {
-            a.set_active_profile(active);
-        }
         let pages: Vec<_> = self.edit_pages.borrow().clone();
         let flags: Vec<_> = pages.iter().map(|p| (p.key, p.dirty.get())).collect();
         let keep = pages_to_reload(&flags);
@@ -803,8 +846,15 @@ impl Ctl {
         for p in pages.iter().filter(|p| !keep.contains(&p.key)) {
             p.rebase(self);
         }
+        self.known_changed();
+    }
+
+    /// Shows what is known of the controller; the settings pages stay as they are.
+    pub fn known_changed(self: &Rc<Self>) {
+        for a in self.arts.borrow().iter() {
+            a.set_active_profile(self.known.active().filter(|_| !self.is_file()));
+        }
         self.notify_listeners();
-        self.rebuild_profile_menu();
         self.update_chrome();
     }
 
@@ -817,60 +867,59 @@ impl Ctl {
         }
     }
 
-    /// The controller reports another active profile (switched with its own button, or by another
-    /// client): header, status bar, live caption, pictures and the Profiles page follow at once,
-    /// also while pages hold unsaved edits (those are kept).
-    ///
-    /// When the edited profile was the active one and nothing is unsaved, editing moves along to
-    /// the new active profile, so the header names the profile that is running.
-    ///
-    /// Returns whether the active profile changed.
-    pub fn follow_active(self: &Rc<Self>, active: Option<usize>) -> bool {
-        let before = {
-            let mut list = self.list.borrow_mut();
-            let Some(l) = list.as_mut() else { return false };
-            let now = (l.cur_slot < 3).then_some(usize::from(l.cur_slot));
-            if now == active {
-                return false;
+    /// A state event with a changed profile summary. Another active profile (switched with the
+    /// controller's own button, or by another client) shows at once, but what is being edited stays;
+    /// a change made elsewhere is read, unless pages hold unsaved edits.
+    pub fn profiles_changed(self: &Rc<Self>, summary: Option<&Value>) {
+        match summary {
+            // The running request may be the reason.
+            Some(s) if self.busy.get() => {
+                *self.missed.borrow_mut() = Some(s.clone());
+                return;
             }
-            l.cur_slot = active.map_or(3, |s| s as u16);
-            now
-        };
-        for a in self.arts.borrow().iter() {
-            a.set_active_profile(active);
+            Some(s) => self.take_in(s, true),
+            None => self.known.stale.set(true),
         }
-        let valid = |s: usize| self.list.borrow().as_ref().and_then(|l| l.slots.get(s)).is_some_and(|i| i.valid);
-        // The caller reads the controller again right after (nothing unsaved), with this slot.
-        if let Some(n) = edit_follows(self.slot.get(), before, active, self.any_dirty()).filter(|n| valid(*n)) {
-            self.slot.set(n);
-        }
-        self.notify_listeners();
-        self.rebuild_profile_menu();
-        self.update_chrome();
-        true
+        self.refresh();
     }
 
-    /// Follows an active profile that was reported while requests were running. Doing it at once
-    /// would move `slot` under a running read, and the pages would show the old slot's data under
-    /// the new slot's name.
+    fn take_in(self: &Rc<Self>, summary: &Value, check_news: bool) {
+        let rev = self.known.rev.get().zip(commands::revision(summary));
+        if rev.is_some_and(|(known, event)| event < known) {
+            return; // older than the last reply
+        }
+        if let Some(a) = summary.get("active")
+            && self.known.set_active(a.as_u64().map(|n| n as usize).filter(|n| *n < 3))
+        {
+            self.known_changed();
+        }
+        if check_news && self.is_news(summary) {
+            self.known.stale.set(true);
+        }
+    }
+
+    /// Takes in the event that came while requests were running.
     fn catch_up(self: &Rc<Self>) {
         if self.busy.get() {
             return; // another request followed; its end gets here again
         }
-        let moved = self.missed_active.take().is_some_and(|a| self.follow_active(a));
-        // Without revisions (old daemon) there is no telling whose change it was.
-        let missed = self.missed.take().filter(|_| self.known_rev.get().is_some());
-        if moved || missed.is_some_and(|m| self.is_news(&m)) {
-            self.stale.set(true);
+        if let Some(m) = self.missed.take() {
+            // Without revisions (old daemon) there is no telling whose change it was.
+            self.take_in(&m, self.known.rev.get().is_some());
         }
         self.refresh();
+    }
+
+    /// Does the page show something of the controller that somebody else has changed?
+    fn outdated(&self) -> bool {
+        self.known.stale.get() && !self.is_file()
     }
 
     /// Reads the controller again if somebody else changed it; with unsaved edits, or while a
     /// request runs, that waits until they are written or dropped.
     fn refresh(self: &Rc<Self>) {
-        if self.stale.get() && !self.busy.get() && !self.any_dirty() {
-            self.load(false);
+        if self.outdated() && !self.busy.get() && !self.any_dirty() {
+            self.load();
         }
     }
 
@@ -878,202 +927,75 @@ impl Ctl {
     /// each own save would lock the page.
     fn is_news(&self, summary: &Value) -> bool {
         let led = || summary.get("led").and_then(|l| LedEffect::deserialize(l).ok());
-        news(self.known_rev.get(), commands::revision(summary), led(), *self.led.borrow())
+        news(self.known.rev.get(), commands::revision(summary), led(), *self.known.led.borrow())
     }
 
-    /// Runs `go` now, or asks first when it would drop unsaved edits (see [`Leave`]). Discard
-    /// reverts those pages, then runs `go`; Apply (offered when one page has edits) writes them and
-    /// runs `go` once the write succeeded; Cancel and Apply run `cancel` right away.
-    ///
-    /// A page that saves by itself is not asked about: its write is only brought forward.
-    pub fn guard(
-        self: &Rc<Self>,
-        leave: Leave,
-        go: impl FnOnce(&Rc<Ctl>) + 'static,
-        cancel: impl FnOnce(&Rc<Ctl>) + 'static,
-    ) {
-        let flags: Vec<_> = self.edit_pages.borrow().iter().map(|p| (p.key, p.dirty.get())).collect();
-        let lost = lost_pages(&flags, leave);
-        if lost.is_empty() {
-            return go(self);
+    fn dirty_pages(&self) -> Vec<Rc<EditPage>> {
+        self.edit_pages.borrow().iter().filter(|p| p.dirty.get()).cloned().collect()
+    }
+
+    /// Runs `f` as soon as no request runs.
+    fn when_idle(self: &Rc<Self>, f: impl FnOnce(&Rc<Ctl>) + 'static) {
+        if !self.busy.get() {
+            return f(self);
         }
-        let lost_now: Vec<_> = self.edit_pages.borrow().iter().filter(|p| lost.contains(&p.key)).cloned().collect();
-        // Also with other pages to ask about: `go` could not read anything while the write runs.
-        if self.busy.get() && lost_now.iter().any(|p| p.saves_itself()) {
-            let c = self.clone();
-            glib::timeout_add_local_once(std::time::Duration::from_millis(100), move || c.guard(leave, go, cancel));
-            return;
-        }
-        if let [page] = lost_now.as_slice()
-            && page.saves_itself()
-        {
-            cancel(self);
+        let c = self.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(100), move || c.when_idle(f));
+    }
+
+    /// Writes the pages with unsaved edits, each after the previous one, then runs `go`. If a write
+    /// fails it ends there.
+    pub fn save_all(self: &Rc<Self>, go: impl FnOnce(&Rc<Ctl>) + 'static) {
+        self.when_idle(move |c| {
+            let Some(page) = c.dirty_pages().into_iter().next() else { return go(c) };
             page.cancel_write();
-            return self.apply_page(page.clone(), |c, _| go(c));
-        }
-        // Nothing may be written behind the dialog.
-        lost_now.iter().for_each(|p| p.cancel_write());
-        let titles: Vec<_> = lost.iter().map(|k| section_title(k)).collect();
-        let d =
-            adw::MessageDialog::new(Some(&self.window), Some("Discard unsaved changes?"), Some(&guard_body(&titles)));
-        d.add_response("cancel", "Cancel");
-        d.add_response("discard", "Discard");
-        d.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
-        // Apply writes one page; several at once could overwrite each other on an empty slot.
-        if lost.len() == 1 {
-            d.add_response("apply", "Apply");
-            d.set_response_appearance("apply", adw::ResponseAppearance::Suggested);
-        }
-        d.set_default_response(Some("cancel"));
-        d.set_close_response("cancel");
-        let (c, go, cancel) = (self.clone(), Cell::new(Some(go)), Cell::new(Some(cancel)));
-        d.connect_response(None, move |_, r| {
-            let pages: Vec<_> = c.edit_pages.borrow().iter().filter(|p| lost.contains(&p.key)).cloned().collect();
-            match r {
-                "discard" => {
-                    for p in &pages {
-                        p.reload(&c);
-                    }
-                    c.update_chrome();
-                    if let Some(g) = go.take() {
-                        g(&c);
-                    }
-                }
-                "apply" => {
-                    if let Some(f) = cancel.take() {
-                        f(&c);
-                    }
-                    if let (Some(p), Some(g)) = (pages.into_iter().next(), go.take()) {
-                        c.apply_page(p, |c, _| g(c));
-                    }
-                }
-                _ => {
-                    pages.iter().filter(|p| p.saves_itself()).for_each(|p| p.schedule_write(400));
-                    if let Some(f) = cancel.take() {
-                        f(&c);
-                    }
-                }
-            }
+            c.apply_page(page, move |c| {
+                c.after_write();
+                c.save_all(go);
+            });
         });
-        d.present();
     }
 
-    /// The header menu: the edited profile on the button; in the list all three slots (check mark =
-    /// edited, "Active" = the one the controller uses) and, for a saved profile that is not the
-    /// active one, "Activate Profile N" below.
-    fn rebuild_profile_menu(self: &Rc<Self>) {
-        let Some(l) = self.list.borrow().clone() else { return };
-        let edited = self.slot.get();
-        let rows = profile_rows(&l);
-        let Some((title, edited_active)) = rows.get(edited).cloned() else { return };
-        // Without this the button reads like the running profile (seen with Profile 2 active).
-        self.profile_label.set_text(&if edited_active { title.clone() } else { format!("{title} (not active)") });
-        let tip =
-            if edited_active { format!("Editing {title}, the active profile") } else { format!("Editing {title}") };
-        self.profile_menu.set_tooltip_text(Some(&tip));
-        self.profile_menu.update_property(&[gtk::accessible::Property::Label(&format!("Profile: {tip}"))]);
-        // The same popover with new content: an open menu stays open when the active profile changes.
-        let pop = self.profile_menu.popover().unwrap_or_else(|| {
-            let p = gtk::Popover::new();
-            self.profile_menu.set_popover(Some(&p));
-            p
+    /// The one place that asks about unsaved edits: runs `go` once there are none left, saved or
+    /// discarded. A page that saves by itself is not asked about, its write is only brought forward.
+    pub fn leave(self: &Rc<Self>, go: impl FnOnce(&Rc<Ctl>) + 'static) {
+        let n = self.leaving.get().wrapping_add(1);
+        self.leaving.set(n);
+        let go = move |c: &Rc<Ctl>| {
+            if c.leaving.get() == n {
+                go(c);
+            }
+        };
+        self.when_idle(move |c| {
+            let asked: Vec<_> = c.dirty_pages().into_iter().filter(|p| !p.saves_itself()).collect();
+            if asked.is_empty() {
+                return c.save_all(go);
+            }
+            if c.leaving.get() != n {
+                return; // the later attempt asks
+            }
+            let titles: Vec<_> = asked.iter().map(|p| section_title(p.key)).collect();
+            let heading = format!("Unsaved changes in {}", c.name());
+            let d = adw::MessageDialog::new(Some(&c.window), Some(&heading), Some(&leave_body(&titles)));
+            d.add_response("cancel", "Cancel");
+            d.add_response("discard", "Discard");
+            d.add_response("apply", "Apply");
+            d.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+            d.set_response_appearance("apply", adw::ResponseAppearance::Suggested);
+            d.set_default_response(Some("cancel"));
+            d.set_close_response("cancel");
+            let (c, go) = (c.clone(), Cell::new(Some(go)));
+            d.connect_response(None, move |_, r| {
+                if r == "discard" {
+                    asked.iter().for_each(|p| p.reload(&c));
+                    c.update_chrome();
+                }
+                if let Some(go) = go.take().filter(|_| r != "cancel") {
+                    c.save_all(go);
+                }
+            });
+            d.present();
         });
-        let col = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(2)
-            .margin_top(4)
-            .margin_bottom(4)
-            .margin_start(4)
-            .margin_end(4)
-            .build();
-        for (slot, (text, active)) in rows.into_iter().enumerate() {
-            let row = gtk::Box::builder().spacing(8).build();
-            let check = gtk::Image::from_icon_name("object-select-symbolic");
-            check.set_opacity(if slot == edited { 1.0 } else { 0.0 });
-            // Opacity hides it only visually: a screen reader still finds it.
-            check.update_state(&[gtk::accessible::State::Hidden(slot != edited)]);
-            check.update_property(&[gtk::accessible::Property::Label("Editing")]);
-            row.append(&check);
-            // Regular weight like menu items; a button would make its label bold.
-            row.append(&gtk::Label::builder().label(&text).xalign(0.0).hexpand(true).css_classes(["body"]).build());
-            if active {
-                row.append(&gtk::Label::builder().label("Active").css_classes(["body", "dim-label"]).build());
-            }
-            let btn = gtk::Button::builder().child(&row).css_classes(["flat"]).build();
-            let name = match (slot == edited, active) {
-                (true, true) => format!("{text}, editing, active"),
-                (true, false) => format!("{text}, editing"),
-                (false, true) => format!("{text}, active"),
-                (false, false) => text,
-            };
-            btn.update_property(&[gtk::accessible::Property::Label(&name)]);
-            let (c, pop2) = (Rc::downgrade(self), pop.clone());
-            btn.connect_clicked(move |_| {
-                pop2.popdown();
-                if let Some(c) = c.upgrade() {
-                    c.select_slot(slot);
-                }
-            });
-            col.append(&btn);
-        }
-        let offer = activate_offer(&l, edited);
-        col.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        // The factory default (no profile active) cannot be edited, only used: a click activates
-        // it, and it carries the "Active" mark when the controller runs it.
-        {
-            let none_active = l.cur_slot >= 3;
-            let row = gtk::Box::builder().spacing(8).build();
-            let spacer = gtk::Image::from_icon_name("object-select-symbolic");
-            spacer.set_opacity(0.0);
-            spacer.update_state(&[gtk::accessible::State::Hidden(true)]);
-            row.append(&spacer);
-            row.append(
-                &gtk::Label::builder().label(model::NO_PROFILE).xalign(0.0).hexpand(true).css_classes(["body"]).build(),
-            );
-            if none_active {
-                row.append(&gtk::Label::builder().label("Active").css_classes(["body", "dim-label"]).build());
-            }
-            let btn = gtk::Button::builder()
-                .child(&row)
-                .css_classes(["flat"])
-                .tooltip_text("Use the controller's factory default, no profile (it cannot be edited)")
-                .build();
-            let name =
-                if none_active { format!("{}, active", model::NO_PROFILE) } else { model::NO_PROFILE.to_owned() };
-            btn.update_property(&[gtk::accessible::Property::Label(&name)]);
-            let (c, pop2) = (Rc::downgrade(self), pop.clone());
-            btn.connect_clicked(move |_| {
-                pop2.popdown();
-                if let Some(c) = c.upgrade()
-                    && !none_active
-                {
-                    c.activate(None);
-                }
-            });
-            col.append(&btn);
-        }
-        if let Some(text) = offer {
-            // Indented like the rows' names (behind the check mark column).
-            let row = gtk::Box::builder().spacing(8).build();
-            let spacer = gtk::Image::from_icon_name("object-select-symbolic");
-            spacer.set_opacity(0.0);
-            row.append(&spacer);
-            row.append(&gtk::Label::builder().label(&text).xalign(0.0).css_classes(["body"]).build());
-            let btn = gtk::Button::builder()
-                .child(&row)
-                .css_classes(["flat"])
-                .tooltip_text("Make the profile you are editing the one the controller uses")
-                .build();
-            let (c, pop2) = (Rc::downgrade(self), pop.clone());
-            btn.connect_clicked(move |_| {
-                pop2.popdown();
-                if let Some(c) = c.upgrade() {
-                    c.activate(Some(edited));
-                }
-            });
-            col.append(&btn);
-        }
-        pop.set_child(Some(&col));
     }
 
     pub fn update_chrome(&self) {
@@ -1087,29 +1009,50 @@ impl Ctl {
             dot.set_visible(pages.iter().any(|p| p.key == *k && p.dirty.get()));
         }
         drop(pages);
+        self.heading.name.set_text(&self.name());
+        self.heading.line.set_text(&match self.target {
+            Target::Slot(n) => {
+                let active = if self.known.active() == Some(n) { "Active" } else { "Not active" };
+                format!("Profile {} on the controller \u{b7} {active}", n + 1)
+            }
+            _ => "Only on this computer".to_owned(),
+        });
+        self.update_banner();
         self.chrome_listeners.borrow().iter().for_each(|l| l());
     }
 
-    /// Makes a saved slot (or none) the active profile on the controller, persistently.
-    pub fn activate(self: &Rc<Self>, slot: Option<usize>) {
-        if self.any_dirty() {
-            return self.toast("Apply or revert your unsaved changes first.");
+    /// Makes a saved slot (or none) the active profile. Without `persist` that lasts until the
+    /// controller is switched off or something is saved to it; it costs no flash write.
+    ///
+    /// Only the active marker changes, so unsaved edits do not matter. It is shown at once and read
+    /// again if the controller did not follow.
+    pub fn activate(self: &Rc<Self>, slot: Option<usize>, persist: bool) {
+        if self.busy.get() {
+            return;
         }
-        let what = slot.map_or_else(|| model::NO_PROFILE.to_owned(), |s| format!("Profile {}", s + 1));
-        self.run("Switching the active profile", vec![commands::profile_activate(slot)], true, move |ctl, res| {
-            if let Some(e) = res.iter().find_map(|r| r.as_ref().err()) {
-                return ctl.toast_error(e);
-            }
-            let unverified =
-                res.first().and_then(|r| r.as_ref().ok()).and_then(|v| v.get("verified")).and_then(Value::as_bool)
-                    == Some(false);
-            ctl.toast(&if unverified {
-                format!("{what} activated, but the controller did not confirm it.")
-            } else {
-                format!("{what} is active.")
-            });
-            ctl.load(false);
-        });
+        self.known.set_active(slot);
+        self.known_changed();
+        self.quiet.set(Some(*self.current.borrow()));
+        self.run(
+            "Switching the active profile",
+            vec![commands::profile_activate(slot, persist)],
+            true,
+            move |ctl, res| {
+                let what = ctl.active_name().unwrap_or_default();
+                match res.first() {
+                    Some(Ok(v)) if !commands::unconfirmed(v) => {
+                        if persist {
+                            ctl.toast(&format!("{what} is active."));
+                        }
+                        return;
+                    }
+                    Some(Ok(_)) => ctl.toast(&format!("{what} activated, but the controller did not confirm it.")),
+                    Some(Err(e)) => ctl.toast_error(e),
+                    None => {}
+                }
+                ctl.load();
+            },
+        );
     }
 
     /// Debug aid (screenshot helper): changes every combo row, switch and scale of the visible page
@@ -1155,11 +1098,15 @@ impl Ctl {
         *self.current.borrow_mut() = key;
         self.lock_content();
         self.stack.set_visible_child_name(key);
-        let s = SECTIONS.iter().find(|s| s.key == key).expect("section");
+        let s = CONTROLLER_SECTIONS.iter().chain(PROFILE_SECTIONS).find(|s| s.key == key).expect("section");
         self.content_page.set_title(s.title);
-        self.profile_menu.set_visible(s.per_profile);
         self.split.set_show_content(true);
         self.update_chrome();
+    }
+
+    /// The key of the visible page.
+    pub fn section(&self) -> &'static str {
+        *self.current.borrow()
     }
 
     /// Drops the visible page's edits (the Revert button).
@@ -1182,35 +1129,28 @@ impl Ctl {
     pub fn apply(self: &Rc<Self>) {
         let key = *self.current.borrow();
         let Some(page) = self.edit_pages.borrow().iter().find(|p| p.key == key).cloned() else { return };
-        if !self.slot_valid() {
-            return self.apply_page(page, |c, _| c.load(false)); // creates the profile
-        }
-        self.apply_page(page, |c, sent| {
-            c.adopt(sent);
-            if c.stale.get() {
-                return c.load(false); // also with edits on other pages: they are kept
-            }
-            c.after_load();
-        });
+        self.apply_page(page, Self::after_write);
     }
 
-    /// Writes one page's edits; `next` runs after a successful write and reloads what it needs
-    /// (pages with unsaved edits keep them, see [`pages_to_reload`]); it gets what was sent.
+    /// Shows what was written; also with edits on other pages: they are kept.
+    fn after_write(self: &Rc<Self>) {
+        if self.outdated() { self.load() } else { self.after_load() }
+    }
+
+    /// Writes one page's edits; `next` runs after a successful write and shows what it needs
+    /// (pages with unsaved edits keep them, see [`pages_to_reload`]).
     ///
     /// If somebody else changed the controller, that is read first: the page writes all its fields.
-    fn apply_page(self: &Rc<Self>, page: Rc<EditPage>, next: impl FnOnce(&Rc<Ctl>, &[Args]) + 'static) {
+    fn apply_page(self: &Rc<Self>, page: Rc<EditPage>, next: impl FnOnce(&Rc<Ctl>) + 'static) {
         if self.busy.get() {
             return;
         }
-        if self.stale.get() {
-            let (valid, quiet) = (self.slot_valid(), self.quiet.get());
+        if self.outdated() {
+            let quiet = self.quiet.get();
             // Until it is written: a page that saves by itself needs Apply and Revert if this fails.
             let failed = page.write_failed.replace(true);
             self.update_chrome();
-            return self.load_then(false, move |c| {
-                if c.slot_valid() != valid {
-                    return c.toast("The profile was created or deleted elsewhere. Check it, then apply again.");
-                }
+            return self.load_then(move |c| {
                 page.write_failed.set(failed);
                 c.quiet.set(quiet);
                 c.apply_page(page, next);
@@ -1224,7 +1164,7 @@ impl Ctl {
         };
         // The write that failed may have reached the controller: then nothing differs any more, but
         // the daemon does not save it by itself.
-        if failed && self.forgets() && !cmds.iter().any(|c| c[1] == "set") {
+        if failed && !self.is_file() && self.known.forgets() && !cmds.iter().any(|c| c[1] == "set") {
             cmds.push(commands::settings_commit());
             page.dirty.set(true); // until that has worked
         }
@@ -1232,7 +1172,21 @@ impl Ctl {
             self.quiet.set(None);
             page.reload(self);
             self.update_chrome();
-            return next(self, &[]);
+            return next(self);
+        }
+        if let Target::File(e) = &self.target {
+            self.quiet.set(None);
+            let saved = self.save_file(e, &cmds);
+            page.write_failed.set(saved.is_err());
+            if let Err(m) = saved {
+                self.toast(&m);
+                return self.update_chrome();
+            }
+            page.dirty.set(false);
+            self.adopt(&cmds);
+            self.update_chrome();
+            self.show_saved(format!("Saved to {} on this computer.", self.name()));
+            return next(self);
         }
         let sent = cmds.clone();
         let live = self.live() && page.instant.get();
@@ -1250,48 +1204,61 @@ impl Ctl {
             let unverified = res.iter().filter_map(|r| r.as_ref().ok()).any(commands::unconfirmed);
             // Edited meanwhile (a page that saves by itself): those edits have their own write.
             page.dirty.set(page.edits.get() != edits);
+            ctl.adopt(&sent);
             ctl.update_chrome();
             if unverified {
-                let done = if ctl.forgets() { "Sent to the controller" } else { "Saved" };
+                let done = if ctl.known.forgets() { "Sent to the controller" } else { "Saved" };
                 ctl.toast(&format!("{done}, but reading the controller back did not confirm every value."));
-            } else if !ctl.forgets() {
-                ctl.show_saved();
+            } else if !ctl.known.forgets() {
+                ctl.show_saved(format!("Saved to {}.", ctl.name()));
             }
-            next(ctl, &sent);
+            next(ctl);
             if unverified {
-                ctl.load(false); // show what it really holds (nothing if `next` is reading already)
+                ctl.load(); // show what it really holds (nothing if `next` is reading already)
             }
         });
     }
-}
 
-/// Command templates built by the pages use this as a placeholder for the selected slot.
-pub const CURRENT_SLOT: usize = usize::MAX;
+    /// The write of a profile that is only on this computer: the same changes, merged into its file.
+    fn save_file(&self, e: &Entry, cmds: &[Args]) -> Result<(), String> {
+        let new = with_commands(&self.shown(), cmds).and_then(|(p, _)| p);
+        library::write(&e.path, &new.ok_or("These settings do not fit the profile.")?, Some(&library::today()))
+    }
 
-impl Ctl {
-    /// Resolves the slot placeholder. A `settings set` for a slot without a profile cannot be
-    /// sent (the daemon refuses it), so it becomes a `profile set` of the factory default with the
-    /// patch merged in: the first Apply on an empty slot creates the profile.
-    fn fill_slot(&self, mut c: Args) -> Args {
-        let slot = self.slot.get();
-        for a in c.iter_mut() {
-            if *a == CURRENT_SLOT.to_string() {
-                *a = slot.to_string();
-            }
+    /// The profile of this page as a file on this computer, with what was saved since it opened.
+    pub fn entry(&self) -> Option<Entry> {
+        let Target::File(e) = &self.target else { return None };
+        Some(Entry { slot: self.profile.borrow().clone()?, ..(**e).clone() })
+    }
+
+    /// The page has closed. Its widgets and the hooks that fill them hold each other.
+    pub fn close(&self) {
+        // The vibration test stops its motors: nothing is left to do that afterwards.
+        self.connected.set(false);
+        self.chrome_listeners.borrow().iter().for_each(|l| l());
+        for p in self.edit_pages.take() {
+            p.cancel_write();
+            p.reload.take();
+            p.commands.take();
         }
-        let empty = !self.list.borrow().as_ref().and_then(|l| l.slots.get(slot)).is_some_and(|s| s.valid);
-        if empty && c.len() >= 4 && c[0] == "settings" && c[1] == "set" {
-            let patch: Value = serde_json::from_str(&c[3]).unwrap_or(Value::Null);
-            let mut base = serde_json::to_value(model::default_slot(slot)).unwrap_or(Value::Null);
-            model::merge_patch(&mut base, &patch);
-            match serde_json::from_value::<Slot>(base) {
-                Ok(s) => return commands::profile_set(slot, &s),
-                Err(e) => eprintln!("default profile with patch is not a profile: {e}"),
-            }
+        self.listeners.take();
+        self.chrome_listeners.take();
+        self.arts.take();
+        self.buttons_art.take();
+    }
+
+    /// Resolves the slot placeholder.
+    fn fill_slot(&self, mut c: Args) -> Args {
+        for a in c.iter_mut().filter(|a| **a == CURRENT_SLOT.to_string()) {
+            *a = self.slot().to_string();
         }
         c
     }
 }
+
+/// Command templates built by the pages use this as a placeholder for the slot of the edited
+/// profile. No controller has such a slot, so an unresolved one is refused.
+pub const CURRENT_SLOT: usize = usize::MAX;
 
 /// See [`Ctl::is_news`]. `known` and `rev` are revisions, `None` from a daemon without them; the
 /// star button of the controller changes the effect without a new revision.
@@ -1336,13 +1303,13 @@ fn load_error_text(e: &RpcError) -> String {
     }
 }
 
+/// The page of a controller or of one profile (see [`Target`]).
 pub struct DeviceView {
     pub nav_page: adw::NavigationPage,
     pub ctl: Rc<Ctl>,
     side_list: gtk::ListBox,
-    overview: Overview,
-    side_title: adw::WindowTitle,
-    firmware: adw::StatusPage,
+    /// The parts that only the controller's page has: overview, title and firmware page.
+    device: Option<(Overview, adw::WindowTitle, adw::StatusPage)>,
     pub version: gtk::Label,
 }
 
@@ -1451,7 +1418,16 @@ fn info_row(title: &str) -> adw::ActionRow {
 }
 
 impl DeviceView {
-    pub fn new(window: &adw::ApplicationWindow, path: PathBuf, dev: &Device, multi: bool) -> DeviceView {
+    /// `dev` is `None` for a profile on this computer without a controller.
+    pub fn new(
+        window: &adw::ApplicationWindow,
+        path: PathBuf,
+        dev: Option<&Device>,
+        multi: bool,
+        target: Target,
+        known: Rc<Known>,
+        open: Open,
+    ) -> DeviceView {
         let stack = gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).build();
         let banner = adw::Banner::builder().use_markup(true).build();
         let busy_bar = gtk::ProgressBar::builder().valign(gtk::Align::Center).width_request(160).build();
@@ -1485,58 +1461,56 @@ impl DeviceView {
         status_inner.append(&status_end);
         status_inner.add_css_class("toolbar");
 
-        let profile_label = gtk::Label::builder()
-            .label("\u{2026}")
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .max_width_chars(34)
-            .build();
-        let profile_box = gtk::Box::builder().spacing(6).build();
-        profile_box.append(&profile_label);
-        profile_box.append(&gtk::Image::from_icon_name("pan-down-symbolic"));
-        let profile_menu =
-            gtk::MenuButton::builder().child(&profile_box).tooltip_text("Profile you are editing").build();
-        profile_menu.update_property(&[gtk::accessible::Property::Label("Profile you are editing")]);
-
         let content_area = gtk::Box::new(gtk::Orientation::Vertical, 0);
         content_area.set_vexpand(true);
         content_area.append(&stack);
         stack.set_vexpand(true);
 
+        let is_device = matches!(target, Target::Controller);
+        let is_file = matches!(target, Target::File(_));
+        let (strip, heading) = build_heading(is_file);
+        strip.set_visible(!is_device);
         let header = adw::HeaderBar::new();
-        header.pack_end(&profile_menu);
-        let overlay_col = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        overlay_col.append(&banner);
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&header);
-        toolbar.add_top_bar(&overlay_col);
+        toolbar.add_top_bar(&banner);
+        toolbar.add_top_bar(&strip);
         toolbar.add_bottom_bar(&status_inner);
         // Raised: the status bar stands out from the page like the header bar does.
         toolbar.set_bottom_bar_style(adw::ToolbarStyle::Raised);
         let toasts = adw::ToastOverlay::new();
         toolbar.set_content(Some(&content_area));
         toasts.set_child(Some(&toolbar));
-        let content_page = adw::NavigationPage::builder().title("Overview").tag("content").child(&toasts).build();
+        let sections = if is_device { CONTROLLER_SECTIONS } else { PROFILE_SECTIONS };
+        let content_page =
+            adw::NavigationPage::builder().title(sections[0].title).tag("content").child(&toasts).build();
 
         let split = adw::NavigationSplitView::new();
+        // Without a known effect, or with none, the preview starts with one that has colors.
+        let led = if is_file {
+            let now = model::shown_effect(*known.led.borrow());
+            Rc::new(RefCell::new(Some(if now == LedEffect::Off { model::LED_CHOICES[0].0 } else { now })))
+        } else {
+            known.led.clone()
+        };
         let ctl = Rc::new(Ctl {
             path,
-            dev_id: RefCell::new(dev.id.clone()),
-            model: dev.model.clone(),
+            target,
+            known,
+            open,
+            dev_id: RefCell::default(),
+            model: dev.map(|d| d.model.clone()).unwrap_or_default(),
             multi: Cell::new(multi),
+            connected: Cell::new(dev.is_some()),
             toasts,
             window: window.clone(),
-            slot: Cell::new(0),
-            list: RefCell::new(None),
             profile: RefCell::new(None),
-            global: RefCell::new(None),
-            saved: RefCell::default(),
-            led: RefCell::new(None),
+            led,
             arts: RefCell::new(Vec::new()),
             buttons_art: RefCell::new(None),
             edit_pages: RefCell::new(Vec::new()),
             listeners: RefCell::new(Vec::new()),
             chrome_listeners: RefCell::new(Vec::new()),
-            gone: Cell::new(false),
             busy: Cell::new(false),
             quiet: Cell::new(None),
             status,
@@ -1547,29 +1521,29 @@ impl DeviceView {
             device_info: RefCell::new((String::new(), String::new())),
             cur_dirty: Cell::new(false),
             recently_saved: Cell::new(false),
+            saved_text: RefCell::default(),
             saved_gen: Cell::new(0),
-            slot_chosen: Cell::new(false),
-            missed_active: Cell::new(None),
+            leaving: Cell::new(0),
             missed: RefCell::new(None),
-            known_rev: Cell::new(None),
-            unsaved: Cell::new(None),
-            stale: Cell::new(false),
-            current: RefCell::new("overview"),
+            load_error: RefCell::new(None),
+            current: RefCell::new(sections[0].key),
             banner,
             busy_bar,
             content_area,
             stack: stack.clone(),
-            profile_menu,
-            profile_label,
+            heading,
             dots: RefCell::new(Vec::new()),
             content_page: content_page.clone(),
             split: split.clone(),
         });
 
-        // Overview
-        let overview = build_overview(dev);
-        ctl.arts.borrow_mut().push(overview.art.clone());
-        {
+        for (key, w) in pages::build(&ctl) {
+            stack.add_named(&w, Some(key));
+        }
+        let side_title = adw::WindowTitle::new("", "");
+        let device = dev.filter(|_| is_device).map(|dev| {
+            let overview = build_overview(dev);
+            ctl.arts.borrow_mut().push(overview.art.clone());
             // Follows the controller: loads, its own profile button, activations from the app.
             let (c, row) = (Rc::downgrade(&ctl), overview.active.clone());
             ctl.chrome_listeners.borrow_mut().push(Box::new(move || {
@@ -1577,13 +1551,16 @@ impl DeviceView {
                     row.set_subtitle(&n);
                 }
             }));
+            stack.add_named(&overview.page, Some("overview"));
+            let fw =
+                adw::StatusPage::builder().icon_name("software-update-available-symbolic").title("Firmware").build();
+            stack.add_named(&fw, Some("firmware"));
+            (overview, side_title.clone(), fw)
+        });
+        let put = is_file.then(|| pages::put_button(&ctl));
+        if let Some(b) = &put {
+            strip.append(b);
         }
-        stack.add_named(&overview.page, Some("overview"));
-        for (key, w) in pages::build(&ctl) {
-            stack.add_named(&w, Some(key));
-        }
-        let fw = adw::StatusPage::builder().icon_name("software-update-available-symbolic").title("Firmware").build();
-        stack.add_named(&fw, Some("firmware"));
 
         // Chrome handlers
         {
@@ -1602,14 +1579,14 @@ impl DeviceView {
             let c = Rc::downgrade(&ctl);
             ctl.banner.connect_button_clicked(move |_| {
                 if let Some(c) = c.upgrade() {
-                    c.load(false);
+                    c.banner_clicked();
                 }
             });
         }
 
         // Sidebar
         let side_list = gtk::ListBox::builder().css_classes(["navigation-sidebar"]).build();
-        for s in SECTIONS {
+        for s in sections {
             // Plain rows (icon, title, dot): lower than action rows, so the sidebar stays compact.
             let line = gtk::Box::builder().spacing(10).margin_top(6).margin_bottom(6).margin_start(4).build();
             line.append(&gtk::Image::from_icon_name(s.icon));
@@ -1634,33 +1611,76 @@ impl DeviceView {
             ctl.dots.borrow_mut().push((s.key, dot));
             side_list.append(&row);
         }
-        {
-            let c = Rc::downgrade(&ctl);
-            side_list.connect_row_selected(move |_, row| {
-                let (Some(row), Some(c)) = (row, c.upgrade()) else { return };
-                let name = row.widget_name();
-                if let Some(s) = SECTIONS.iter().find(|s| s.key == name.as_str()) {
-                    c.show_section(s.key);
+        if is_device {
+            // Below the profiles: what belongs to the controller itself.
+            side_list.set_header_func(|row, _| {
+                if row.index() == 1 && row.header().is_none() {
+                    row.set_header(Some(&controller_header()));
                 }
             });
         }
+        let show = {
+            let c = Rc::downgrade(&ctl);
+            move |row: &gtk::ListBoxRow| {
+                let Some(c) = c.upgrade() else { return };
+                if let Some(s) = sections.iter().find(|s| s.key == row.widget_name().as_str()) {
+                    c.show_section(s.key);
+                }
+            }
+        };
+        // Only another page counts: the list selects its row again when it gets the focus, which must
+        // not lead a narrow window away from the list.
+        let (show2, c) = (show.clone(), Rc::downgrade(&ctl));
+        side_list.connect_row_selected(move |_, row| {
+            if let Some(row) = row
+                && c.upgrade().is_some_and(|c| c.section() != row.widget_name().as_str())
+            {
+                show2(row);
+            }
+        });
+        // In a narrow window the list covers the page: a click on the selected row leads back to it.
+        side_list.connect_row_activated(move |_, row| show(row));
         if let Some(first) = side_list.row_at_index(0) {
             side_list.select_row(Some(&first));
         }
-        split.set_show_content(false);
 
         let side_header = adw::HeaderBar::new();
         // Own Back button instead of the header's: the standard one activates `navigation.pop`,
         // which the split view takes first and only uses to hide its content (invisible while not
-        // collapsed), so going back took two clicks. This one pops the device page directly and,
-        // with unsaved edits (the page then cannot be popped by gesture or shortcut), asks first.
+        // collapsed), so going back took two clicks. This one pops the page directly and, with
+        // unsaved edits (the page then cannot be popped by gesture or shortcut), asks first.
         side_header.set_show_back_button(false);
-        let back = gtk::Button::builder().icon_name("go-previous-symbolic").tooltip_text("Controllers").build();
+        let back =
+            gtk::Button::builder().tooltip_text(if is_device { "Controllers" } else { "Back to profiles" }).build();
         back.update_property(&[gtk::accessible::Property::Label("Back")]);
         side_header.pack_start(&back);
         side_header.pack_end(&crate::menu::button());
-        let side_title = adw::WindowTitle::new("", "");
-        side_header.set_title_widget(Some(&side_title));
+        if is_device {
+            back.set_icon_name("go-previous-symbolic");
+            side_header.set_title_widget(Some(&side_title));
+        } else {
+            let label = gtk::Label::new(Some("Profiles"));
+            let content = gtk::Box::builder().spacing(6).build();
+            content.append(&gtk::Image::from_icon_name("go-previous-symbolic"));
+            content.append(&label);
+            back.set_child(Some(&content));
+            back.add_css_class("flat");
+            // The name is above every page; only the narrow list of pages has to say it itself.
+            let title = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
+            let name = gtk::Label::builder().css_classes(["title"]).ellipsize(gtk::pango::EllipsizeMode::End).build();
+            let line =
+                gtk::Label::builder().css_classes(["subtitle"]).ellipsize(gtk::pango::EllipsizeMode::End).build();
+            if is_file {
+                name.add_css_class("warning");
+            }
+            ctl.heading.name.bind_property("label", &name, "label").sync_create().build();
+            ctl.heading.line.bind_property("label", &line, "label").sync_create().build();
+            title.append(&name);
+            title.append(&line);
+            split.bind_property("collapsed", &title, "visible").sync_create().build();
+            split.bind_property("collapsed", &label, "visible").sync_create().invert_boolean().build();
+            side_header.set_title_widget(Some(&title));
+        }
         let side_tb = adw::ToolbarView::new();
         side_tb.add_top_bar(&side_header);
         let version = crate::menu::version_label();
@@ -1668,9 +1688,12 @@ impl DeviceView {
         side_tb.set_content(Some(
             &gtk::ScrolledWindow::builder().child(&side_list).hscrollbar_policy(gtk::PolicyType::Never).build(),
         ));
-        let side_page = adw::NavigationPage::builder().title(display_name(dev)).tag("sidebar").child(&side_tb).build();
+        let title = dev.filter(|_| is_device).map_or_else(|| ctl.name(), display_name);
+        let side_page = adw::NavigationPage::builder().title(&title).tag("sidebar").child(&side_tb).build();
         split.set_sidebar(Some(&side_page));
         split.set_content(Some(&content_page));
+        // In a narrow window a controller opens with its profiles, a profile with the list of its pages.
+        split.set_show_content(is_device);
         split.set_min_sidebar_width(180.0);
         split.set_max_sidebar_width(265.0);
         // Side by side, the sidebar's Back is the only one; collapsed, the content's leads to the sidebar.
@@ -1686,86 +1709,134 @@ impl DeviceView {
             adw::LengthUnit::Sp,
         ));
         bp.add_setter(&split, "collapsed", Some(&true.to_value()));
+        bp.add_setter(&strip, "orientation", Some(&gtk::Orientation::Vertical.to_value()));
+        if let Some(b) = &put {
+            bp.add_setter(b, "halign", Some(&gtk::Align::Start.to_value()));
+        }
         bin.add_breakpoint(bp);
         bin.set_child(Some(&split));
-        let nav_page = adw::NavigationPage::builder().title(display_name(dev)).tag("device").child(&bin).build();
+        let nav_page = adw::NavigationPage::builder()
+            .title(&title)
+            .tag(if is_device { "device" } else { "profile" })
+            .child(&bin)
+            .build();
         {
             let (c, page) = (Rc::downgrade(&ctl), nav_page.downgrade());
             ctl.chrome_listeners.borrow_mut().push(Box::new(move || {
                 let (Some(c), Some(page)) = (c.upgrade(), page.upgrade()) else { return };
-                page.set_can_pop(!c.any_dirty());
+                page.set_can_pop(!c.any_dirty() && !c.busy.get());
+                if let Some(b) = &put {
+                    b.set_sensitive(c.can_put());
+                    b.set_tooltip_text(Some(pages::put_tooltip(c.connected.get())));
+                }
             }));
             let (c, page) = (Rc::downgrade(&ctl), nav_page.downgrade());
             back.connect_clicked(move |_| {
                 let (Some(c), Some(page)) = (c.upgrade(), page.upgrade()) else { return };
-                c.guard(
-                    Leave::Device,
-                    move |_| {
-                        if let Some(nav) = page.parent().and_downcast::<adw::NavigationView>() {
-                            nav.pop();
-                        }
-                    },
-                    |_| {},
-                );
+                c.leave(move |_| {
+                    // It may have closed by itself meanwhile (controller disconnected).
+                    if let Some(nav) = page.parent().and_downcast::<adw::NavigationView>()
+                        && nav.visible_page().as_ref() == Some(&page)
+                    {
+                        nav.pop();
+                    }
+                });
             });
         }
 
-        let view = DeviceView { nav_page, ctl, side_list, overview, side_title, firmware: fw, version };
+        let view = DeviceView { nav_page, ctl, side_list, device, version };
         view.update(dev, multi);
-        view.ctl.load(true);
         view
     }
 
-    pub fn update(&self, d: &Device, multi: bool) {
+    /// `d` is `None` when the controller is gone; only a profile on this computer stays open then.
+    pub fn update(&self, d: Option<&Device>, multi: bool) {
         self.ctl.multi.set(multi);
-        *self.ctl.dev_id.borrow_mut() = d.id.clone();
-        let name = display_name(d);
-        let (title, subtitle) = split_brand(&name);
-        self.side_title.set_title(title);
-        self.side_title.set_subtitle(subtitle);
-        self.side_title.set_tooltip_text(Some(&name));
-        self.nav_page.set_title(&name);
-        self.overview.update(d);
-        self.firmware.set_description(Some(&firmware_text(d.firmware.as_deref())));
-        *self.ctl.device_info.borrow_mut() = (
-            connection_text(&d.connection).to_owned(),
-            d.battery_percent.map_or_else(String::new, |_| format!("Battery {}", Battery::text(d))),
-        );
-        self.ctl.note_unsaved(d.profiles.as_ref());
+        *self.ctl.device_info.borrow_mut() = match d {
+            Some(d) => (
+                connection_text(&d.connection).to_owned(),
+                d.battery_percent.map_or_else(String::new, |_| format!("Battery {}", Battery::text(d))),
+            ),
+            None => ("No controller connected".to_owned(), String::new()),
+        };
+        if let Some(d) = d {
+            *self.ctl.dev_id.borrow_mut() = d.id.clone();
+        }
+        if let (Some(d), Some((overview, title, firmware))) = (d, &self.device) {
+            let name = display_name(d);
+            let (main, brand) = split_brand(&name);
+            title.set_title(main);
+            title.set_subtitle(brand);
+            title.set_tooltip_text(Some(&name));
+            self.nav_page.set_title(&name);
+            overview.update(d);
+            firmware.set_description(Some(&firmware_text(d.firmware.as_deref())));
+        }
+        if self.ctl.connected.replace(d.is_some()) != d.is_some() {
+            self.ctl.known_changed();
+        }
+        // The page of a profile on this computer has nothing to say about it; the one below it does.
+        if let Some(d) = d.filter(|_| !self.ctl.is_file()) {
+            self.ctl.note_unsaved(d.profiles.as_ref());
+        }
         self.ctl.refresh_status();
     }
 
     /// Selects a section of the sidebar by key.
     pub fn show(&self, key: &str) {
-        if let Some(i) = SECTIONS.iter().position(|s| s.key == key)
-            && let Some(row) = self.side_list.row_at_index(i as i32)
-        {
+        let mut rows = (0..).map_while(|i| self.side_list.row_at_index(i));
+        if let Some(row) = rows.find(|r| r.widget_name() == key) {
             self.side_list.select_row(Some(&row));
+            self.ctl.split.set_show_content(true);
         }
     }
 
     pub fn has_unsaved(&self) -> bool {
         self.ctl.any_dirty()
     }
+}
 
-    /// A state event with a changed profile summary: the active marker follows at once; the data
-    /// is read again unless pages hold unsaved edits (Lighting and Motion show the active profile).
-    pub fn profiles_changed(&self, summary: Option<&Value>) {
-        if let Some(a) = summary.and_then(|p| p.get("active")) {
-            let active = a.as_u64().map(|n| n as usize).filter(|n| *n < 3);
-            if self.ctl.busy.get() {
-                self.ctl.missed_active.set(Some(active));
-                *self.ctl.missed.borrow_mut() = summary.cloned();
-                return;
-            }
-            let moved = self.ctl.follow_active(active);
-            if !moved && !summary.is_some_and(|s| self.ctl.is_news(s)) {
-                return;
-            }
-        }
-        self.ctl.stale.set(true);
-        self.ctl.refresh();
+/// The heading over the pages of a profile: its name and where it is stored. A profile that is not
+/// on the controller has another color.
+fn build_heading(is_file: bool) -> (gtk::Box, Heading) {
+    let name = gtk::Label::builder()
+        .xalign(0.0)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .css_classes(["title-1"])
+        .accessible_role(gtk::AccessibleRole::Heading)
+        .build();
+    let line = gtk::Label::builder().xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).build();
+    let below = gtk::Box::builder().spacing(6).build();
+    if is_file {
+        below.append(&gtk::Image::from_icon_name("computer-symbolic"));
+        below.add_css_class("heading");
+        below.add_css_class("warning");
+        name.add_css_class("warning");
+    } else {
+        line.add_css_class("dim-label");
     }
+    below.append(&line);
+    let texts = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).build();
+    texts.append(&name);
+    texts.append(&below);
+    let strip = gtk::Box::builder().spacing(12).margin_top(4).margin_start(18).margin_end(18).build();
+    strip.append(&texts);
+    (strip, Heading { name, line })
+}
+
+fn controller_header() -> gtk::Widget {
+    let b = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).margin_top(6).build();
+    b.append(&gtk::Separator::builder().margin_start(6).margin_end(6).build());
+    b.append(
+        &gtk::Label::builder()
+            .label("Controller")
+            .xalign(0.0)
+            .margin_start(18)
+            .margin_bottom(6)
+            .css_classes(["caption-heading", "dim-label"])
+            .build(),
+    );
+    b.upcast()
 }
 
 fn build_overview(dev: &Device) -> Overview {
@@ -1849,20 +1920,11 @@ impl Overview {
 mod tests {
     use super::*;
 
-    fn list(cur_slot: u16, slots: [(bool, Option<&str>); 3]) -> ProfileList {
-        let v = serde_json::json!({
-            "gamepad_mode": "Windows",
-            "cur_slot": cur_slot,
-            "slots": slots.iter().enumerate().map(|(i, (valid, name))| serde_json::json!({"slot": i, "valid": valid, "name": name})).collect::<Vec<_>>(),
-        });
-        commands::parse_profile_list(&v).unwrap()
-    }
-
-    /// One header control without a prefix: the old "Editing: Profile 1: GTA" stacked two colons,
-    /// and an empty slot had several names (#30 wording: "Profile 3 (empty)"). The header uses the
-    /// same names as the status bar and the Profiles page.
+    /// One name without a prefix: the old "Editing: Profile 1: GTA" stacked two colons, and an empty
+    /// slot had several names (#30 wording: "Profile 3 (empty)"). The status bar, the menus and the
+    /// Profiles page use the same names.
     #[test]
-    fn header_names_slots_without_a_prefix_or_double_colon() {
+    fn slots_are_named_without_a_prefix_or_double_colon() {
         assert_eq!(model::slot_title(0, Some("GTA"), true), "Profile 1: GTA");
         assert_eq!(model::slot_title(1, Some("Profile 2"), true), "Profile 2", "the default name is not repeated");
         assert_eq!(model::slot_title(1, None, true), "Profile 2");
@@ -1871,43 +1933,30 @@ mod tests {
             "Profile 3 (empty)",
             "a deleted slot's leftover name is not shown"
         );
-        for t in profile_rows(&list(0, [(true, Some("GTA")), (true, Some("Racing")), (false, None)])) {
-            assert!(t.0.matches(':').count() <= 1, "{}", t.0);
-        }
     }
 
-    /// The one menu edits; the profile the controller uses must still be recognisable in it, and
-    /// exactly one slot row carries that mark (none when "No profile" runs: its own row has it).
+    /// The heading over an opened profile must never be empty, or nothing says what is edited.
     #[test]
-    fn header_menu_marks_the_active_profile() {
-        let l = list(1, [(true, Some("GTA")), (true, Some("Racing")), (false, None)]);
-        let marks: Vec<bool> = profile_rows(&l).into_iter().map(|r| r.1).collect();
-        assert_eq!(marks, [false, true, false]);
-        let none = list(3, [(true, Some("GTA")), (true, Some("Racing")), (false, None)]);
-        assert!(profile_rows(&none).iter().all(|r| !r.1));
+    fn a_profile_without_a_name_is_called_by_its_slot() {
+        assert_eq!(model::slot_name(0, Some("GTA")), "GTA");
+        assert_eq!(model::slot_name(1, Some(" ")), "Profile 2");
+        assert_eq!(model::slot_name(1, None), "Profile 2");
     }
 
-    /// A profile switch on the controller takes the editor along only when the user was editing
-    /// the running profile and has nothing unsaved; a deliberate choice or unsaved edits stay.
+    /// The active marker moves by itself (profile button, opening a profile): only a real change may
+    /// count, and without a list there is nothing to mark.
     #[test]
-    fn editing_follows_the_running_profile_only() {
-        assert_eq!(edit_follows(0, Some(0), Some(1), false), Some(1), "was on the running one");
-        assert_eq!(edit_follows(0, None, Some(1), false), Some(1), "nothing was running");
-        assert_eq!(edit_follows(0, Some(1), Some(2), false), None, "picked on purpose");
-        assert_eq!(edit_follows(0, Some(0), Some(1), true), None, "unsaved edits stay");
-        assert_eq!(edit_follows(0, Some(0), None, false), None, "no profile: nothing to edit");
-    }
-
-    /// "Activate" in the menu is for the edited profile only when that changes something and the
-    /// daemon would accept it: not for the active one, not for an empty slot.
-    #[test]
-    fn header_menu_offers_activate_for_a_saved_inactive_profile() {
-        let l = list(0, [(true, Some("GTA")), (true, Some("Racing")), (false, None)]);
-        assert_eq!(activate_offer(&l, 1).as_deref(), Some("Activate Profile 2"));
-        assert_eq!(activate_offer(&l, 0), None, "already active");
-        assert_eq!(activate_offer(&l, 2), None, "empty slot");
-        let none = list(3, [(true, Some("GTA")), (false, None), (false, None)]);
-        assert_eq!(activate_offer(&none, 0).as_deref(), Some("Activate Profile 1"));
+    fn the_active_slot_is_known_only_with_a_list() {
+        let k = Known::default();
+        assert!(!k.set_active(Some(1)));
+        assert_eq!(k.active(), None);
+        let v = serde_json::json!({"gamepad_mode": "Windows", "cur_slot": 0, "slots": []});
+        *k.list.borrow_mut() = Some(commands::parse_profile_list(&v).unwrap());
+        assert!(!k.set_active(Some(0)), "no change");
+        assert!(k.set_active(Some(1)));
+        assert_eq!(k.active(), Some(1));
+        assert!(k.set_active(None));
+        assert_eq!(k.active(), None, "factory default");
     }
 
     /// The brand moves to the subtitle so the model name fits the narrow sidebar; other names
@@ -1933,23 +1982,13 @@ mod tests {
     }
 
     /// A page that saves by itself hides Apply, except after a failed write: without the buttons
-    /// its edits could be neither saved nor reverted, and they block the Profiles page.
+    /// its edits could be neither saved nor reverted.
     #[test]
     fn a_failed_instant_write_brings_apply_back() {
         assert!(shows_apply(true, false, false), "ordinary page");
         assert!(!shows_apply(true, true, false), "instant page: its write is on the way");
         assert!(shows_apply(true, true, true));
         assert!(!shows_apply(false, true, true), "nothing left to save");
-    }
-
-    /// Every settings page edits the selected profile (Lighting and Motion too: their records are
-    /// per profile), so another profile drops the unsaved edits of all of them.
-    #[test]
-    fn switching_the_profile_loses_the_edits_of_every_settings_page() {
-        let pages = [("buttons", true), ("sticks", false), ("lighting", true), ("motion", true)];
-        assert_eq!(lost_pages(&pages, Leave::Slot), vec!["buttons", "lighting", "motion"]);
-        assert_eq!(lost_pages(&pages, Leave::Device), vec!["buttons", "lighting", "motion"]);
-        assert!(lost_pages(&[("buttons", false)], Leave::Device).is_empty());
     }
 
     /// The bar shows one state at a time. A running write outranks everything (the page is locked),
@@ -1989,15 +2028,11 @@ mod tests {
         assert_eq!(pages_to_reload(&pages), vec!["buttons", "vibration"]);
     }
 
-    /// The dialog names every page that would lose edits; with several it says how to keep them,
-    /// since its Apply writes only one page.
+    /// The one dialog on leaving names every page that would lose edits.
     #[test]
-    fn guard_text_names_the_pages() {
-        assert_eq!(guard_body(&["Buttons"]), "Your changes on Buttons are not written to the controller yet.");
-        let two = guard_body(&["Buttons", "Sticks & Triggers"]);
-        assert!(
-            two.starts_with("Your changes on Buttons and Sticks & Triggers are") && two.contains("apply each page")
-        );
-        assert!(guard_body(&["Buttons", "Vibration", "Lighting"]).contains("Buttons, Vibration and Lighting"));
+    fn leave_text_names_the_pages() {
+        assert_eq!(leave_body(&["Buttons"]), "Your changes on Buttons are not saved yet.");
+        assert!(leave_body(&["Buttons", "Sticks & Triggers"]).contains("Buttons and Sticks & Triggers"));
+        assert!(leave_body(&["Buttons", "Vibration", "Motion"]).contains("Buttons, Vibration and Motion"));
     }
 }

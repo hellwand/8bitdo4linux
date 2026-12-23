@@ -204,10 +204,6 @@ fn row_box(children: &[&gtk::Widget]) -> gtk::Box {
 
 /// Opens the wizard as a modal window over the main window.
 pub fn open(ctl: &Rc<Ctl>) {
-    if ctl.any_dirty() {
-        ctl.toast("Apply or revert your unsaved changes first.");
-        return;
-    }
     open_at(ctl, None);
 }
 
@@ -588,7 +584,7 @@ impl Wizard {
 
     fn on_tick(self: &Rc<Self>) -> glib::ControlFlow {
         let Some(deadline) = self.deadline.get() else { return glib::ControlFlow::Break };
-        if self.ctl.gone.get() {
+        if !self.ctl.connected.get() {
             self.stop_timer();
             self.session.set(Session::Idle);
             self.show_message(

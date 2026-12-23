@@ -6,9 +6,14 @@
 //! mock daemon; otherwise run it like `ui_unplug`.
 
 use adw::prelude::*;
-use eightbitdo4linux_app::{client, commands, device::DeviceView};
+use eightbitdo4linux_app::{
+    client, commands,
+    device::{DeviceView, Target},
+    library, model,
+};
 use serde_json::{Value, json};
 use std::process::{Child, Command};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// Ends the mock daemon also when the test fails.
@@ -69,11 +74,13 @@ fn motors_run_only_while_held_and_in_front() {
     app.register(gtk::gio::Cancellable::NONE).unwrap();
     let win = adw::ApplicationWindow::builder().application(&app).default_width(1200).default_height(800).build();
     let dev: client::Device = serde_json::from_value(ask(&["status"])["devices"][0].clone()).unwrap();
-    let view = DeviceView::new(&win, path.clone(), &dev, false);
+    let (known, open) = (Rc::default(), Rc::new(|_, _| {}));
+    let view = DeviceView::new(&win, path.clone(), Some(&dev), false, Target::Slot(0), known, open);
     let nav = adw::NavigationView::new();
     nav.push(&view.nav_page);
     win.set_content(Some(&nav));
     win.present();
+    view.ctl.start();
     view.show("vibration");
     pump(2000);
     assert!(win.is_active(), "the test needs the focus");
@@ -167,6 +174,27 @@ fn motors_run_only_while_held_and_in_front() {
     stopped("a write");
     view.ctl.set_busy(false, "");
     runs();
+    // The page closes while a motor runs: nobody is left to stop it afterwards.
+    view.ctl.close();
+    pump(200);
+    assert_eq!(holds().last(), Some(&[0, 0]), "stopped by closing the page");
+
+    // A profile on this computer: its own levels, also above what the active profile has saved.
+    let mut p = model::default_slot(0);
+    (p.rumble.left, p.rumble.right) = (1.0, 0.2);
+    library::save(&library::dir(), &p, "2026-12-01").unwrap();
+    let file = Target::File(Box::new(library::list(&library::dir()).0.remove(0)));
+    let open = Rc::new(|_, _| {});
+    let view = DeviceView::new(&win, path.clone(), Some(&dev), false, file, view.ctl.known.clone(), open);
+    win.set_content(Some(&view.nav_page));
+    view.ctl.start();
+    view.show("vibration");
+    hold(1.0, 1.0, &[]);
+    pump(1000);
+    assert_eq!((holds().last(), full()), (Some(&[255, 51]), json!(true)), "level 5 of a saved 2, level 1");
+    let mut l = Vec::<gtk::Label>::new();
+    widgets(win.upcast_ref(), &mut l);
+    assert!(l.iter().any(|l| l.text().contains("Nothing is saved on the controller")));
     let now: Value = ask(&["profile", "get", "all"]);
     // The controller goes away while a motor runs.
     ask(&["mock", "input", r#"{"event": "input", "device": "A1B2C3D4E5", "connected": false}"#]);

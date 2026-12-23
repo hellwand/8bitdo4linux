@@ -93,12 +93,22 @@ fn free_path(dir: &Path, name: &str) -> PathBuf {
     p
 }
 
+/// The date for the `saved` field of a profile that is saved now.
+pub fn today() -> String {
+    gtk::glib::DateTime::now_local().and_then(|d| d.format("%Y-%m-%d")).map_or_else(|_| String::new(), Into::into)
+}
+
+/// Writes the file of a profile again.
+pub fn write(path: &Path, slot: &Slot, saved: Option<&str>) -> Result<(), String> {
+    std::fs::write(path, to_text(slot, saved)).map_err(|e| format!("Cannot save the profile: {e}"))
+}
+
 /// Saves a profile as a new library file and returns its path.
 pub fn save(dir: &Path, slot: &Slot, saved: &str) -> Result<PathBuf, String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("Cannot create the library folder: {e}"))?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("Cannot create the folder for the profiles: {e}"))?;
     let name = slot.name.text().unwrap_or_default();
     let path = free_path(dir, &name);
-    std::fs::write(&path, to_text(slot, Some(saved))).map_err(|e| format!("Cannot save the profile: {e}"))?;
+    write(&path, slot, Some(saved))?;
     Ok(path)
 }
 
@@ -112,7 +122,7 @@ pub fn import(dir: &Path, text: &str, today: &str) -> Result<PathBuf, String> {
 pub fn rename(e: &Entry, name: &str) -> Result<(), String> {
     let mut slot = e.slot.clone();
     slot.name = Name::new(name).map_err(|_| "The name is too long: at most 16 characters.".to_owned())?;
-    std::fs::write(&e.path, to_text(&slot, e.saved.as_deref())).map_err(|e| format!("Cannot rename the profile: {e}"))
+    write(&e.path, &slot, e.saved.as_deref())
 }
 
 /// The profile of a library entry, ready to write into a slot.

@@ -6,9 +6,10 @@
 use adw::prelude::*;
 use eightbitdo_proto::macros::{MAX_STEPS, MacroFile, MacroStep};
 use eightbitdo4linux_app::client::Device;
-use eightbitdo4linux_app::device::DeviceView;
+use eightbitdo4linux_app::device::{DeviceView, Target};
 use eightbitdo4linux_app::macro_editor::{self, Draft};
 use std::process::Command;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 fn pump(ms: u64) {
@@ -64,8 +65,10 @@ fn shows_the_steps_while_recording() {
     let dev: Device = serde_json::from_value(serde_json::json!({"id": "A1B2C3D4E5", "model": "ultimate2",
         "name": "Test", "connection": "dongle"}))
     .unwrap();
-    let view = DeviceView::new(&main, path, &dev, false);
+    let (known, open) = (Rc::default(), Rc::new(|_, _| {}));
+    let view = DeviceView::new(&main, path, Some(&dev), false, Target::Slot(0), known, open);
     main.present();
+    view.ctl.start();
     pump(1500);
     // Two steps are there, the first is selected: the recording goes between them.
     let old = |ms| MacroStep { ms, keys: 0x1000, trigger: 0, left_joy: 0x7F7F, right_joy: 0x7F7F };

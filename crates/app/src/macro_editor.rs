@@ -47,10 +47,8 @@ struct Editor {
     ctl: Rc<Ctl>,
     win: adw::Window,
     slot: usize,
-    /// The profile as it was on opening. The edited profile of the main window can change behind
-    /// the editor (its button on the controller), the macro still belongs to this one.
+    /// The profile as it was on opening.
     profile: Option<Slot>,
-    slot_valid: bool,
     /// The entries of `trigger`.
     choices: Vec<Output>,
     index: usize,
@@ -112,9 +110,9 @@ pub fn open(ctl: &Rc<Ctl>, draft: Draft) -> Option<adw::Window> {
     let cancel = gtk::Button::builder().label("Cancel").build();
     let save = gtk::Button::builder().label("Save").css_classes(["suggested-action"]).build();
     // Which profile the macro goes to: the main window behind the editor is easy to overlook.
-    let slot = ctl.slot.get();
+    let slot = ctl.slot();
     let name = ctl.profile.borrow().as_ref().and_then(|p| p.name.text());
-    let place = model::slot_title(slot, name.as_deref(), ctl.slot_valid());
+    let place = model::slot_title(slot, name.as_deref(), true);
     header.set_title_widget(Some(&adw::WindowTitle::new(&win.title().unwrap_or_default(), &format!("in {place}"))));
     header.pack_start(&cancel);
     header.pack_end(&save);
@@ -251,9 +249,8 @@ pub fn open(ctl: &Rc<Ctl>, draft: Draft) -> Option<adw::Window> {
     let e = Rc::new(Editor {
         ctl: ctl.clone(),
         win: win.clone(),
-        slot: ctl.slot.get(),
+        slot,
         profile,
-        slot_valid: ctl.slot_valid(),
         choices,
         index,
         own: draft.index,
@@ -684,11 +681,7 @@ impl Editor {
                 steps: self.steps.borrow().clone(),
             },
         };
-        // A macro lives in a profile: an empty slot gets its factory-default profile first.
-        let mut cmds = vec![commands::macro_upload(&up)];
-        if !self.slot_valid {
-            cmds.insert(0, commands::profile_set(self.slot, &model::default_slot(self.slot)));
-        }
+        let cmds = vec![commands::macro_upload(&up)];
         if self.ctl.busy.get() {
             return self.show_problem("The controller is busy. Try again in a moment.");
         }
@@ -707,7 +700,7 @@ impl Editor {
             });
             e.changed.set(false);
             e.win.close();
-            ctl.load(false);
+            ctl.load();
         });
     }
 }

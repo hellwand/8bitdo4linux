@@ -5,9 +5,13 @@
 //! Needs a display and the mock daemon; run it like `ui_unplug`.
 
 use adw::prelude::*;
-use eightbitdo4linux_app::{client, device::DeviceView};
+use eightbitdo4linux_app::{
+    client,
+    device::{DeviceView, Target},
+};
 use serde_json::{Value, json};
 use std::process::Command;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 fn pump(ms: u64) {
@@ -51,18 +55,20 @@ fn apply_after_a_broken_off_write_saves_it() {
     app.register(gtk::gio::Cancellable::NONE).unwrap();
     let win = adw::ApplicationWindow::builder().application(&app).default_width(1200).default_height(800).build();
     let dev: client::Device = serde_json::from_value(device()).unwrap();
-    let view = DeviceView::new(&win, path.clone(), &dev, false);
+    let (known, open) = (Rc::default(), Rc::new(|_, _| {}));
+    let view = DeviceView::new(&win, path.clone(), Some(&dev), false, Target::Slot(0), known, open);
     let nav = adw::NavigationView::new();
     nav.push(&view.nav_page);
     win.set_content(Some(&nav));
     win.present();
+    view.ctl.start();
     view.show("lighting");
     pump(2000);
     // As the window does with every state event.
     let tell = || {
         let d = device();
-        view.update(&serde_json::from_value(d.clone()).unwrap(), false);
-        view.profiles_changed(Some(&d["profiles"]));
+        view.update(Some(&serde_json::from_value(d.clone()).unwrap()), false);
+        view.ctl.profiles_changed(Some(&d["profiles"]));
     };
 
     request(&["mock", "tear"]);
@@ -80,5 +86,5 @@ fn apply_after_a_broken_off_write_saves_it() {
     let state = |d: &Value| (d["mock_commits"].clone(), d["profiles"]["unsaved"].clone());
     assert_eq!((state(&before), offered), ((json!(0), json!(true)), true), "the test needs a broken-off write");
     assert_eq!(state(&after), (json!(1), json!(false)), "saved by Apply");
-    assert!(!view.has_unsaved() && !view.ctl.forgets());
+    assert!(!view.ctl.any_dirty() && !view.ctl.known.forgets());
 }

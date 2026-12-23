@@ -8,8 +8,8 @@ Configure 8BitDo controllers on Linux, without the vendor's Windows software. Fi
 - **Profiles:** edit all three profile slots (button mapping incl. the back paddles and L4/R4, sticks and
   triggers, vibration, lighting colors, macros) and switch the active profile, or no profile, from
   the PC.
-- **Profile library:** keep any number of profiles on the computer and put one into a slot when
-  you need it; import and export them as files.
+- **More profiles on the computer:** keep and edit as many as you like, also without the controller,
+  and put one on the controller when you need it; import and export them as files.
 - **Lighting:** the stick ring effect, its colors on color wheels, brightness, Fire Ring speed, and
   each of the 24 lights for the Custom effect.
 - **Controller settings:** motion control, a vibration test per motor from the controller, guided stick and trigger
@@ -123,13 +123,23 @@ factory commands.
 controllers and, per controller, edits the three profiles: button mapping (click a button on the
 controller picture), sticks and triggers, vibration, lighting, motion control and macros. It can also calibrate sticks and triggers, test vibration and reset
 the controller. Settings pages are edited locally and written with **Apply** (or dropped with
-**Revert**); a dot in the sidebar marks unsaved changes. A slot that was never written is edited
-from the factory defaults and created ("Profile N") by its first Apply. The lighting
-effect belongs to the controller, everything else to each profile. The Lighting page needs no
+**Revert**); a dot in the sidebar marks unsaved changes.
+
+A controller opens with its profiles. Opening one makes it the active profile and shows its pages. That
+needs no flash write and lasts until power-off, unless something is saved meanwhile: every save, also
+the one of the Lighting page, stores the active profile with it. "Set up" fills an empty slot with the
+factory defaults. If the controller switches to another profile meanwhile, the app says so and keeps
+editing the one you opened.
+
+The lighting effect belongs to the controller, everything else to each profile. The Lighting page needs no
 Apply: the controller uses each change right away, and it is saved to the controller's flash once, a few
 seconds after the last one or when the app is closed. The status bar says when it is saved; a controller
-switched off before that forgets the change. On the Vibration page the motors run at the sliders' levels while you hold LT
-(left), RT (right) or both, also above the saved level; only Apply saves it. The profile library on the Profiles page keeps profiles in
+switched off before that forgets the change. On the Vibration page the motors run at the sliders' levels
+while you hold LT (left), RT (right) or both, also above the saved level; only Apply saves it.
+
+The profiles under "Only on this computer" can be edited without a controller; changes to them, also of
+the lighting, never reach it until you choose "Put on controller". Only the vibration test needs a
+connected controller. They are stored in
 `~/.local/share/8bitdo4linux/profiles` (one JSON file each, the format of `profile get --json`;
 macros are not kept). The controller picture (front, back and top view; artwork and
 generator in `crates/app/data/art`) lights the profile LEDs as the controller does (profile 2: LEDs 1 and 2).

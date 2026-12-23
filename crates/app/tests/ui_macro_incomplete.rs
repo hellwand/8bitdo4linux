@@ -50,7 +50,7 @@ fn an_interrupted_macro_can_be_written_again_or_deleted() {
     config.slots[0] = slot();
     let hidden = macros::upload_plan(&config, &up).unwrap().hidden;
     req(commands::profile_set(0, &hidden.slots[0]));
-    req(commands::profile_activate(Some(0)));
+    req(commands::profile_activate(Some(0), true));
 
     adw::init().unwrap();
     let app = adw::Application::builder().application_id("test.macroincomplete").build();
@@ -58,6 +58,9 @@ fn an_interrupted_macro_can_be_written_again_or_deleted() {
     ui::activate(&app);
     pump(3000);
     let win = app.windows().into_iter().next().expect("main window");
+    let row = find(win.upcast_ref(), &|r: &adw::ActionRow| r.title() == "Profile 1: GTA").expect("a profile");
+    ActionRowExt::activate(&row);
+    pump(2000);
     let button = |tip: &str| {
         find(win.upcast_ref(), &|b: &gtk::Button| b.tooltip_text().is_some_and(|t| t == tip))
             .unwrap_or_else(|| panic!("no button {tip}"))

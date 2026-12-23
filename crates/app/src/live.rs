@@ -10,7 +10,6 @@
 use crate::art::{ACCENT_DARK, ACCENT_LIGHT};
 use crate::client::{self, InputSample, InputWatch};
 use crate::device::Ctl;
-use crate::model;
 use adw::prelude::*;
 use eightbitdo_proto::profile::Slot;
 use gtk::{cairo, glib};
@@ -24,8 +23,7 @@ struct State {
     /// Latest position; `None` while not subscribed or the controller is not connected.
     sample: Cell<Option<InputSample>>,
     areas: RefCell<Vec<gtk::DrawingArea>>,
-    /// Caption and its "Activate" button, one pair per live view.
-    captions: RefCell<Vec<(gtk::Label, gtk::Button)>>,
+    captions: RefCell<Vec<gtk::Label>>,
     mapped: Cell<u32>,
     watch: RefCell<Option<InputWatch>>,
     /// Counts subscriptions, so a closed one cannot overwrite the samples of its successor.
@@ -119,6 +117,10 @@ impl Live {
         ctl.listeners.borrow_mut().push(Box::new(move |_| {
             keep.areas.borrow().iter().for_each(|a| a.queue_draw());
             keep.update_captions();
+            // The controller came back while the page is open.
+            if keep.mapped.get() > 0 && keep.watch.borrow().is_none() {
+                keep.subscribe();
+            }
         }));
         let w = Rc::downgrade(&st);
         ctl.chrome_listeners.borrow_mut().push(Box::new(move || {
@@ -223,24 +225,13 @@ impl Live {
         row
     }
 
-    /// The one caption of the page: whose settings the live views reflect, with "Activate" when
-    /// another profile is being edited.
+    /// The one caption of the page: whose settings the live views reflect.
     pub fn caption(&self) -> gtk::Widget {
         let caption = gtk::Label::builder().wrap(true).xalign(0.0).hexpand(true).css_classes(["dim-label"]).build();
-        // Makes the edited profile the active one, the same way the header's "Active" menu does.
-        let activate = gtk::Button::builder().label("Activate").valign(gtk::Align::Center).build();
-        activate.set_tooltip_text(Some("Make the profile you are editing the active one"));
-        let w = self.0.ctl.clone();
-        activate.connect_clicked(move |_| {
-            if let Some(c) = w.upgrade() {
-                c.activate(Some(c.slot.get()));
-            }
-        });
         let line = gtk::Box::builder().spacing(12).build();
         line.append(&gtk::Image::from_icon_name("find-location-symbolic"));
         line.append(&caption);
-        line.append(&activate);
-        self.0.captions.borrow_mut().push((caption, activate));
+        self.0.captions.borrow_mut().push(caption);
         self.0.update_captions();
         line.upcast()
     }
@@ -248,7 +239,7 @@ impl Live {
 
 impl State {
     fn subscribe(self: &Rc<Self>) {
-        let Some(ctl) = self.ctl.upgrade() else { return };
+        let Some(ctl) = self.ctl.upgrade().filter(|c| c.connected.get()) else { return };
         let generation = self.generation.get() + 1;
         self.generation.set(generation);
         let Ok((watch, rx)) = client::watch_input(&ctl.path, ctl.device_arg().as_deref()) else { return };
@@ -262,18 +253,16 @@ impl State {
                 }
             }
             if let Some(st) = w.upgrade().filter(|st| st.generation.get() == generation) {
+                st.watch.borrow_mut().take();
                 st.show(None);
             }
         });
     }
 
-    /// (dead zone, outer limit) as the controller has them now: the active profile's saved values
-    /// (`ctl.global` is the active slot's data). `None` with no profile or before the list is read.
+    /// (dead zone, outer limit) as the controller has them now: the active profile's saved values.
+    /// `None` with no profile or before the list is read.
     fn saved_ranges(&self, pick: impl Fn(&Slot) -> (u8, u8)) -> Option<(f64, f64)> {
-        let ctl = self.ctl.upgrade()?;
-        let active = usize::from(ctl.list.borrow().as_ref().filter(|l| l.cur_slot < 3)?.cur_slot);
-        let valid = ctl.list.borrow().as_ref().and_then(|l| l.slots.get(active)).is_some_and(|s| s.valid);
-        let (s, e) = pick(ctl.global.borrow().as_ref().filter(|_| valid)?);
+        let (s, e) = pick(&self.ctl.upgrade()?.known.active_profile()?);
         Some((f64::from(s), f64::from(e)))
     }
 
@@ -294,29 +283,16 @@ impl State {
 
     fn update_captions(&self) {
         let Some(ctl) = self.ctl.upgrade() else { return };
-        let (title, active, editing_active) = match ctl.list.borrow().as_ref() {
-            None => (String::new(), None, false),
-            Some(l) if l.cur_slot < 3 => {
-                let i = usize::from(l.cur_slot);
-                let name = l.slots.get(i).and_then(|s| s.name.as_deref());
-                (model::slot_title(i, name, true), Some(true), i == ctl.slot.get())
-            }
-            Some(_) => (String::new(), Some(false), false),
+        let title = ctl.active_name().unwrap_or_default();
+        let active = match (ctl.known.active(), title.is_empty()) {
+            (_, true) => Active::Unknown,
+            (None, _) => Active::None,
+            (Some(_), _) => Active::Slot(&title),
         };
-        let active = match active {
-            None => Active::Unknown,
-            Some(false) => Active::None,
-            Some(true) => Active::Slot(&title),
-        };
-        let per_profile = |k: &str| crate::device::SECTIONS.iter().any(|s| s.key == k && s.per_profile);
-        let dirty = ctl.edit_pages.borrow().iter().any(|p| per_profile(p.key) && p.dirty.get());
-        let live = self.sample.get().is_some();
-        let text = caption(live, active, editing_active, dirty);
-        // Only a saved profile can be activated (the header menu offers no others either).
-        let offer = live && active != Active::Unknown && !editing_active && ctl.slot_valid();
-        for (c, b) in self.captions.borrow().iter() {
+        let editing_active = ctl.known.active() == Some(ctl.slot());
+        let text = caption(self.sample.get().is_some(), active, editing_active, ctl.any_dirty());
+        for c in self.captions.borrow().iter() {
             c.set_text(&text);
-            b.set_visible(offer);
         }
     }
 }

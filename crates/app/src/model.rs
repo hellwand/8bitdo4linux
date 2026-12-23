@@ -245,6 +245,11 @@ pub fn macro_title(index: usize, r: &eightbitdo_proto::profile::MacroRecord) -> 
 /// What "no profile active" is called everywhere: the controller then runs its factory settings.
 pub const NO_PROFILE: &str = "Factory default";
 
+/// Only the name of the profile in a slot: "GTA", or "Profile 1" if it has none.
+pub fn slot_name(index: usize, name: Option<&str>) -> String {
+    name.filter(|n| !n.trim().is_empty()).map_or_else(|| format!("Profile {}", index + 1), str::to_owned)
+}
+
 /// Name of a profile slot: "Profile 1: GTA", "Profile 3 (empty)" (not set up). One name for an
 /// empty slot, so the lists, dialogs and the status bar agree.
 pub fn slot_title(index: usize, name: Option<&str>, valid: bool) -> String {

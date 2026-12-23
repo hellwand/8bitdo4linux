@@ -1,9 +1,11 @@
-//! The pages of a device: profiles, buttons, sticks and triggers, vibration, lighting, motion, macros.
+//! The pages of a controller (profiles, maintenance) and of a profile: buttons, sticks and triggers,
+//! vibration, macros, lighting, motion.
 
-use crate::art::{Art, Pick, View};
+use crate::art::{Art, Pick, StickLights, View};
 use crate::client::RpcError;
 use crate::commands;
-use crate::device::{CURRENT_SLOT, Ctl, EditPage, plain_row};
+use crate::device::{CURRENT_SLOT, Ctl, EditPage, Open, Target, plain_row};
+use crate::library;
 use crate::macro_editor::{self, Draft};
 use crate::model::{self, MotionSettings, StickRanges};
 use crate::vibration_test::VibrationTest;
@@ -12,23 +14,26 @@ use eightbitdo_proto::macros::MacroFile;
 use eightbitdo_proto::profile::{
     BUTTON_COUNT, Button, LedEffect, MotionMethod, MotionTarget, Name, Output, Rumble, feature,
 };
-use gtk::glib;
+use gtk::{gio, glib};
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
-/// All pages with their section key.
+/// The pages of `ctl` with their section key (the overview and firmware pages are in `device`).
 pub fn build(ctl: &Rc<Ctl>) -> Vec<(&'static str, gtk::Widget)> {
+    let macros = match ctl.target {
+        Target::Controller => return vec![("profiles", profiles(ctl)), ("maintenance", maintenance(ctl))],
+        Target::Slot(_) => macros(ctl),
+        Target::File(_) => no_macros(),
+    };
     vec![
-        ("profiles", profiles(ctl)),
         ("buttons", buttons(ctl)),
         ("sticks", sticks(ctl)),
         ("vibration", vibration(ctl)),
         ("lighting", lighting(ctl)),
         ("motion", motion(ctl)),
-        ("macros", macros(ctl)),
-        ("maintenance", maintenance(ctl)),
+        ("macros", macros),
     ]
 }
 
@@ -261,11 +266,11 @@ const COLUMNS_SP: f64 = 760.0;
 /// two columns from [`COLUMNS_SP`] on, stacked below that. Wider windows grow the columns up to
 /// the clamp instead of leaving a 575 px strip in the middle.
 pub fn columns(left: &[&gtk::Widget], right: &[&gtk::Widget]) -> gtk::Widget {
-    columns_from(COLUMNS_SP, left, right)
+    columns_of(if right.is_empty() { 640 } else { 1100 }, left, right)
 }
 
-/// [`columns`] with its own width for the switch to two columns.
-fn columns_from(min_sp: f64, left: &[&gtk::Widget], right: &[&gtk::Widget]) -> gtk::Widget {
+/// [`columns`] with its own width of the clamp.
+fn columns_of(max: i32, left: &[&gtk::Widget], right: &[&gtk::Widget]) -> gtk::Widget {
     let col = |ws: &[&gtk::Widget]| {
         let b = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -281,7 +286,6 @@ fn columns_from(min_sp: f64, left: &[&gtk::Widget], right: &[&gtk::Widget]) -> g
     if !right.is_empty() {
         row.append(&col(right));
     }
-    let max = if right.is_empty() { 640 } else { 1100 };
     let clamp = adw::Clamp::builder()
         .maximum_size(max)
         .tightening_threshold(max)
@@ -298,7 +302,7 @@ fn columns_from(min_sp: f64, left: &[&gtk::Widget], right: &[&gtk::Widget]) -> g
     if !right.is_empty() {
         let wide = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
             adw::BreakpointConditionLengthType::MinWidth,
-            min_sp,
+            COLUMNS_SP,
             adw::LengthUnit::Sp,
         ));
         wide.add_setter(&row, "orientation", Some(&gtk::Orientation::Horizontal.to_value()));
@@ -950,14 +954,28 @@ fn vibration(ctl: &Rc<Ctl>) -> gtk::Widget {
 
     let t = group(
         "Try it",
-        "The motors run while you hold a button on the controller or here, at the level of the sliders. Only Apply \
-         saves it.",
+        if matches!(ctl.target, Target::Slot(_)) {
+            "The motors run while you hold a button on the controller or here, at the level of the sliders. Only \
+             Apply saves it."
+        } else {
+            "The motors run while you hold a button on the controller or here, at the level of the sliders. Nothing \
+             is saved on the controller; Apply saves to this computer only."
+        },
     );
     let (l, r) = (left.clone(), right.clone());
     VibrationTest::build(ctl, &t, [&left.scale, &right.scale], move || [l.get(), r.get()]);
-    let note = g.clone();
+    let (note, try_it, try_text) = (g.clone(), t.clone(), t.description());
     ctl.listeners.borrow_mut().push(Box::new(move |ctl| {
+        // A profile on this computer can be open without a controller.
+        let connected = ctl.connected.get();
+        try_it.set_sensitive(connected);
+        try_it.set_description(if connected {
+            try_text.as_deref()
+        } else {
+            Some("Connect a controller to try the vibration.")
+        });
         let android = ctl
+            .known
             .list
             .borrow()
             .as_ref()
@@ -1003,7 +1021,7 @@ fn wheel_pair(
     outer.append(&bright_bar(adj, factory_v));
     let picks = [0, 1].map(|k| {
         let p = page.clone();
-        let pick = crate::wheel::ColourPick::new(names[k], move || p.live());
+        let pick = crate::wheel::ColourPick::new(names[k], move || p.follows_drag());
         let col = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_top(8).build();
         let head = gtk::CenterBox::new();
         head.set_center_widget(Some(&gtk::Label::builder().label(names[k]).css_classes(["heading"]).build()));
@@ -1068,10 +1086,43 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     page.set_instant();
     let factory = model::Lighting::of(&model::default_slot(0));
 
-    let g = group("Effect", "One effect for every profile; each profile keeps its own colors.");
+    // The effect is a setting of the controller; a profile on this computer has none to change, but
+    // it holds the colors of every effect.
+    let is_file = matches!(ctl.target, Target::File(_));
+    let (g, title) = if is_file {
+        (group("", ""), "Effect to preview")
+    } else {
+        (group("Whole controller", ""), "Lighting effect for all profiles")
+    };
     let names: Vec<&str> = model::LED_CHOICES.iter().map(|(_, n, _)| *n).collect();
-    let effect = combo_row("Lighting effect", model::LED_CHOICES[0].2, &names);
+    let effect = combo_row(title, model::LED_CHOICES[0].2, &names);
     g.add(&effect);
+    let (picture, art) = art_card(ctl);
+    picture.set_orientation(gtk::Orientation::Vertical);
+    let caption = gtk::Label::builder()
+        .wrap(true)
+        .justify(gtk::Justification::Center)
+        .css_classes(["dim-label", "caption"])
+        .margin_start(12)
+        .margin_end(12)
+        .margin_bottom(12)
+        .build();
+    picture.append(&caption);
+    let g2 = g.clone();
+    ctl.listeners.borrow_mut().push(Box::new(move |ctl| {
+        if !is_file {
+            g2.set_description(Some(&glib::markup_escape_text(&format!("Not part of {}.", ctl.name()))));
+        }
+        caption.set_text(&match (&ctl.target, ctl.known.active()) {
+            (Target::File(_), _) => "Preview only. The lights on the controller do not change.".to_owned(),
+            (_, active) if active == Some(ctl.slot()) => "The controller shows your changes too.".to_owned(),
+            (_, active) => {
+                let names = slot_names(ctl);
+                let other = active.map_or("the factory default", |i| names[i].as_str());
+                format!("Preview of {}. The controller shows the lights of {other}.", ctl.name())
+            }
+        });
+    }));
     let bright = ScaleRow::new(
         &page,
         "Brightness",
@@ -1085,7 +1136,8 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     let adj = bright.scale.adjustment();
 
     let speed = ScaleRow::new(&page, "Speed", "How fast the ring turns.", 1.0, 15.0, plain_num, factory.speed);
-    g.add(&speed.row);
+    let speed_g = adw::PreferencesGroup::new();
+    speed_g.add(&speed.row);
     let (dyn_g, [dyn_btn, dyn_bg_btn]) = wheel_pair(
         &page,
         "Colors",
@@ -1119,7 +1171,7 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     custom.add(&rings_box);
     let sel_g = group("Color of the selected lights", "Select one or more lights first.");
     let p = page.clone();
-    let sel_btn = crate::wheel::ColourPick::new("Color of the selected lights", move || p.live());
+    let sel_btn = crate::wheel::ColourPick::new("Color of the selected lights", move || p.follows_drag());
     sel_btn.panel.add_css_class("card");
     sel_btn.panel.append(&bright_bar(&adj, factory.brightness()));
     sel_g.add(&sel_btn.panel);
@@ -1182,7 +1234,7 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
 
     {
         let (page, effect2) = (page.clone(), effect.clone());
-        let (dr, hr, sr) = (dyn_g.clone(), hot_g.clone(), speed.row.clone());
+        let (dr, hr, sr, pic) = (dyn_g.clone(), hot_g.clone(), speed_g.clone(), picture.clone());
         let (sg, cu, tl) = (sel_g.clone(), custom.clone(), tools.clone());
         let update = move || {
             let e = model::LED_CHOICES.get(effect2.selected() as usize).map(|(e, _, _)| *e);
@@ -1193,14 +1245,40 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
             sg.set_visible(is(LedEffect::Custom));
             cu.set_visible(is(LedEffect::Custom));
             tl.set_visible(is(LedEffect::Custom));
+            // Its own two rings show the lights already.
+            pic.set_visible(!is(LedEffect::Custom));
             effect2.set_subtitle(model::LED_CHOICES.get(effect2.selected() as usize).map_or("", |c| c.2));
         };
-        let u = update.clone();
-        effect.connect_selected_notify(move |_| {
+        let (u, c) = (update.clone(), Rc::downgrade(ctl));
+        effect.connect_selected_notify(move |e| {
             u();
-            page.mark();
+            if let Some(c) = c.upgrade().filter(|_| is_file) {
+                *c.led.borrow_mut() = model::LED_CHOICES.get(e.selected() as usize).map(|(e, _, _)| *e);
+            } else {
+                page.mark();
+            }
         });
         update();
+    }
+    {
+        let (effect2, dy, hot, a) =
+            (effect.clone(), [dyn_btn.clone(), dyn_bg_btn.clone()], [hot_btn.clone(), hot_bg_btn.clone()], adj.clone());
+        let show: Rc<dyn Fn()> = Rc::new(move || {
+            let pair = match model::LED_CHOICES.get(effect2.selected() as usize) {
+                Some((LedEffect::Dynamic, ..)) => Some(&dy),
+                Some((LedEffect::Hotwheel, ..)) => Some(&hot),
+                _ => None,
+            };
+            let brightness = a.value() / a.upper();
+            art.set_lights(pair.map(|[m, b]| StickLights { moving: m.rgb(), background: b.rgb(), brightness }));
+        });
+        for b in [&dyn_btn, &dyn_bg_btn, &hot_btn, &hot_bg_btn] {
+            let s = show.clone();
+            b.connect_set(move |_, _| s());
+        }
+        let s = show.clone();
+        adj.connect_value_changed(move |_| s());
+        effect.connect_selected_notify(move |_| show());
     }
 
     let (e1, e2) = (effect.clone(), effect);
@@ -1259,8 +1337,8 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
         },
     );
     columns(
-        &[g.upcast_ref(), sel_g.upcast_ref()],
-        &[dyn_g.upcast_ref(), hot_g.upcast_ref(), custom.upcast_ref(), tools.upcast_ref()],
+        &[picture.upcast_ref(), custom.upcast_ref(), g.upcast_ref()],
+        &[dyn_g.upcast_ref(), hot_g.upcast_ref(), speed_g.upcast_ref(), sel_g.upcast_ref(), tools.upcast_ref()],
     )
 }
 
@@ -1420,12 +1498,9 @@ fn maintenance(ctl: &Rc<Ctl>) -> gtk::Widget {
 }
 
 fn reset_dialog(ctl: &Rc<Ctl>) {
-    if !guarded(ctl) {
-        return;
-    }
     let c = ctl.clone();
     confirm_dialog(
-        ctl,
+        &ctl.window,
         "Reset to defaults?",
         "Reset all profiles, macros, motion and lighting? Stick calibration is not changed. This cannot be undone.",
         "Reset",
@@ -1444,7 +1519,7 @@ fn reset_dialog(ctl: &Rc<Ctl>) {
                         Err(_) => "Controller reset.".to_owned(),
                     };
                     ctl.toast(&msg);
-                    ctl.load(true);
+                    ctl.load();
                 }
                 Some(Err(e)) => ctl.toast_error(&e),
                 None => {}
@@ -1457,14 +1532,14 @@ fn reset_dialog(ctl: &Rc<Ctl>) {
 // Profiles
 
 fn confirm_dialog(
-    ctl: &Rc<Ctl>,
+    window: &adw::ApplicationWindow,
     heading: &str,
     body: &str,
     action: &str,
     destructive: bool,
     on_yes: impl Fn() + 'static,
 ) {
-    let d = adw::MessageDialog::new(Some(&ctl.window), Some(heading), Some(body));
+    let d = adw::MessageDialog::new(Some(window), Some(heading), Some(body));
     d.add_response("cancel", "Cancel");
     d.add_response("go", action);
     d.set_response_appearance(
@@ -1479,16 +1554,6 @@ fn confirm_dialog(
         }
     });
     d.present();
-}
-
-/// Runs a write from the Profiles or Macros page; refuses while another page has unsaved edits
-/// (the reload after the write would drop them).
-fn guarded(ctl: &Rc<Ctl>) -> bool {
-    if ctl.any_dirty() {
-        ctl.toast("Apply or revert your unsaved changes first.");
-        return false;
-    }
-    true
 }
 
 fn report(ctl: &Rc<Ctl>, res: &[Result<Value, RpcError>], ok: &str) -> bool {
@@ -1511,54 +1576,126 @@ fn report(ctl: &Rc<Ctl>, res: &[Result<Value, RpcError>], ok: &str) -> bool {
 struct ProfileRow {
     row: adw::ActionRow,
     check: gtk::Image,
-    selected: gtk::Label,
-    rename: gtk::Button,
     create: gtk::Button,
     activate: gtk::Button,
-    copy: gtk::Button,
-    keep: gtk::Button,
-    delete: gtk::Button,
+    more: gtk::MenuButton,
+    arrow: gtk::Image,
 }
 
+fn check_mark() -> gtk::Image {
+    let check = gtk::Image::from_icon_name("object-select-symbolic");
+    check.set_tooltip_text(Some("Active on the controller"));
+    check.update_property(&[gtk::accessible::Property::Label("Active on the controller")]);
+    check
+}
+
+fn row_arrow() -> gtk::Image {
+    gtk::Image::from_icon_name("go-next-symbolic")
+}
+
+/// A page that hides the main buttons of its rows when it is narrow (see [`main_button`]).
+pub fn rows_page() -> adw::BreakpointBin {
+    let bin = adw::BreakpointBin::new();
+    bin.set_width_request(300);
+    bin.set_height_request(300);
+    bin.add_breakpoint(adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MaxWidth,
+        560.0,
+        adw::LengthUnit::Sp,
+    )));
+    bin
+}
+
+/// Adds the main button of a row; on a narrow [`rows_page`] the name needs the space, and the
+/// row's More menu offers the action instead.
+fn main_button(bin: &adw::BreakpointBin, row: &adw::ActionRow, button: &impl IsA<gtk::Widget>) {
+    let holder = adw::Bin::builder().child(button).build();
+    bin.bind_property("current-breakpoint", &holder, "visible")
+        .transform_to(|_, narrow: Option<adw::Breakpoint>| Some(narrow.is_none()))
+        .sync_create()
+        .build();
+    row.add_suffix(&holder);
+}
+
+/// An entry of a menu and what it does.
+type Entry = (String, Box<dyn Fn()>);
+/// The sections of a menu, with a title or without.
+type Sections = Vec<(Option<&'static str>, Vec<Entry>)>;
+
+fn entry(label: impl Into<String>, run: impl Fn() + 'static) -> Entry {
+    (label.into(), Box::new(run))
+}
+
+/// The menu of `button` is built whenever it opens, from what is known then.
+fn set_menu(button: &gtk::MenuButton, sections: impl Fn() -> Sections + 'static) {
+    button.set_create_popup_func(move |button| {
+        let (menu, actions) = (gio::Menu::new(), gio::SimpleActionGroup::new());
+        for (s, (title, entries)) in sections().into_iter().enumerate() {
+            let section = gio::Menu::new();
+            for (i, (label, run)) in entries.into_iter().enumerate() {
+                let a = gio::SimpleAction::new(&format!("a{s}-{i}"), None);
+                a.connect_activate(move |_, _| run());
+                actions.add_action(&a);
+                // A menu takes an underscore for a mnemonic.
+                section.append(Some(&label.replace('_', "__")), Some(&format!("menu.a{s}-{i}")));
+            }
+            menu.append_section(title, &section);
+        }
+        button.insert_action_group("menu", Some(&actions));
+        button.set_popover(Some(&gtk::PopoverMenu::from_model(Some(&menu))));
+    });
+}
+
+fn more_button(sections: impl Fn() -> Sections + 'static) -> gtk::MenuButton {
+    let b = gtk::MenuButton::builder()
+        .icon_name("view-more-symbolic")
+        .tooltip_text("More")
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .build();
+    b.update_property(&[gtk::accessible::Property::Label("More")]);
+    set_menu(&b, sections);
+    b
+}
+
+/// The controller's page to start from: the three slots, and the profiles on this computer.
 fn profiles(ctl: &Rc<Ctl>) -> gtk::Widget {
-    let g = group(
-        "Profiles",
-        "The controller has three profile slots. Activate one here or with the profile button on the controller.",
-    );
+    let bin = rows_page();
+    let g = group("On the controller", "Open a profile to edit it. This also makes it the active one.");
     // "No profile": the controller's own factory settings (no slot active).
     let none_row = plain_row(model::NO_PROFILE, "The controller's built-in mapping; none of your profiles is used.");
-    let none_check = gtk::Image::from_icon_name("object-select-symbolic");
-    none_check.set_tooltip_text(Some("Active on the controller"));
-    none_check.update_property(&[gtk::accessible::Property::Label("Active on the controller")]);
+    let none_check = check_mark();
     none_row.add_prefix(&none_check);
     let none_btn = gtk::Button::builder().label("Activate").valign(gtk::Align::Center).build();
     none_row.add_suffix(&none_btn);
+    // Nothing to open here: only the space of the arrow, so that the buttons line up.
+    let none_arrow = row_arrow();
+    fade(&none_arrow, false);
+    none_row.add_suffix(&none_arrow);
     g.add(&none_row);
     {
         let c = Rc::downgrade(ctl);
         none_btn.connect_clicked(move |_| {
             if let Some(c) = c.upgrade() {
-                c.activate(None);
+                c.activate(None, true);
             }
         });
     }
-    let rows: Vec<Rc<ProfileRow>> = (0..3)
+    let lib = Library::new(&bin, &ctl.window, &ctl.toasts, &ctl.open, Some(ctl));
+    let rows: Vec<ProfileRow> = (0..3)
         .map(|i| {
+            // What a button or menu entry of this row does.
+            let act = |f: fn(&Rc<Ctl>, usize)| {
+                let c = Rc::downgrade(ctl);
+                move || {
+                    if let Some(c) = c.upgrade() {
+                        f(&c, i);
+                    }
+                }
+            };
             let row = plain_row(&format!("Profile {}", i + 1), "");
-            row.set_activatable(true);
-            let check = gtk::Image::from_icon_name("object-select-symbolic");
-            check.set_tooltip_text(Some("Active on the controller"));
-            check.update_property(&[gtk::accessible::Property::Label("Active on the controller")]);
+            let check = check_mark();
             row.add_prefix(&check);
-            let selected = gtk::Label::builder()
-                .label("Editing")
-                .css_classes(["dim-label", "caption"])
-                .valign(gtk::Align::Center)
-                .build();
-            let rename = flat_button("document-edit-symbolic", "Rename profile");
-            let copy = flat_button("edit-copy-symbolic", "Copy to another slot");
-            let keep = flat_button("bookmark-new-symbolic", "Save to the library on this computer");
-            let delete = flat_button("user-trash-symbolic", "Delete profile");
             let activate = gtk::Button::builder()
                 .label("Activate")
                 .valign(gtk::Align::Center)
@@ -1569,74 +1706,50 @@ fn profiles(ctl: &Rc<Ctl>) -> gtk::Widget {
                 .valign(gtk::Align::Center)
                 .tooltip_text("Create this profile from the factory defaults")
                 .build();
-            for w in [
-                selected.upcast_ref::<gtk::Widget>(),
-                create.upcast_ref(),
-                activate.upcast_ref(),
-                rename.upcast_ref(),
-                keep.upcast_ref(),
-                copy.upcast_ref(),
-                delete.upcast_ref(),
-            ] {
-                row.add_suffix(w);
-            }
+            let make_active = act(|c, i| c.activate(Some(i), true));
+            let (c, l) = (Rc::downgrade(ctl), Rc::downgrade(&lib));
+            let save = move || {
+                if let (Some(c), Some(l)) = (c.upgrade(), l.upgrade()) {
+                    l.save_slot(&c, i);
+                }
+            };
+            let run = make_active.clone();
+            activate.connect_clicked(move |_| run());
+            let run = act(create_profile);
+            create.connect_clicked(move |_| run());
+            let run = act(|c, i| (c.open)(Target::Slot(i), None));
+            row.connect_activated(move |_| run());
+            let (btn, rename, copy, delete) =
+                (activate.clone(), act(rename_dialog), act(copy_dialog), act(delete_dialog));
+            let more = more_button(move || {
+                let mut first = vec![
+                    entry("Rename\u{2026}", rename.clone()),
+                    entry("Save to this computer", save.clone()),
+                    entry("Copy to\u{2026}", copy.clone()),
+                ];
+                // Its button is not shown in a narrow window.
+                if btn.get_visible() && !btn.is_mapped() {
+                    first.insert(0, entry("Activate", make_active.clone()));
+                }
+                vec![(None, first), (None, vec![entry("Delete\u{2026}", delete.clone())])]
+            });
+            let arrow = row_arrow();
+            row.add_suffix(&create);
+            main_button(&bin, &row, &activate);
+            row.add_suffix(&more);
+            row.add_suffix(&arrow);
             g.add(&row);
-            Rc::new(ProfileRow { row, check, selected, rename, create, activate, copy, keep, delete })
+            ProfileRow { row, check, create, activate, more, arrow }
         })
         .collect();
-
-    let lib = Library::new(ctl);
-    for (i, r) in rows.iter().enumerate() {
-        let (c, l) = (Rc::downgrade(ctl), lib.clone());
-        r.keep.connect_clicked(move |_| {
-            if let Some(c) = c.upgrade() {
-                l.save_slot(&c, i);
-            }
-        });
-        let c = Rc::downgrade(ctl);
-        r.row.connect_activated(move |_| {
-            if let Some(c) = c.upgrade() {
-                c.select_slot(i);
-            }
-        });
-        let c = Rc::downgrade(ctl);
-        r.activate.connect_clicked(move |_| {
-            if let Some(c) = c.upgrade() {
-                c.activate(Some(i));
-            }
-        });
-        let c = Rc::downgrade(ctl);
-        r.create.connect_clicked(move |_| {
-            if let Some(c) = c.upgrade() {
-                create_profile(&c, i);
-            }
-        });
-        let c = Rc::downgrade(ctl);
-        r.rename.connect_clicked(move |_| {
-            if let Some(c) = c.upgrade() {
-                rename_dialog(&c, i);
-            }
-        });
-        let c = Rc::downgrade(ctl);
-        r.delete.connect_clicked(move |_| {
-            if let Some(c) = c.upgrade() {
-                delete_dialog(&c, i);
-            }
-        });
-        let c = Rc::downgrade(ctl);
-        r.copy.connect_clicked(move |_| {
-            if let Some(c) = c.upgrade() {
-                copy_dialog(&c, i);
-            }
-        });
-    }
 
     // Hidden until the controller's list arrived: the rows' default state (every check, Set up and
     // Activate at once) is no state of any controller.
     g.set_visible(false);
-    let (rows2, g2) = (rows, g.clone());
+    let (g2, keep) = (g.clone(), lib.clone());
     ctl.listeners.borrow_mut().push(Box::new(move |ctl| {
-        let list = ctl.list.borrow();
+        let _lives_as_long_as_the_page = &keep;
+        let list = ctl.known.list.borrow();
         let Some(l) = list.as_ref() else { return };
         g2.set_visible(true);
         let none_active = l.cur_slot >= 3;
@@ -1644,7 +1757,7 @@ fn profiles(ctl: &Rc<Ctl>) -> gtk::Widget {
         // Opacity hides the check only visually; a screen reader must not announce it on inactive rows.
         none_check.update_state(&[gtk::accessible::State::Hidden(!none_active)]);
         none_btn.set_visible(!none_active);
-        for (i, r) in rows2.iter().enumerate() {
+        for (i, r) in rows.iter().enumerate() {
             let s = l.slots.get(i);
             let valid = s.is_some_and(|s| s.valid);
             let name = s.and_then(|s| s.name.clone()).filter(|n| !n.is_empty());
@@ -1667,35 +1780,35 @@ fn profiles(ctl: &Rc<Ctl>) -> gtk::Widget {
             r.row.set_subtitle(&parts.join(" \u{b7} "));
             r.check.set_opacity(if active { 1.0 } else { 0.0 });
             r.check.update_state(&[gtk::accessible::State::Hidden(!active)]);
-            r.selected.set_visible(ctl.slot.get() == i);
-            r.rename.set_sensitive(valid);
-            r.copy.set_sensitive(valid);
-            r.keep.set_sensitive(valid);
-            r.keep.set_visible(valid);
-            r.delete.set_sensitive(valid);
+            r.row.set_activatable(valid);
             r.create.set_visible(!valid);
             r.activate.set_visible(valid && !active);
-            r.rename.set_visible(valid);
-            r.copy.set_visible(valid);
-            r.delete.set_visible(valid);
+            r.more.set_visible(valid);
+            fade(&r.arrow, valid);
         }
     }));
-    // The rows carry many buttons: side by side only where the profile names still fit on a line.
-    columns_from(920.0, &[g.upcast_ref()], &[lib.group.upcast_ref()])
+    let groups = columns_of(1100, &[g.upcast_ref(), lib.group.upcast_ref()], &[]);
+    bin.set_child(Some(&groups));
+    bin.upcast()
 }
 
 // ---------------------------------------------------------------------------------------------
-// Profile library (#68): profiles kept on this computer, see `crate::library`.
+// The profiles on this computer (#68), see `crate::library`.
 
-struct Library {
-    group: adw::PreferencesGroup,
+/// Their list: on the controller's Profiles page, and on the start page while there is no controller.
+pub struct Library {
+    pub group: adw::PreferencesGroup,
+    bin: adw::BreakpointBin,
     rows: RefCell<Vec<adw::ActionRow>>,
-    /// Slot titles the "Put into" menus were built with.
-    titles: RefCell<Vec<String>>,
+    window: adw::ApplicationWindow,
+    toasts: adw::ToastOverlay,
+    open: Open,
+    /// `None` on the start page: there is no controller to put a profile on.
+    ctl: Option<Weak<Ctl>>,
 }
 
 fn slot_titles(ctl: &Ctl) -> Vec<String> {
-    let list = ctl.list.borrow();
+    let list = ctl.known.list.borrow();
     (0..3)
         .map(|i| {
             let s = list.as_ref().and_then(|l| l.slots.get(i));
@@ -1704,114 +1817,177 @@ fn slot_titles(ctl: &Ctl) -> Vec<String> {
         .collect()
 }
 
-fn today() -> String {
-    glib::DateTime::now_local().ok().and_then(|d| d.format("%Y-%m-%d").ok()).map_or_else(String::new, |s| s.to_string())
+/// Only the names, as a profile's own page shows them.
+fn slot_names(ctl: &Ctl) -> Vec<String> {
+    let list = ctl.known.list.borrow();
+    let name = |i: usize| list.as_ref().and_then(|l| l.slots.get(i)).and_then(|s| s.name.as_deref());
+    (0..3).map(|i| model::slot_name(i, name(i))).collect()
+}
+
+pub fn put_tooltip(connected: bool) -> &'static str {
+    if connected { "Write this profile into a slot of the controller" } else { "Connect a controller" }
+}
+
+fn put_menu_button() -> gtk::MenuButton {
+    gtk::MenuButton::builder().label("Put on controller").valign(gtk::Align::Center).build()
+}
+
+/// "Put on controller" inside a profile that is only on this computer: unsaved edits are saved to
+/// the computer first, and afterwards the slot's profile is open on the same page.
+pub fn put_button(ctl: &Rc<Ctl>) -> gtk::MenuButton {
+    let b = put_menu_button();
+    let c = Rc::downgrade(ctl);
+    set_menu(&b, move || {
+        let Some(c) = c.upgrade() else { return Vec::new() };
+        let slots = slot_titles(&c).into_iter().enumerate();
+        let entries = slots.map(|(slot, title)| {
+            let c = Rc::downgrade(&c);
+            entry(title, move || {
+                let Some(c) = c.upgrade() else { return };
+                c.save_all(move |c| {
+                    let Some(e) = c.entry() else { return };
+                    put_on(c, &e, slot, move |c| {
+                        // The list of the slots is no longer right.
+                        c.known.outdate();
+                        (c.open)(Target::Slot(slot), Some(c.section()));
+                    });
+                });
+            })
+        });
+        vec![(None, entries.collect())]
+    });
+    b
 }
 
 impl Library {
-    fn new(ctl: &Rc<Ctl>) -> Rc<Library> {
+    pub fn new(
+        bin: &adw::BreakpointBin,
+        window: &adw::ApplicationWindow,
+        toasts: &adw::ToastOverlay,
+        open: &Open,
+        ctl: Option<&Rc<Ctl>>,
+    ) -> Rc<Library> {
         let group = group(
-            "Library",
-            "Profiles saved on this computer. Put one into any slot whenever you need it; macros are not kept.",
+            "Only on this computer",
+            if ctl.is_some() {
+                "Open one to edit it, or put it on the controller to play with it. Macros are not saved here."
+            } else {
+                "You can edit these without a controller."
+            },
         );
         let import = gtk::Button::builder()
             .label("Import…")
             .css_classes(["flat"])
             .valign(gtk::Align::Center)
-            .tooltip_text("Add a profile file to the library")
+            .tooltip_text("Add a profile file")
             .build();
         group.set_header_suffix(Some(&import));
-        let lib = Rc::new(Library { group, rows: RefCell::new(Vec::new()), titles: RefCell::new(Vec::new()) });
-        let (c, l) = (Rc::downgrade(ctl), Rc::downgrade(&lib));
+        let lib = Rc::new(Library {
+            group,
+            bin: bin.clone(),
+            rows: RefCell::new(Vec::new()),
+            window: window.clone(),
+            toasts: toasts.clone(),
+            open: open.clone(),
+            ctl: ctl.map(Rc::downgrade),
+        });
+        let l = Rc::downgrade(&lib);
         import.connect_clicked(move |_| {
-            if let (Some(c), Some(l)) = (c.upgrade(), l.upgrade()) {
-                l.import(&c);
+            if let Some(l) = l.upgrade() {
+                l.import();
             }
         });
-        lib.refresh(ctl);
-        // Slot titles in the "Put into" menus follow the controller (rebuilt only when they change,
-        // so the state polls do not close an open menu).
+        // Edited or renamed on another page: read again whenever the list appears.
         let l = Rc::downgrade(&lib);
-        ctl.listeners.borrow_mut().push(Box::new(move |ctl| {
-            if let Some(l) = l.upgrade()
-                && *l.titles.borrow() != slot_titles(ctl)
-            {
-                l.refresh(ctl);
+        lib.group.connect_map(move |_| {
+            if let Some(l) = l.upgrade() {
+                l.refresh();
             }
-        }));
+        });
         lib
     }
 
-    fn refresh(self: &Rc<Self>, ctl: &Rc<Ctl>) {
+    fn toast(&self, msg: &str) {
+        self.toasts.add_toast(adw::Toast::builder().title(msg).use_markup(false).timeout(4).build());
+    }
+
+    fn refresh(self: &Rc<Self>) {
         for r in self.rows.borrow_mut().drain(..) {
             self.group.remove(&r);
         }
-        let titles = slot_titles(ctl);
-        let (entries, bad) = crate::library::list(&crate::library::dir());
+        let (entries, bad) = library::list(&library::dir());
         let mut rows = Vec::new();
         if entries.is_empty() {
-            rows.push(plain_row("No saved profiles yet", "Use the save button of a profile to keep a copy here."));
+            let how = "Choose \"Save to this computer\" in the menu of a profile to keep a copy here.";
+            rows.push(plain_row("No profiles yet", how));
         }
         for e in entries {
             let sub = e.saved.as_deref().map_or_else(String::new, |d| format!("Saved {d}"));
             let row = plain_row(&e.name(), &sub);
-            let put = gtk::MenuButton::builder()
-                .label("Put into")
-                .valign(gtk::Align::Center)
-                .tooltip_text("Write this profile into a slot of the controller")
+            row.set_activatable(true);
+            let icon = gtk::Image::builder()
+                .icon_name("computer-symbolic")
+                .css_classes(["warning"])
+                .tooltip_text("Not on the controller")
                 .build();
-            let menu = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
-            let pop = gtk::Popover::builder().child(&menu).build();
-            put.set_popover(Some(&pop));
-            for (slot, title) in titles.iter().enumerate() {
-                let b = gtk::Button::builder().label(title).css_classes(["flat"]).build();
-                let (c, e, pop) = (Rc::downgrade(ctl), e.clone(), pop.clone());
-                b.connect_clicked(move |_| {
-                    pop.popdown();
-                    if let Some(c) = c.upgrade() {
-                        put_into(&c, &e, slot);
+            row.add_prefix(&icon);
+            let put = put_menu_button();
+            put.set_sensitive(self.ctl.is_some());
+            put.set_tooltip_text(Some(put_tooltip(self.ctl.is_some())));
+            let to_slot = {
+                let (ctl, e) = (self.ctl.clone(), e.clone());
+                move || -> Vec<Entry> {
+                    let Some(c) = ctl.as_ref().and_then(Weak::upgrade) else { return Vec::new() };
+                    let entries = slot_titles(&c).into_iter().enumerate().map(|(slot, title)| {
+                        let (c, e) = (Rc::downgrade(&c), e.clone());
+                        entry(title, move || {
+                            if let Some(c) = c.upgrade() {
+                                put_on(&c, &e, slot, |c| c.load());
+                            }
+                        })
+                    });
+                    entries.collect()
+                }
+            };
+            let slots = to_slot.clone();
+            set_menu(&put, move || vec![(None, slots())]);
+            main_button(&self.bin, &row, &put);
+            let (l, e2, p) = (Rc::downgrade(self), e.clone(), put.clone());
+            row.add_suffix(&more_button(move || {
+                let act = |f: fn(&Rc<Library>, &library::Entry)| {
+                    let (l, e) = (l.clone(), e2.clone());
+                    move || {
+                        if let Some(l) = l.upgrade() {
+                            f(&l, &e);
+                        }
                     }
-                });
-                menu.append(&b);
-            }
-            let export = flat_button("document-send-symbolic", "Export to a file");
-            let rename = flat_button("document-edit-symbolic", "Rename");
-            let delete = flat_button("user-trash-symbolic", "Delete from the library");
-            row.add_suffix(&put);
-            row.add_suffix(&export);
-            row.add_suffix(&rename);
-            row.add_suffix(&delete);
-            let (c, e2) = (Rc::downgrade(ctl), e.clone());
-            export.connect_clicked(move |_| {
-                if let Some(c) = c.upgrade() {
-                    export_entry(&c, &e2);
+                };
+                let mut all: Sections = Vec::new();
+                if !p.is_mapped() && p.is_sensitive() {
+                    all.push((Some("Put on controller"), to_slot()));
                 }
-            });
-            let (c, l, e2) = (Rc::downgrade(ctl), Rc::downgrade(self), e.clone());
-            rename.connect_clicked(move |_| {
-                if let (Some(c), Some(l)) = (c.upgrade(), l.upgrade()) {
-                    l.rename(&c, &e2);
-                }
-            });
-            let (c, l, e2) = (Rc::downgrade(ctl), Rc::downgrade(self), e);
-            delete.connect_clicked(move |_| {
-                if let (Some(c), Some(l)) = (c.upgrade(), l.upgrade()) {
-                    l.delete(&c, &e2);
-                }
-            });
+                all.push((
+                    None,
+                    vec![entry("Export\u{2026}", act(Library::export)), entry("Rename\u{2026}", act(Library::rename))],
+                ));
+                all.push((None, vec![entry("Delete\u{2026}", act(Library::delete))]));
+                all
+            }));
+            row.add_suffix(&row_arrow());
+            let open = self.open.clone();
+            row.connect_activated(move |_| open(Target::File(Box::new(e.clone())), None));
             rows.push(row);
         }
         if bad > 0 {
             rows.push(plain_row(
-                &format!("{bad} file(s) in the library folder could not be read"),
-                &crate::library::dir().display().to_string(),
+                &format!("{bad} file(s) in the profiles folder could not be read"),
+                &library::dir().display().to_string(),
             ));
         }
         for r in &rows {
             self.group.add(r);
         }
         *self.rows.borrow_mut() = rows;
-        *self.titles.borrow_mut() = titles;
     }
 
     fn save_slot(self: &Rc<Self>, ctl: &Rc<Ctl>, slot: usize) {
@@ -1826,118 +2002,106 @@ impl Library {
                 Ok(s) => s,
                 Err(m) => return ctl.toast(&m),
             };
-            match crate::library::save(&crate::library::dir(), &s, &today()) {
+            match library::save(&library::dir(), &s, &library::today()) {
                 Ok(_) => {
-                    let name = s.name.text().unwrap_or_default();
-                    ctl.toast(&format!("Saved \"{name}\" to the library."));
-                    l.refresh(ctl);
+                    let name = model::slot_name(slot, s.name.text().as_deref());
+                    ctl.toast(&format!("Saved \"{name}\" to this computer."));
+                    l.refresh();
                 }
                 Err(m) => ctl.toast(&m),
             }
         });
     }
 
-    fn import(self: &Rc<Self>, ctl: &Rc<Ctl>) {
-        let filters = gtk::gio::ListStore::new::<gtk::FileFilter>();
+    fn import(self: &Rc<Self>) {
+        let filters = gio::ListStore::new::<gtk::FileFilter>();
         let filter = gtk::FileFilter::new();
         filter.set_name(Some("Profile files (.json)"));
         filter.add_pattern("*.json");
         filters.append(&filter);
         let dialog = gtk::FileDialog::builder().title("Import a profile").filters(&filters).build();
-        let (c, l) = (ctl.clone(), self.clone());
-        dialog.open(Some(&ctl.window), gtk::gio::Cancellable::NONE, move |res| {
+        let l = self.clone();
+        dialog.open(Some(&self.window), gio::Cancellable::NONE, move |res| {
             let Ok(file) = res else { return };
-            let text = match file.load_contents(gtk::gio::Cancellable::NONE) {
+            let text = match file.load_contents(gio::Cancellable::NONE) {
                 Ok((b, _)) => String::from_utf8_lossy(&b).into_owned(),
-                Err(e) => return c.toast(&format!("Could not read the file: {e}")),
+                Err(e) => return l.toast(&format!("Could not read the file: {e}")),
             };
-            match crate::library::import(&crate::library::dir(), &text, &today()) {
+            match library::import(&library::dir(), &text, &library::today()) {
                 Ok(_) => {
-                    c.toast("Profile added to the library.");
-                    l.refresh(&c);
+                    l.toast("Profile imported.");
+                    l.refresh();
                 }
-                Err(m) => c.toast(&m),
+                Err(m) => l.toast(&m),
             }
         });
     }
 
-    fn rename(self: &Rc<Self>, ctl: &Rc<Ctl>, e: &crate::library::Entry) {
-        let entry = gtk::Entry::builder().text(e.name()).max_length(16).activates_default(true).build();
-        entry.update_property(&[gtk::accessible::Property::Label("Profile name")]);
-        let d = adw::MessageDialog::new(
-            Some(&ctl.window),
-            Some("Rename saved profile"),
-            Some("Names have up to 16 characters."),
-        );
-        d.set_extra_child(Some(&entry));
-        d.add_response("cancel", "Cancel");
-        d.add_response("rename", "Rename");
-        d.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
-        d.set_default_response(Some("rename"));
-        d.set_close_response("cancel");
-        let (c, l, e) = (ctl.clone(), self.clone(), e.clone());
-        d.connect_response(None, move |_, r| {
-            if r != "rename" {
-                return;
-            }
-            match crate::library::rename(&e, &entry.text()) {
-                Ok(()) => l.refresh(&c),
-                Err(m) => c.toast(&m),
+    fn export(self: &Rc<Self>, e: &library::Entry) {
+        let name =
+            e.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "profile.json".into());
+        let dialog = gtk::FileDialog::builder().title("Export the profile").initial_name(name).build();
+        let (l, e) = (self.clone(), e.clone());
+        dialog.save(Some(&self.window), gio::Cancellable::NONE, move |res| {
+            let Ok(file) = res else { return };
+            let Some(path) = file.path() else { return l.toast("Can only export to a local folder.") };
+            let text = library::to_text(&e.slot, e.saved.as_deref());
+            match std::fs::write(&path, text) {
+                Ok(()) => l.toast("Profile exported."),
+                Err(err) => l.toast(&format!("Could not export: {err}")),
             }
         });
-        d.present();
     }
 
-    fn delete(self: &Rc<Self>, ctl: &Rc<Ctl>, e: &crate::library::Entry) {
-        let (c, l, e) = (ctl.clone(), self.clone(), e.clone());
+    fn rename(self: &Rc<Self>, e: &library::Entry) {
+        let (l, e2) = (self.clone(), e.clone());
+        name_dialog(&self.window, &e.name(), move |name| match library::rename(&e2, name) {
+            Ok(()) => l.refresh(),
+            Err(m) => l.toast(&m),
+        });
+    }
+
+    fn delete(self: &Rc<Self>, e: &library::Entry) {
+        let (l, e2) = (self.clone(), e.clone());
         confirm_dialog(
-            ctl,
-            &format!("Delete \"{}\" from the library?", e.name()),
+            &self.window,
+            &format!("Delete \"{}\"?", e.name()),
             "The file moves to the trash. Profiles on the controller are not touched.",
             "Delete",
             true,
             move || {
-                let f = gtk::gio::File::for_path(&e.path);
+                let f = gio::File::for_path(&e2.path);
                 // No permanent delete as a fallback: the dialog promised the trash.
-                if let Err(err) = f.trash(gtk::gio::Cancellable::NONE) {
-                    c.toast(&format!("Could not move {} to the trash: {err}", e.path.display()));
+                if let Err(err) = f.trash(gio::Cancellable::NONE) {
+                    l.toast(&format!("Could not move {} to the trash: {err}", e2.path.display()));
                 }
-                l.refresh(&c);
+                l.refresh();
             },
         );
     }
 }
 
-/// Writes a library profile into a slot (asks first if the slot holds a profile).
-fn put_into(ctl: &Rc<Ctl>, e: &crate::library::Entry, slot: usize) {
-    if !guarded(ctl) {
-        return;
-    }
-    let profile = crate::library::for_slot(e);
+/// Writes a profile of this computer into a slot (asks first if the slot holds one), then `done`.
+fn put_on(ctl: &Rc<Ctl>, e: &library::Entry, slot: usize, done: impl Fn(&Rc<Ctl>) + Clone + 'static) {
+    let profile = library::for_slot(e);
     let name = e.name();
     let write = {
         let c = ctl.clone();
         move || {
-            let name = name.clone();
+            let (name, done) = (name.clone(), done.clone());
             c.run("Writing the profile", vec![commands::profile_set(slot, &profile)], true, move |ctl, res| {
                 if report(ctl, &res, &format!("\"{name}\" is now profile {}.", slot + 1)) {
-                    ctl.load(false);
+                    done(ctl);
                 }
             });
         }
     };
-    let (valid, title) = {
-        let list = ctl.list.borrow();
-        let s = list.as_ref().and_then(|l| l.slots.get(slot));
-        let valid = s.is_some_and(|s| s.valid);
-        (valid, model::slot_title(slot, s.and_then(|s| s.name.as_deref()), valid))
-    };
-    if valid {
+    if ctl.known.list.borrow().as_ref().and_then(|l| l.slots.get(slot)).is_some_and(|s| s.valid) {
         confirm_dialog(
-            ctl,
-            &format!("Replace \"{title}\"?"),
+            &ctl.window,
+            &format!("Replace \"{}\"?", slot_titles(ctl)[slot]),
             &format!(
-                "Everything this slot holds is replaced by \"{}\". Its macros stay on the controller but are no longer bound. Save it to the library first if you want to keep it.",
+                "Everything this slot holds is replaced by \"{}\". Its macros stay on the controller but are no longer bound. Save it to this computer first if you want to keep it.",
                 e.name()
             ),
             "Replace",
@@ -1949,73 +2113,50 @@ fn put_into(ctl: &Rc<Ctl>, e: &crate::library::Entry, slot: usize) {
     }
 }
 
-fn export_entry(ctl: &Rc<Ctl>, e: &crate::library::Entry) {
-    let name = e.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "profile.json".into());
-    let dialog = gtk::FileDialog::builder().title("Export the profile").initial_name(name).build();
-    let (c, e) = (ctl.clone(), e.clone());
-    dialog.save(Some(&ctl.window), gtk::gio::Cancellable::NONE, move |res| {
-        let Ok(file) = res else { return };
-        let Some(path) = file.path() else { return c.toast("Can only export to a local folder.") };
-        let text = crate::library::to_text(&e.slot, e.saved.as_deref());
-        match std::fs::write(&path, text) {
-            Ok(()) => c.toast("Profile exported."),
-            Err(err) => c.toast(&format!("Could not export: {err}")),
-        }
-    });
-}
-
-/// Writes the factory default profile into an empty slot.
+/// Writes the factory default profile into an empty slot and opens it.
 fn create_profile(ctl: &Rc<Ctl>, slot: usize) {
-    if !guarded(ctl) {
-        return;
-    }
     let cmd = commands::profile_set(slot, &model::default_slot(slot));
     ctl.run("Creating the profile", vec![cmd], true, move |ctl, res| {
         if report(ctl, &res, &format!("Profile {} created.", slot + 1)) {
-            ctl.load(false);
+            ctl.known.outdate();
+            (ctl.open)(Target::Slot(slot), None);
         }
     });
 }
 
-fn rename_dialog(ctl: &Rc<Ctl>, slot: usize) {
-    if !guarded(ctl) {
-        return;
-    }
-    let cur =
-        ctl.list.borrow().as_ref().and_then(|l| l.slots.get(slot)).and_then(|s| s.name.clone()).unwrap_or_default();
-    let entry = gtk::Entry::builder().text(&cur).max_length(16).activates_default(true).build();
+/// Asks for a profile name, starting with `cur`; `f` gets the new one.
+fn name_dialog(window: &adw::ApplicationWindow, cur: &str, f: impl Fn(&str) + 'static) {
+    let entry = gtk::Entry::builder().text(cur).max_length(16).activates_default(true).build();
     entry.update_property(&[gtk::accessible::Property::Label("Profile name")]);
-    let d = adw::MessageDialog::new(Some(&ctl.window), Some("Rename profile"), Some("Names have up to 16 characters."));
+    let d = adw::MessageDialog::new(Some(window), Some("Rename profile"), Some("Names have up to 16 characters."));
     d.set_extra_child(Some(&entry));
     d.add_response("cancel", "Cancel");
     d.add_response("rename", "Rename");
     d.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
     d.set_default_response(Some("rename"));
     d.set_close_response("cancel");
-    let c = ctl.clone();
-    d.connect_response(None, move |_, r| {
-        if r != "rename" {
-            return;
-        }
-        let text = entry.text().to_string();
-        if Name::new(&text).is_err() {
-            return c.toast("The name is too long: at most 16 characters.");
-        }
-        c.run("Renaming", vec![commands::settings_set(slot, &model::name_patch(&text))], true, |ctl, res| {
-            if report(ctl, &res, "Profile renamed.") {
-                ctl.load(false);
-            }
-        });
-    });
+    d.connect_response(Some("rename"), move |_, _| f(&entry.text()));
     d.present();
 }
 
-fn delete_dialog(ctl: &Rc<Ctl>, slot: usize) {
-    if !guarded(ctl) {
-        return;
-    }
+fn rename_dialog(ctl: &Rc<Ctl>, slot: usize) {
+    let cur = ctl.known.list.borrow().as_ref().and_then(|l| l.slots.get(slot)).and_then(|s| s.name.clone());
     let c = ctl.clone();
-    let is_active = ctl.list.borrow().as_ref().is_some_and(|l| usize::from(l.cur_slot) == slot);
+    name_dialog(&ctl.window, &cur.unwrap_or_default(), move |text| {
+        if Name::new(text).is_err() {
+            return c.toast("The name is too long: at most 16 characters.");
+        }
+        c.run("Renaming", vec![commands::settings_set(slot, &model::name_patch(text))], true, |ctl, res| {
+            if report(ctl, &res, "Profile renamed.") {
+                ctl.load();
+            }
+        });
+    });
+}
+
+fn delete_dialog(ctl: &Rc<Ctl>, slot: usize) {
+    let c = ctl.clone();
+    let is_active = ctl.known.active() == Some(slot);
     let body = if is_active {
         format!(
             "The profile and its settings are erased from the controller. It is the active profile, so the controller switches to \"{}\". This cannot be undone.",
@@ -2025,32 +2166,20 @@ fn delete_dialog(ctl: &Rc<Ctl>, slot: usize) {
         "The profile and its settings are erased from the controller. This cannot be undone.".to_owned()
     };
     // The heading names the profile as the lists do ("Profile 1: GTA"), not only its number.
-    let title = {
-        let list = ctl.list.borrow();
-        let s = list.as_ref().and_then(|l| l.slots.get(slot));
-        model::slot_title(slot, s.and_then(|s| s.name.as_deref()), true)
-    };
-    confirm_dialog(ctl, &format!("Delete \"{title}\"?"), &body, "Delete", true, move || {
+    let title = slot_titles(ctl).swap_remove(slot);
+    confirm_dialog(&ctl.window, &format!("Delete \"{title}\"?"), &body, "Delete", true, move || {
         c.run("Deleting", vec![commands::profile_delete(slot)], true, |ctl, res| {
             if report(ctl, &res, "Profile deleted.") {
-                ctl.load(true);
+                ctl.load();
             }
         });
     });
 }
 
 fn copy_dialog(ctl: &Rc<Ctl>, src: usize) {
-    if !guarded(ctl) {
-        return;
-    }
     let targets: Vec<usize> = (0..3).filter(|i| *i != src).collect();
-    let titles: Vec<String> = targets
-        .iter()
-        .map(|i| {
-            let s = ctl.list.borrow().as_ref().and_then(|l| l.slots.get(*i).cloned());
-            model::slot_title(*i, s.as_ref().and_then(|s| s.name.as_deref()), s.as_ref().is_some_and(|s| s.valid))
-        })
-        .collect();
+    let mut titles = slot_titles(ctl);
+    titles.remove(src);
     let refs: Vec<&str> = titles.iter().map(String::as_str).collect();
     let combo = combo_row("Copy to profile", "", &refs);
     let list = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).build();
@@ -2084,7 +2213,7 @@ fn copy_dialog(ctl: &Rc<Ctl>, src: usize) {
             };
             ctl.run("Copying", vec![commands::profile_set(dst, &slot)], true, move |ctl, res| {
                 if report(ctl, &res, &format!("Copied to profile {}.", dst + 1)) {
-                    ctl.load(false);
+                    ctl.load();
                 }
             });
         });
@@ -2106,7 +2235,7 @@ fn macros(ctl: &Rc<Ctl>) -> gtk::Widget {
         g2.add(&row);
         let c = Rc::downgrade(ctl);
         btn.connect_clicked(move |_| {
-            if let Some(c) = c.upgrade().filter(guarded) {
+            if let Some(c) = c.upgrade() {
                 run(&c);
             }
         });
@@ -2147,7 +2276,7 @@ fn macros(ctl: &Rc<Ctl>) -> gtk::Widget {
                 row.add_suffix(&b);
                 let c = Rc::downgrade(ctl);
                 b.connect_clicked(move |_| {
-                    if let Some(c) = c.upgrade().filter(guarded) {
+                    if let Some(c) = c.upgrade() {
                         run(&c, i);
                     }
                 });
@@ -2176,7 +2305,7 @@ fn macros(ctl: &Rc<Ctl>) -> gtk::Widget {
                 row.add_suffix(&b);
                 let c = Rc::downgrade(ctl);
                 b.connect_clicked(move |_| {
-                    if let Some(c) = c.upgrade().filter(guarded) {
+                    if let Some(c) = c.upgrade() {
                         run(&c, i);
                     }
                 });
@@ -2188,9 +2317,21 @@ fn macros(ctl: &Rc<Ctl>) -> gtk::Widget {
     columns(&[g_list.upcast_ref()], &[g2.upcast_ref()])
 }
 
+/// The Macros page of a profile that is only on this computer.
+fn no_macros() -> gtk::Widget {
+    adw::StatusPage::builder()
+        .icon_name("media-playlist-repeat-symbolic")
+        .title("Macros need the controller")
+        .description(
+            "They are stored on the controller, not on this computer.\nTo add macros, first put this profile on the controller.",
+        )
+        .build()
+        .upcast()
+}
+
 /// Reads macro `index` of the edited profile (its steps are not part of the profile) for `then`.
 fn read_macro(ctl: &Rc<Ctl>, index: usize, then: impl FnOnce(&Rc<Ctl>, Draft) + 'static) {
-    let cmds = vec![commands::macro_read(ctl.slot.get(), index)];
+    let cmds = vec![commands::macro_read(ctl.slot(), index)];
     ctl.run("Reading the macro", cmds, true, move |ctl, res| {
         let steps = match res.into_iter().next() {
             Some(Ok(v)) => match commands::parse_macro_steps(&v) {
@@ -2232,7 +2373,7 @@ fn export_macro(ctl: &Rc<Ctl>, index: usize) {
             .initial_name(format!("{}.ini", name.replace('/', "-")))
             .build();
         let c = ctl.clone();
-        dialog.save(Some(&ctl.window), gtk::gio::Cancellable::NONE, move |res| {
+        dialog.save(Some(&ctl.window), gio::Cancellable::NONE, move |res| {
             let Ok(file) = res else { return };
             let Some(path) = file.path() else { return c.toast("Can only save to a local folder.") };
             match std::fs::write(&path, draft.file.to_ini()) {
@@ -2244,12 +2385,11 @@ fn export_macro(ctl: &Rc<Ctl>, index: usize) {
 }
 
 fn delete_macro(ctl: &Rc<Ctl>, index: usize) {
-    // The edited profile can change while the dialog is open (its button on the controller).
-    let (c, slot) = (ctl.clone(), ctl.slot.get());
+    let (c, slot) = (ctl.clone(), ctl.slot());
     let name = ctl.profile.borrow().as_ref().and_then(|p| p.macros.records[index].name.text()).unwrap_or_default();
     let name = if name.is_empty() { format!("Macro {}", index + 1) } else { name };
     confirm_dialog(
-        ctl,
+        &ctl.window,
         &format!("Delete \"{name}\"?"),
         &format!("The macro is removed from profile {}. Save it as a file first if you want to keep it.", slot + 1),
         "Delete",
@@ -2258,7 +2398,7 @@ fn delete_macro(ctl: &Rc<Ctl>, index: usize) {
             let cmds = vec![commands::macro_delete(slot, index)];
             c.run("Deleting the macro (this takes a few seconds)", cmds, true, |ctl, res| {
                 report(ctl, &res, "Macro deleted.");
-                ctl.load(false);
+                ctl.load();
             });
         },
     );
@@ -2272,15 +2412,15 @@ fn choose_macro_file(ctl: &Rc<Ctl>) {
     filter.set_name(Some("Macro files (.ini)"));
     filter.add_pattern("*.ini");
     filter.add_pattern("*.INI");
-    let filters = gtk::gio::ListStore::new::<gtk::FileFilter>();
+    let filters = gio::ListStore::new::<gtk::FileFilter>();
     filters.append(&filter);
     let dialog = gtk::FileDialog::builder().title("Choose a macro file").filters(&filters).build();
     let c = ctl.clone();
-    dialog.open(Some(&ctl.window), gtk::gio::Cancellable::NONE, move |res| {
+    dialog.open(Some(&ctl.window), gio::Cancellable::NONE, move |res| {
         let Ok(file) = res else { return };
         let stem =
             file.basename().and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned())).unwrap_or_default();
-        let bytes = match file.load_contents(gtk::gio::Cancellable::NONE) {
+        let bytes = match file.load_contents(gio::Cancellable::NONE) {
             Ok((b, _)) => b,
             Err(e) => return c.toast(&format!("Could not read the file: {e}")),
         };

@@ -66,10 +66,13 @@ pub fn profile_set(slot: usize, profile: &Slot) -> Args {
     vec!["profile".into(), "set".into(), slot.to_string(), serde_json::to_string(profile).expect("Slot serialises")]
 }
 
-/// Makes a saved slot (or none: the controller's default mapping) the active profile. The app
-/// always asks for the choice to survive power-off.
-pub fn profile_activate(slot: Option<usize>) -> Args {
-    vec!["profile".into(), "activate".into(), slot.map_or_else(|| "none".into(), |s| s.to_string()), "--persist".into()]
+/// Makes a saved slot (or none: the controller's default mapping) the active profile. With `persist`
+/// the choice survives power-off, which costs a flash write.
+pub fn profile_activate(slot: Option<usize>, persist: bool) -> Args {
+    let mut a = args(["profile", "activate"]);
+    a.push(slot.map_or_else(|| "none".into(), |s| s.to_string()));
+    a.extend(persist.then(|| "--persist".to_owned()));
+    a
 }
 
 pub fn profile_delete(slot: usize) -> Args {
