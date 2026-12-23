@@ -29,9 +29,9 @@ and bootloader commands are never sent.
 </p>
 
 <p align="center">
-<img src="docs/screenshots/profiles-dark.png" width="47%" alt="The Profiles page in a dark theme: the three slots and the factory default on the left, the profile library on this computer on the right">
+<img src="docs/screenshots/profiles-dark.png" width="47%" alt="The Profiles page in a dark theme: the factory default and the three slots on the controller, below them the profiles that are only on this computer">
 &nbsp;&nbsp;&nbsp;
-<img src="docs/screenshots/lighting.png" width="47%" alt="The Lighting page in a dark theme: effect and speed on the left, color wheels for ring and background with a brightness slider on the right">
+<img src="docs/screenshots/lighting.png" width="47%" alt="The Lighting page in a dark theme: the controller picture with the lit stick rings and the effect on the left, color wheels for ring and background, brightness and speed on the right">
 </p>
 
 ## How it works
