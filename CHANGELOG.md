@@ -55,6 +55,10 @@ All notable changes to this project are documented in this file. The format foll
 - **Macros could overwrite the controller's Bluetooth pairings** with the cable plugged in and the switch
   at BT. Reading and saving macros is refused there now, with the reason. Found in the controller's
   firmware, not seen on a controller; earlier versions with macro commands are affected (#92).
+- **A save could put the Bluetooth profiles over the ones for 2.4 GHz** with the cable plugged in and the
+  switch at BT: the controller keeps both, and only `profile activate --persist` told it which to write.
+  Every save does now. Settings not yet saved when the switch is moved are not carried over into the
+  other profiles. Found in the controller's firmware, not seen on a controller (#93).
 - Deleting a macro and the reset no longer erase the steps, only the macro's entry in the profile: nothing
   reaches them any more, and it spares the flash memory (#92).
 - Macro files of the vendor app: the triggers did not play (RT) or played the wrong one (LT).

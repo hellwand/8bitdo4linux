@@ -10,7 +10,7 @@ use std::io;
 use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
 
-use eightbitdo_proto::commands::{self, CalTarget, ObjectReader, Request};
+use eightbitdo_proto::commands::{self, CalTarget, ObjectReader, Request, UnknownBank};
 use eightbitdo_proto::macros::{self, MacroUpload, steps_from_wire};
 use eightbitdo_proto::plan::{self, Diff, PlanKind};
 use eightbitdo_proto::profile::{
@@ -67,10 +67,12 @@ pub enum Reached {
     Flash,
 }
 
-/// A transport that notes how far the writes got.
+/// A transport that notes how far the writes got, and where they belong.
 pub struct Traced<'a> {
     pub t: &'a mut dyn Transport,
     pub reached: Reached,
+    /// The profile store that the working copy belongs to, as last read.
+    pub bank: Option<GamepadMode>,
 }
 
 impl Transport for Traced<'_> {
@@ -85,7 +87,38 @@ impl Transport for Traced<'_> {
         self.t.send(report)
     }
     fn recv(&mut self, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
-        self.t.recv(timeout)
+        let r = self.t.recv(timeout)?;
+        if let Some((0, d)) = r.as_deref().and_then(commands::parse_read_reply)
+            && let Some(h) = Header::parse(d)
+        {
+            self.bank = Some(h.bank);
+        }
+        Ok(r)
+    }
+}
+
+/// The first 20 bytes of the configuration.
+struct Header {
+    /// Marker per slot.
+    slots: [Marker; SLOT_COUNT],
+    /// Which profile store the working copy was loaded from. The firmware writes it at power-on.
+    bank: GamepadMode,
+    /// `cur_slot` (what the vendor app uses as "current slot").
+    active: u16,
+}
+
+impl Header {
+    fn parse(d: &[u8]) -> Option<Header> {
+        let d = d.first_chunk::<20>()?;
+        let marker = |s| {
+            let at = slot_marker_offset(s);
+            Marker(u32::from_le_bytes([d[at], d[at + 1], d[at + 2], d[at + 3]]))
+        };
+        Some(Header {
+            slots: std::array::from_fn(marker),
+            bank: GamepadMode::from_raw(u16::from_le_bytes([d[16], d[17]])),
+            active: u16::from_le_bytes([d[18], d[19]]),
+        })
     }
 }
 
@@ -102,6 +135,12 @@ impl OpError {
     }
     pub fn device(msg: impl Into<String>) -> Self {
         Self { code: "device_error", msg: msg.into() }
+    }
+}
+
+impl From<UnknownBank> for OpError {
+    fn from(e: UnknownBank) -> Self {
+        OpError::device(e.to_string())
     }
 }
 
@@ -416,47 +455,40 @@ pub fn read_config(t: &mut dyn Transport, phase: &'static str, sink: &mut Sink) 
     Ok(Config::parse(&image))
 }
 
-/// `cur_slot` from the 20-byte header read (what the vendor app uses as "current slot").
-fn read_active(t: &mut dyn Transport, sink: &mut Sink) -> Result<u16, OpError> {
+fn header_in(acks: &[Vec<u8>]) -> Result<Header, OpError> {
+    acks.iter()
+        .find_map(|r| commands::parse_read_reply(r).filter(|(off, _)| *off == 0).and_then(|(_, d)| Header::parse(d)))
+        .ok_or_else(|| OpError::device("the header read returned no data"))
+}
+
+fn read_header(t: &mut dyn Transport, sink: &mut Sink) -> Result<Header, OpError> {
     let mut steps = vec![commands::enter_config()];
     steps.extend(commands::read_header());
     steps.push(commands::leave_config());
-    let acks = execute(t, &steps, "read", sink)?;
-    acks.iter()
-        .find_map(|r| commands::parse_read_reply(r).filter(|(off, d)| *off == 0 && d.len() == 20).map(|(_, d)| d))
-        .map(|d| u16::from_le_bytes([d[18], d[19]]))
-        .ok_or_else(|| OpError::device("the header read returned no data"))
+    header_in(&execute(t, &steps, "read", sink)?)
 }
 
 /// Switches the active slot with the one safe partial write (offset 0x12, length 2), checks it
 /// with `0D`, and only then, if asked, commits it. Without `persist` nothing is committed: the
-/// slot holds until power-off (on Bluetooth the firmware saves it at power-off anyway). A commit
+/// slot holds until power-off, or until something else commits. A commit
 /// is a 4 KiB flash erase/write of the whole object, so it is never sent unless wanted, and not
 /// after a failed read-back.
 fn activate(t: &mut dyn Transport, slot: Option<u8>, persist: bool, sink: &mut Sink) -> Result<Outcome, OpError> {
     let want = slot.map_or(3, u16::from);
-    // The header read (the three slot flags) is only needed to vet a real slot.
-    let mut open = vec![commands::enter_config()];
-    open.extend(slot.map(|_| commands::read_header()[0]));
-    let acks = execute(t, &open, "read", sink)?;
-    if let Some(n) = slot {
-        let flags = acks.iter().find_map(|r| commands::parse_read_reply(r).filter(|(o, d)| *o == 0 && d.len() == 20));
-        let flags = flags.map(|(_, d)| d).ok_or_else(|| OpError::device("the header read returned no data"))?;
-        let at = slot_marker_offset(usize::from(n));
-        if !Marker(u32::from_le_bytes([flags[at], flags[at + 1], flags[at + 2], flags[at + 3]])).is_enabled() {
-            // Leave config mode again; nothing was written.
-            execute(t, &[commands::leave_config()], "read", sink)?;
-            return Err(OpError::bad_args(format!(
-                "slot {n} holds no profile; activating it would only apply defaults"
-            )));
+    let header = header_in(&execute(t, &[commands::enter_config(), commands::read_header()[0]], "read", sink)?)?;
+    let commit = if persist { Some(commands::commit(header.bank)) } else { None };
+    let refused = match (slot, &commit) {
+        (Some(n), _) if !header.slots[usize::from(n)].is_enabled() => {
+            Some(OpError::bad_args(format!("slot {n} holds no profile; activating it would only apply defaults")))
         }
-    }
-    let bank = if persist {
-        let acks = execute(t, &[commands::input_mode()], "read", sink)?;
-        Some(commands::parse_input_mode(&acks[0]).ok_or_else(|| OpError::device("unreadable input mode reply"))?)
-    } else {
-        None
+        (_, Some(Err(e))) => Some((*e).into()),
+        _ => None,
     };
+    if let Some(e) = refused {
+        // Leave config mode again; nothing was written.
+        execute(t, &[commands::leave_config()], "read", sink)?;
+        return Err(e);
+    }
     let acks = execute(t, &[commands::set_active_slot(slot)], "write", sink)?;
     if commands::parse_write_ack(&acks[0]) != Some(2) {
         return Err(OpError::device("the controller did not accept the 2-byte write"));
@@ -468,8 +500,8 @@ fn activate(t: &mut dyn Transport, slot: Option<u8>, persist: bool, sink: &mut S
     let verified = got == want || (slot.is_none() && got == 6);
     let persisted = persist && verified;
     let mut tail = Vec::new();
-    if let Some(b) = bank.filter(|_| verified) {
-        tail.extend([commands::select_platform_bank(b), commands::commit()]);
+    if let Some(Ok(commit)) = commit.filter(|_| verified) {
+        tail.extend(commit);
     }
     tail.push(commands::leave_config());
     execute(t, &tail, "commit", sink)?;
@@ -518,22 +550,20 @@ fn write_verified(
     deactivate: bool,
     sink: &mut Sink,
 ) -> Result<Written, OpError> {
-    let mut p = plan::write_plan(old, new);
+    let mut p = plan::write_plan(old, new)?;
     if deactivate {
-        let set = commands::set_active_slot(None);
         if p.kind == PlanKind::Empty {
-            p.steps = vec![commands::enter_config(), set, commands::commit(), commands::leave_config()];
-        } else {
-            // The plan ends with commit, leave.
-            p.steps.insert(p.steps.len() - 2, set);
+            p = plan::commit_plan(old.gamepad_mode)?;
         }
+        // The plan ends with the two requests of the commit and the leave.
+        p.steps.insert(p.steps.len() - 3, commands::set_active_slot(None));
     }
     let (kind, writes) = match plan::diff(&old.to_bytes(), &new.to_bytes()) {
         Diff::Unchanged => ("empty", vec![]),
         Diff::Full => ("full", vec![json!({"offset": 0, "len": OBJECT_LEN})]),
         Diff::Partial(ws) => ("partial", ws.iter().map(|w| json!({"offset": w.offset, "len": w.len})).collect()),
     };
-    if p.kind == PlanKind::Empty && !deactivate {
+    if p.kind == PlanKind::Empty {
         return Ok(Written {
             result: json!({"plan": kind, "writes": writes, "verified": true}),
             after: old.clone(),
@@ -684,10 +714,9 @@ fn settings_set_quick(
     if writes.iter().any(|w| !ranges.iter().any(|&(o, l)| o <= w.offset && w.offset + w.len <= o + l)) {
         return Ok(None);
     }
-    let mut p = plan::write_plan(&old, &new);
+    let mut p = plan::write_plan(&old, &new)?;
     if !commit {
-        // The plan ends with commit, leave.
-        p.steps.remove(p.steps.len() - 2);
+        p = p.without_commit();
     }
     execute(t, &p.steps, "write", sink)?;
     let after = read_parts(t, &new, &ranges, "verify", sink)?;
@@ -711,13 +740,11 @@ pub fn write_rumble(t: &mut dyn Transport, old: &Config, n: usize, rumble: Rumbl
     let sink: &mut Sink = &mut |_, _, _| {};
     let mut new = old.clone();
     new.slots[n].rumble = rumble;
-    let mut p = plan::write_plan(old, &new);
+    let p = plan::write_plan(old, &new)?;
     if p.kind != PlanKind::Partial {
         return Err(OpError { code: "internal", msg: "the vibration levels are no partial write".into() });
     }
-    // The plan ends with commit, leave.
-    p.steps.remove(p.steps.len() - 2);
-    execute(t, &p.steps, "write", sink)?;
+    execute(t, &p.without_commit().steps, "write", sink)?;
     if read_rumble(t, Some(&new))?.slots[n].rumble != rumble {
         return Err(OpError::device("the controller did not take over the vibration levels"));
     }
@@ -746,7 +773,7 @@ pub fn run(op: &Op, known: Option<&Config>, t: &mut dyn Transport, sink: &mut Si
         Op::ProfileActive => {
             // The LED effect too: the controller's star button changes it, like its profile
             // button changes the slot, and only a read shows either.
-            let raw = read_active(t, sink)?;
+            let raw = read_header(t, sink)?.active;
             let led = read_led(t, sink)?;
             let slot = (raw < SLOT_COUNT as u16).then_some(raw);
             Ok(Outcome {
@@ -804,7 +831,8 @@ pub fn run(op: &Op, known: Option<&Config>, t: &mut dyn Transport, sink: &mut Si
             set_slot(t, old, *slot, s, false, sink)
         }
         Op::SettingsCommit => {
-            execute(t, &[commands::enter_config(), commands::commit(), commands::leave_config()], "commit", sink)?;
+            let bank = read_header(t, sink)?.bank;
+            execute(t, &plan::commit_plan(bank)?.steps, "commit", sink)?;
             Ok(Outcome { result: json!({}), ..Outcome::default() })
         }
         Op::LedGet => {

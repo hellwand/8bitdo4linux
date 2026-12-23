@@ -16,12 +16,14 @@ const JUMP_INI: &[u8] = include_bytes!("../../../proto/tests/fixtures/jump.ini")
 pub struct Fake {
     /// The working copy: what reads show and games feel.
     pub obj: [u8; OBJECT_LEN],
-    /// What is left of it after power-off.
+    /// What is left of it after power-off: the store for 2.4 GHz.
     pub flash: [u8; OBJECT_LEN],
+    /// The store for Bluetooth.
+    pub bluetooth: [u8; OBJECT_LEN],
+    /// The store the next commit goes to (command `14`).
+    selected: u8,
     macros: BTreeMap<(u8, u8), Vec<u8>>,
     led: u8,
-    /// Answer of `05 01` (byte 18): 1 = 2.4 GHz/USB position (bank 3).
-    input_mode: u8,
     queue: VecDeque<Vec<u8>>,
     pub sent: Vec<[u8; 64]>,
     /// Answer this many requests, then go silent.
@@ -39,9 +41,10 @@ impl Fake {
         Fake {
             obj: image.try_into().unwrap(),
             flash: image.try_into().unwrap(),
+            bluetooth: image.try_into().unwrap(),
+            selected: 3,
             macros: BTreeMap::new(),
             led: 5,
-            input_mode: 1,
             queue: VecDeque::new(),
             sent: Vec::new(),
             answers_left: None,
@@ -49,6 +52,17 @@ impl Fake {
             noise: Vec::new(),
             silent_polls: 0,
         }
+    }
+
+    pub fn store(&mut self, bank: u8) -> &mut [u8; OBJECT_LEN] {
+        if bank == 1 { &mut self.bluetooth } else { &mut self.flash }
+    }
+
+    /// Off and on, or its switch moved: 3 = 2.4G, 1 = BT.
+    pub fn restart(&mut self, bank: u8) {
+        self.obj = *self.store(bank);
+        self.obj[16] = bank;
+        self.selected = 3;
     }
 
     fn config(&self) -> Config {
@@ -69,11 +83,11 @@ impl Fake {
                     self.obj[off..off + len].copy_from_slice(&r[18..18 + len]);
                 }
             }
-            (0x06, _) => self.flash = self.obj,
+            (0x14, 0) => self.selected = if r[4] == 1 { 1 } else { 3 },
+            (0x06, _) => *self.store(self.selected) = self.obj,
             (0x60 | 0x61, 0) => a[2] = 0x05, // the chip's status in the length byte; 05 = done
             (0x40, 0) => self.led = r[4],
             (0x41, 0) => a[18] = self.led,
-            (0x05, 1) => a[18] = self.input_mode,
             (0x0D, 0) => {
                 // like the firmware (live capture 2026-12-22): the slot if its flag is valid, else 6;
                 // "none" (cur_slot 3) also reads as 6
@@ -150,7 +164,7 @@ fn profile_set_sends_exactly_the_plans_reports() {
     new.slots[0] = slot.clone();
     let expected = [
         reports(&plan::read_plan(None).steps),
-        reports(&plan::write_plan(&old, &new).steps),
+        reports(&plan::write_plan(&old, &new).unwrap().steps),
         reports(&plan::read_plan(None).steps),
     ]
     .concat();
@@ -667,7 +681,7 @@ fn reset_restores_the_factory_records_and_sends_only_known_writes() {
     assert_eq!(f.led, 2);
     for r in &f.sent {
         assert_eq!(r[0..2], [0x81, 0x04], "only channel 4: no dongle/provisioning commands");
-        assert!(matches!(r[2], 0x01 | 0x02 | 0x06 | 0x07 | 0x0D | 0x40 | 0x41), "command {:02x}", r[2]);
+        assert!(matches!(r[2], 0x01 | 0x02 | 0x06 | 0x07 | 0x0D | 0x14 | 0x40 | 0x41), "command {:02x}", r[2]);
         assert!(!matches!(r[2], 0x60 | 0x61), "calibration is not part of a reset");
     }
 }
@@ -704,21 +718,21 @@ fn activate_without_persist_sends_no_commit() {
     assert!(f.sent.iter().all(|r| r[2] != 0x06 && r[2] != 0x14), "nothing may be committed");
 }
 
-/// With --persist the bank must match the current input mode before the commit, or the profile
-/// lands in the other mode's flash store.
+/// With --persist the bank must be the one of the working copy, or the profile lands in the other
+/// mode's flash store.
 #[test]
 fn activate_with_persist_selects_the_bank_then_commits() {
-    for (mode, bank) in [(1u8, GamepadMode::Windows), (0, GamepadMode::Android)] {
+    for bank in [GamepadMode::Windows, GamepadMode::Android] {
         let mut f = Fake::new(IMG_17);
-        f.input_mode = mode;
+        f.restart(bank.raw() as u8);
         let out = run_op(&activate_op(None, true), &mut f).unwrap();
         let expected = [
             commands::enter_config().report,
-            commands::input_mode().report,
+            commands::read_header()[0].report,
             commands::set_active_slot(None).report,
             commands::active_slot_get().report,
-            commands::select_platform_bank(bank).report,
-            commands::commit().report,
+            commands::commit(bank).unwrap()[0].report,
+            commands::commit(bank).unwrap()[1].report,
             commands::leave_config().report,
         ];
         assert_eq!(f.sent, expected);
@@ -765,6 +779,59 @@ fn activate_arguments() {
 
 pub fn commits(f: &Fake) -> usize {
     f.sent.iter().filter(|r| r[2] == 0x06).count()
+}
+
+/// Why: with the cable in and the switch at BT, a save used to put the Bluetooth profiles over the ones
+/// for 2.4 GHz (#93). Another program may have selected the wrong store just before.
+#[test]
+fn every_commit_goes_to_the_store_of_the_working_copy() {
+    let sticks = |n: u8| json!({"sticks": {"left_start": n}});
+    let (img, known) = (Fake::new(IMG_02), |f: &Fake| Some(f.config()));
+    let ops = [
+        Op::ProfileSet(0, Box::new(sticks_slot(&img))),
+        Op::ProfileDelete(0),
+        Op::ProfileDelete(1),
+        Op::SettingsSet(0, sticks(40)),
+        Op::SettingsCommit,
+        activate_op(Some(0), true),
+        activate_op(None, true),
+        Op::Reset,
+    ];
+    for bank in [1u8, 3] {
+        for op in &ops {
+            for quick in [false, true] {
+                let mut f = Fake::new(IMG_02);
+                f.restart(bank);
+                f.obj[18] = 0; // an active slot, also as something not yet saved
+                f.selected = 4 - bank;
+                let known = known(&f).filter(|_| quick);
+                run(op, known.as_ref(), &mut f, &mut |_, _, _| {}).unwrap();
+                assert_eq!({ f.obj }, *f.store(bank), "{op:?} in bank {bank}");
+                assert_eq!(f.store(4 - bank)[..], IMG_02[..], "{op:?} in bank {bank}");
+                let commit = f.sent.iter().position(|r| r[2] == 0x06).unwrap();
+                assert_eq!(f.sent[commit - 1][2..6], [0x14, 0, bank, 0], "right before it");
+                assert_eq!(commits(&f), 1);
+            }
+        }
+    }
+}
+
+/// Why: a guess could cost the profiles of the other store.
+#[test]
+fn nothing_is_written_if_the_store_is_unknown() {
+    for op in [
+        Op::ProfileDelete(0),
+        Op::SettingsSet(0, json!({"sticks": {"left_start": 40}})),
+        Op::SettingsCommit,
+        activate_op(Some(0), true),
+        Op::Reset,
+    ] {
+        let mut f = Fake::new(IMG_02);
+        f.obj[16] = 0;
+        let e = run_op(&op, &mut f).unwrap_err();
+        assert!(e.msg.contains("bank 0"), "{e:?}");
+        assert!(f.sent.iter().all(|r| !matches!(r[2], 0x01 | 0x06)), "{op:?}");
+    }
 }
 
 /// Deleting the active profile must not leave cur_slot pointing at it: a slot created there later

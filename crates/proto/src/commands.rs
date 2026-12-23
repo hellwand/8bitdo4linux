@@ -111,15 +111,40 @@ pub fn leave_config() -> Request {
     simple(0x07, 0, 1, false)
 }
 
-/// `14 00 <mode> 00`: select the platform bank for the following reads/writes; the app sends it
-/// once before reading a profile. [V call, H that it only selects]
+/// `14 00 <mode> 00`: selects the flash store of the following commits: 1 the one for Bluetooth,
+/// anything else the one for 2.4 GHz, which is also the selection after every boot. Reads and writes
+/// go to the working copy and ignore it. The app sends it once before reading a profile. [V code]
 pub fn select_platform_bank(mode: GamepadMode) -> Request {
     simple(0x14, 0, mode.raw(), true)
 }
 
-/// `06 00 23 01`: commit to flash; send after every write transaction, ack can take seconds. [V]
-pub fn commit() -> Request {
-    simple(0x06, 0, 0x0123, false).slow()
+/// The header names no known profile store, so nobody knows where a commit belongs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnknownBank(pub GamepadMode);
+
+impl std::fmt::Display for UnknownBank {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "nothing was saved: the controller does not say where its profiles belong (bank {}); \
+             switch it off and on and try again",
+            self.0.raw()
+        )
+    }
+}
+impl std::error::Error for UnknownBank {}
+
+/// `14 <bank>`, `06 00 23 01`: writes the whole working copy to the flash store of `bank`; the ack
+/// can take seconds. [V] `bank` is the `gamepad_mode` just read from the working copy: the firmware
+/// notes there which store it was loaded from. The two always go together, because the selection is
+/// lost with every restart of the controller, and another program may have left its own. [V code]
+pub fn commit(bank: GamepadMode) -> Result<[Request; 2], UnknownBank> {
+    match bank {
+        GamepadMode::Android | GamepadMode::Windows => {
+            Ok([select_platform_bank(bank), simple(0x06, 0, 0x0123, false).slow()])
+        }
+        _ => Err(UnknownBank(bank)),
+    }
 }
 
 // ---- profile object ----------------------------------------------------------------------
@@ -168,7 +193,7 @@ const ACTIVE_OFFSET: u32 = 0x12;
 /// once (the firmware re-applies the mapping after every `01`). `Some(0..=2)` selects a slot,
 /// `None` writes 3 ("none"). The firmware does not bounds-check offset or length, so this is the
 /// one write builder that takes no offset or data from the caller. Not persistent without
-/// [`commit`] (preceded by [`select_platform_bank`]). [V code, firmware analysis; never sent to a device]
+/// [`commit`]. [V code, firmware analysis; never sent to a device]
 pub fn set_active_slot(slot: Option<u8>) -> Request {
     let value: u16 = match slot {
         Some(n) => {
@@ -392,7 +417,8 @@ pub fn parse_device_info(reply: &[u8]) -> Option<DeviceInfo> {
 
 /// `05 01`: position of the controller's transport switch (1 = 2.4 GHz/USB, 0 = Bluetooth), not
 /// the output mode (X-input/D-input/Switch, picked by a button held at power-on). It selects the
-/// profile bank. [V read, V firmware analysis]
+/// profile bank, but only once the controller has restarted, about 1 s after the switch was moved:
+/// `gamepad_mode` in the header says which one it works with. [V read, V firmware analysis]
 pub fn input_mode() -> Request {
     simple(0x05, 0x01, 0, false)
 }

@@ -30,7 +30,7 @@ use crate::smooth::median;
 use crate::state::{CalibrationState, Connection, DeviceState, PROTOCOL, ProfilesSummary, State};
 use crate::uhid::UhidBattery;
 use eightbitdo_proto::commands::{CalTarget, rumble_report};
-use eightbitdo_proto::profile::{Config, Rumble};
+use eightbitdo_proto::profile::{Config, GamepadMode, Rumble};
 
 /// Reads per sample, spacing between them, and spacing between samples.
 const READS_PER_SAMPLE: usize = 3;
@@ -83,6 +83,7 @@ struct Calibration {
 /// Vibration levels replaced by the highest ones in the working copy, for a `rumble hold --full`.
 #[derive(Debug, Clone, Copy)]
 struct Raised {
+    bank: GamepadMode,
     slot: usize,
     /// What to put back.
     saved: Rumble,
@@ -97,6 +98,7 @@ struct Left {
     torn: bool,
     commit_at: Option<Instant>,
     flash: Option<Config>,
+    bank: Option<GamepadMode>,
 }
 
 fn full(r: Rumble) -> Rumble {
@@ -206,8 +208,12 @@ struct Dev {
     commit_at: Option<Instant>,
     /// The configuration before the first write that `unsaved` or `torn` is about, if it is known.
     flash: Option<Config>,
+    /// The profile store that the working copy belongs to, as last read. The controller has one for
+    /// 2.4 GHz and one for Bluetooth, and restarts with the other one when its switch is moved.
+    bank: Option<GamepadMode>,
     /// Back after a lost link with `unsaved` or `torn` from before. If the controller was switched
-    /// off, it has forgotten those settings: the next read tells, by comparing with `flash`.
+    /// off or changed to its other profile store, it has forgotten those settings: the next read tells,
+    /// by comparing with `flash` and `bank`.
     relinked: bool,
 }
 
@@ -245,6 +251,7 @@ impl Dev {
             torn: false,
             commit_at: None,
             flash: None,
+            bank: None,
             relinked: false,
         }
     }
@@ -349,7 +356,7 @@ impl Dev {
             if !d.unsaved && !d.torn {
                 d.flash.clone_from(&known);
             }
-            let t = &mut Traced { t, reached: Reached::Nothing };
+            let t = &mut Traced { t, reached: Reached::Nothing, bank: None };
             let mut out = ops::run(op, known.as_ref(), t, sink);
             // A write is planned against the working copy. If that holds the values already, nothing
             // was written, but they are not in the flash. (A reset does not tell whether it wrote.)
@@ -367,10 +374,12 @@ impl Dev {
                 && let Ok(Outcome { config: Some(c), .. }) = &out
             {
                 d.relinked = false;
-                if d.flash.as_ref().is_some_and(|f| f.to_bytes() == c.to_bytes()) {
+                let other = d.bank.is_some_and(|b| b != c.gamepad_mode);
+                if other || d.flash.as_ref().is_some_and(|f| f.to_bytes() == c.to_bytes()) {
                     (d.unsaved, d.torn, d.commit_at) = (false, false, None);
                 }
             }
+            d.bank = t.bank.or(d.bank);
             d.image = match &out {
                 Ok(o) if o.config.is_some() => o.config.clone(),
                 // The effect is not part of the configuration, and the active slot is always read.
@@ -448,15 +457,15 @@ impl Dev {
             return Ok(());
         }
         // Before the write: without its answer nobody knows whether it got there.
-        self.raised = Some(Raised { slot, saved });
+        self.raised = Some(Raised { bank: c.gamepad_mode, slot, saved });
         self.rumble_until.get_or_insert(Instant::now() + RUMBLE_HOLD);
         ops::write_rumble(t, &c, slot, full(saved))
     }
 
     fn put_back(&mut self, r: Raised, t: &mut dyn Transport) -> Result<(), OpError> {
         let c = ops::read_rumble(t, self.image.as_ref())?;
-        // Else it was switched off in between, or somebody else wrote.
-        if c.slots[r.slot].rumble == full(r.saved) {
+        // Else it was switched off in between or has its other profiles now, or somebody else wrote.
+        if c.gamepad_mode == r.bank && c.slots[r.slot].rumble == full(r.saved) {
             ops::write_rumble(t, &c, r.slot, r.saved)?;
             // Switched with the profile button, which commits the whole working copy.
             if usize::from(c.cur_slot) != r.slot && !self.torn {
@@ -506,6 +515,7 @@ impl Dev {
             torn: self.torn,
             commit_at: self.commit_at,
             flash: self.flash.clone(),
+            bank: self.bank,
         }
     }
 
@@ -875,6 +885,7 @@ impl Worker {
     fn adopt(&mut self, d: &mut Dev) {
         let Some(l) = self.left.remove(&d.id) else { return };
         (d.raised, d.unsaved, d.torn, d.commit_at, d.flash) = (l.raised, l.unsaved, l.torn, l.commit_at, l.flash);
+        d.bank = l.bank;
         d.rumble_until = d.raised.map(|_| d.ready_at);
         d.relinked = d.unsaved || d.torn;
     }
@@ -1479,6 +1490,51 @@ mod tests {
         }
     }
 
+    /// Why: moving the switch on the controller restarts it with its other profiles. What was not saved
+    /// is gone then; the commit that comes by itself, or putting vibration levels back, must not write
+    /// one store over the other (#93).
+    #[test]
+    fn nothing_of_one_store_is_carried_into_the_other() {
+        for (from, to) in [(3u8, 1u8), (1, 3)] {
+            for torn in [false, true] {
+                let (mut d, mut f) = (test_dev(), weak());
+                f.bluetooth = f.flash;
+                f.bluetooth[16] = 1;
+                f.store(to)[60] ^= 1; // the name of slot 1
+                f.restart(from);
+                d.run_op(&speed(3, false), &mut f, &mut |_, _, _| {}).unwrap();
+                d.run_op(&FULL, &mut f, &mut |_, _, _| {}).unwrap();
+                (d.torn, d.flash) = (torn, None);
+                let mut w = test_worker();
+                w.devs.insert("X".into(), d);
+                w.forget_missing(&BTreeMap::new(), Instant::now());
+                // The same levels are saved there as a lent profile has.
+                let lent = Config::from_slice(&f.obj).unwrap().slots[0].rumble;
+                let mut other = Config::from_slice(f.store(to)).unwrap();
+                other.slots[0].rumble = lent;
+                *f.store(to) = other.to_bytes();
+                f.restart(to);
+                let (flash, bluetooth) = (f.flash, f.bluetooth);
+                let mut d = test_dev();
+                w.adopt(&mut d);
+                d.save(&mut f).unwrap();
+                assert!(!d.unsaved && !d.torn && d.raised.is_none() && d.commit_at.is_none());
+                assert_eq!((commits(&f), f.flash == flash, f.bluetooth == bluetooth), (0, true, true));
+                assert_eq!({ f.obj }, *f.store(to));
+            }
+        }
+    }
+
+    /// Why: the commit that comes by itself has to go to the right store as well.
+    #[test]
+    fn a_live_change_is_committed_to_its_store() {
+        let (mut d, mut f) = (test_dev(), Fake::new(IMG_02));
+        f.restart(1);
+        d.run_op(&speed(3, false), &mut f, &mut |_, _, _| {}).unwrap();
+        d.save(&mut f).unwrap();
+        assert_eq!((f.bluetooth, &f.flash[..], d.unsaved), (f.obj, IMG_02, false));
+    }
+
     /// Why: writes are planned against the working copy. "Nothing to write" would be reported as
     /// saved although the value is gone after power-off.
     #[test]
@@ -1506,7 +1562,7 @@ mod tests {
         let mut d = test_dev();
         let mut f = Fake::new(IMG_02);
         d.run_op(&speed(3, false), &mut f, &mut |_, _, _| {}).unwrap();
-        f.answers_left = Some(1); // enter config, then silence
+        f.answers_left = Some(5); // the header read, enter config, the store, then silence
         d.run_op(&Op::SettingsCommit, &mut f, &mut |_, _, _| {}).unwrap_err();
         let now = Instant::now();
         assert!(d.unsaved && !d.commit_due(now + COMMIT_DELAY) && d.commit_due(now + COMMIT_BACKOFF));

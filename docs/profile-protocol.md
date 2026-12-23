@@ -18,7 +18,7 @@ all five captured device images.
 |---|---|---|---|
 | 0 + 4s | 4 | slot marker `flag[s]` | `0x20200911` valid, `0` deleted, `0xFFFFFFFF` never written |
 | 12 | 4 | `crc_value` | app-side CRC, **not checked by the firmware** [H strong]; ignored by plans |
-| 16 | 2 | `gamepad_mode` | profile bank: 0 Switch, 1 Bluetooth position, 3 2.4 GHz/USB position (see `input_mode`) |
+| 16 | 2 | `gamepad_mode` | profile bank: 1 Bluetooth, 3 2.4 GHz/USB. The firmware writes it when it loads the working copy, so it tells which store that came from [V code] |
 | 18 | 2 | `cur_slot` | firmware-owned (3 = none [H]); ignored by plans |
 | 20 + 32s | 32 | name | UTF-16BE, max 16 chars, zero padded (0xFF = blank) |
 | 116 + 12s | 12 | rumble | marker, float L, float R = UI level / 5 |
@@ -45,14 +45,14 @@ Swap 0x8000000 are known values, firmware behaviour [?]). Unknown masks and bits
 | function | wire | reply |
 |---|---|---|
 | `enter_config` / `leave_config` | `07 00 <0/1>` | ack `07`; wraps every config transaction [V call, H effect] |
-| `select_platform_bank(mode)` | `14 00 <mode>` | echo; once before reading [V call, H pure select] |
+| `select_platform_bank(mode)` | `14 00 <mode>` | echo; sets which store the next `06` writes, nothing else ("Two profile stores") [V code] |
 | `read_object` | 36 x `02 00`, len 45, total 0x638 | data at `[18..]`, `ObjectReader` reassembles |
 | `read_header` | `02 00`, len 20, total 20 | `cur_slot` in the first two data bytes |
 | `write_range` / `write_object` | `01 00`, len <= 45, total 0x638, offset | ack, `[6..7]` = bytes accepted |
-| `commit` | `06 00 23 01` | ack `06`; slow (flash), 4 s timeout [H] |
+| `commit(bank)` | `14 00 <bank>`, then `06 00 23 01` | ack `06`; slow (flash), 4 s timeout [H] |
 | `led_effect_set` / `led_effect_get` | `40 00 <n>` / `41 00` | effect in data byte 18: 2 dynamic, 3 hotwheel, 4 custom, 5 off [V code] |
 | `device_info` | `00 01` | firmware, beta, PID (0x6012 cable, 0x6013 dongle) [V] |
-| `input_mode` | `05 01` | byte 18 = transport switch position: 1 = 2.4 GHz/USB, 0 = Bluetooth. Not the output mode (X-input/D-input/Switch), which is picked by a button held at power-on and cannot be read or set by a command; it shows as the dongle's USB id (310b X-input, 6012 D-input, 057e:2009 Switch). Selects the profile bank. [V read, V meaning] |
+| `input_mode` | `05 01` | byte 18 = transport switch position: 1 = 2.4 GHz/USB, 0 = Bluetooth. Not the output mode (X-input/D-input/Switch), which is picked by a button held at power-on and cannot be read or set by a command; it shows as the dongle's USB id (310b X-input, 6012 D-input, 057e:2009 Switch). Decides the profile bank at the next restart; not used for commits, see "Two profile stores". [V read, V meaning] |
 | `attached_pid` | ch5 `08` | PID in `[18..19]` [V] |
 | `colour_version` | ch5 `00 21 01` | `02 22 <fw> .. <colour at [6]>` [V] |
 | `linked` | `20 01` | byte 18 == 1 linked [V code]; the one captured reply (cable) has byte 18 = 0 |
@@ -70,15 +70,15 @@ zero (the app sends uninitialised 0xCC). Read-request CRCs are computed over the
 
 - `read_plan(bank)`: `07 00`, optional `14`, 36 reads, `07 01`.
 - `write_plan(old, new)`: compares the two serialised images and emits what the app would send:
-  `07 00`, one `01` chunk run per changed record, `06 23 01`, `07 01`. Partial-write units: slot
+  `07 00`, one `01` chunk run per changed record, `14 <bank>`, `06 23 01`, `07 01` (the `14` is ours). Partial-write units: slot
   flag + name + crc (rename, three writes), rumble, sticks, triggers, special, single mapping entry,
   macro record (or only a macro name), motion, dynamic, hotwheel, custom LED. Anything else that
   differs (gamepad_mode, X-input vibration range, record markers, ...) or 36+ packets: full write
-  (`07 00`, 36 x `01`, `06 23 01`, `07 01`, rewrites all three slots). Nothing differs: empty plan.
+  (`07 00`, 36 x `01`, `14 <bank>`, `06 23 01`, `07 01`, rewrites all three slots). Nothing differs: empty plan.
   `crc_value` and `cur_slot` differences are ignored.
 - Always diff against the object just read from the device, not against a cached copy.
 - `macros::upload_plan`: binds the macro in the profile and returns two plans: (1) full profile
-  write, (2) `07 00`, erase block j, step chunks, commit, `07 01` [H that the second part belongs in
+  write, (2) `07 00`, erase block j, step chunks, `07 01` [H that the second part belongs in
   its own session; the app's exact wrapping was never captured].
 
 ## Where macros are stored
@@ -111,6 +111,22 @@ rings follow an uncommitted write at once, and it is gone after a power cycle.
   time, also for the effect it already has. No command only shows an effect, so it is sent only when the effect
   changes. The star button saves its changes the same way.
 
+### Two profile stores
+
+From the code of firmware 1.10 [V code], not tried on a controller.
+
+- There is one working copy and two stores in flash: 0x7A000 for 2.4 GHz (bank 3) and 0x7B000 for Bluetooth
+  (bank 1). The switch on the controller decides which one is loaded, not the cable: with the cable plugged in and the
+  switch at BT, everything here works on the Bluetooth profiles.
+- `06` writes the whole working copy to the store chosen by the last `14`. After every restart that is the one for
+  2.4 GHz. So a commit without `14` can put the Bluetooth profiles over the others.
+- `commands::commit` therefore always sends `14 <bank>` right before `06`, with `gamepad_mode` from the header just read.
+  Any other value than 1 or 3 is refused (`UnknownBank`). `05 01` is not used for it: it shows the new
+  position of the switch about 1 s before the controller restarts with the other store.
+- That restart drops everything that was not committed.
+- The profile button commits to the store of the switch, whatever `14` says. In a live Bluetooth connection it
+  does so at power-off. A profile activated by the host is not saved that way.
+
 ## Proposed socket commands
 
 Implemented in the daemon (summary in `docs/socket-protocol.md`, which also lists `profile active`
@@ -124,7 +140,7 @@ markers and colours are plain numbers.
 | args | result |
 |---|---|
 | `["profile","list"]` | `{"gamepad_mode":"Windows","cur_slot":0,"slots":[{"slot":0,"valid":true,"name":"GTA","macros":1},{"slot":1,"valid":false,"name":null,"macros":0},...]}` |
-| `["profile","activate","<0\|1\|2\|none>"[,"--persist"]]` | `{"active":1,"persisted":false,"verified":true}`; firmware analysis: one `01` write of offset 0x12 / length 2 (`proto::commands::set_active_slot`, the only write builder without caller-supplied offset: the firmware does not bounds-check `01`), CRC `01 B0` / `00 20` / `00 D0` (slots 0..2), `01 40` (none = 3); read back with `0D` (reply byte 18: 0/1/2 = that slot, 6 = no valid slot active, which is also what "none" reads as; verified live 2026-12-22). Refused for a slot without profile. Persisting needs bank select `14` matching `05 01` (1 -> bank 3, 0 -> bank 1) and the `06` commit, i.e. a whole-object flash write: only on `--persist` |
+| `["profile","activate","<0\|1\|2\|none>"[,"--persist"]]` | `{"active":1,"persisted":false,"verified":true}`; firmware analysis: one `01` write of offset 0x12 / length 2 (`proto::commands::set_active_slot`, the only write builder without caller-supplied offset: the firmware does not bounds-check `01`), CRC `01 B0` / `00 20` / `00 D0` (slots 0..2), `01 40` (none = 3); read back with `0D` (reply byte 18: 0/1/2 = that slot, 6 = no valid slot active, which is also what "none" reads as; verified live 2026-12-22). Refused for a slot without profile. Persisting needs the commit (`14` with the bank from the header, then `06`), i.e. a whole-object flash write: only on `--persist` |
 | `["profile","get","<slot>"]` | `{"slot":0,"profile":{<Slot JSON>}}` (also `["profile","get","all"]` for the whole `Config`) |
 | `["profile","set","<slot>","<Slot JSON>"]` | `{"plan":"partial","writes":[{"offset":228,"len":4}],"verified":true}`; daemon: read, rebase (`Config::rebased_on`), `write_plan`, execute, re-read and compare |
 | `["profile","delete","<slot>"]` | same shape; clears the slot markers like the app (`clearConfigWith`). If the slot is the active one (`cur_slot` from the object just read), the one safe 2-byte `cur_slot` = 3 write (`set_active_slot(None)`) goes in before the plan's commit, so a single flash commit persists both; `0D` must then read 6, and the result gains `"active":null`. Otherwise `cur_slot` is left alone |
@@ -137,8 +153,7 @@ Long operations (full write, macro erase) send `progress` events as in the socke
 Implementation notes (deviations from the first draft, all additive): `profile delete` sets the markers
 of slot, rumble, sticks, triggers, special, button map, macros and X-input vibration range to 0 and leaves
 motion and LED as the app does; `led set` also returns `verified`; `macro read` returns name, trigger,
-cycles and interval besides `steps`; reads send no `14` bank select (the bank is only known from the
-read itself); `macro upload` executes `profile` then `data` and verifies both (object compare and
+cycles and interval besides `steps`; reads send no `14` (they ignore it); `macro upload` executes `profile` then `data` and verifies both (object compare and
 macro read-back); `rumble test` sends `81 04 08` with left in byte 6 and right in byte 7 (the controller multiplies both with the active profile's rumble record [H from firmware analysis]), waits
 `ms`, then sends `0 0`. The firmware runs the motors for a fixed time of its own (100 ticks of 10 ms,
 about 1 s), so a longer `ms` only waits. [H] `rumble hold` repeats the command instead.
@@ -165,7 +180,7 @@ calibration lives on the second chip and is not touched. Result:
 1. A/B and X/Y naming of the output masks: settled by an evdev test, the names are the printed ones (0x2000 A, 0x1000 B, 0x10 X, 0x20 Y). [V]
    The vendor app's table for deleted profiles has them crossed. Turbo targets are untested. P3 is L4
    and P4 is R4. [V]
-2. `07 00/01`, `14`: whether they only bracket/select or change device state. [H]
+2. `07 00/01` is only acknowledged by firmware 1.10. [V code]
 3. Macros: upload, read-back, playback and delete work on the controller (firmware 1.10, dongle). [V]
    Step field `trigger`: the high byte is RT, the low byte does nothing, LT has none; the key bits
    0x4000 (LT) and 0x8000 (RT) press them. The vendor app writes LT high and RT low. A macro is bound

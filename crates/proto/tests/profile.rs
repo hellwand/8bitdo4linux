@@ -230,7 +230,7 @@ fn session_and_query_builders_equal_captured_packets() {
         (commands::enter_config(), find("open profiles", &[0x81, 4, 7, 0, 0])),
         (commands::leave_config(), find("open profiles", &[0x81, 4, 7, 0, 1])),
         (commands::select_platform_bank(GamepadMode::Windows), find("open profiles", &[0x81, 4, 0x14])),
-        (commands::commit(), find("mapping: set A -> B", &[0x81, 4, 6])),
+        (commands::commit(GamepadMode::Windows).unwrap()[1], find("mapping: set A -> B", &[0x81, 4, 6])),
         (commands::device_info(), find("back home", &[0x81, 4, 0, 1])),
         (commands::input_mode(), find("back home", &[0x81, 4, 5, 1])),
         (commands::attached_pid(), find("back home", &[0x81, 5, 8])),
@@ -252,7 +252,7 @@ fn acks_match_the_captured_replies_and_nothing_else() {
     let cap = captured();
     let reqs = [
         commands::enter_config(),
-        commands::commit(),
+        commands::commit(GamepadMode::Windows).unwrap()[1],
         commands::select_platform_bank(GamepadMode::Windows),
         commands::device_info(),
         commands::input_mode(),
@@ -378,27 +378,52 @@ fn read_plan_is_enter_bank_36_reads_leave() {
 
 #[test]
 fn full_write_plan_wraps_36_chunks_in_enter_commit_leave() {
-    let p = plan::full_write_plan(&Config::from_slice(IMG_02).unwrap());
+    let p = plan::full_write_plan(&Config::from_slice(IMG_02).unwrap()).unwrap();
     assert_eq!(p.kind, PlanKind::Full);
-    assert_eq!(p.steps.len(), 39);
-    assert_eq!(p.steps[37].report[2..6], [6, 0, 0x23, 1]);
-    assert_eq!(p.steps[37].timeout_ms, commands::SLOW_TIMEOUT_MS, "commit waits for flash");
-    assert_eq!(&p.steps[38].report[..5], &[0x81, 4, 7, 0, 1]);
+    assert_eq!(p.steps.len(), 40);
+    assert_eq!(p.steps[37].report[2..6], [0x14, 0, 3, 0], "the store right before the commit");
+    assert_eq!(p.steps[38].report[2..6], [6, 0, 0x23, 1]);
+    assert_eq!(p.steps[38].timeout_ms, commands::SLOW_TIMEOUT_MS, "commit waits for flash");
+    assert_eq!(&p.steps[39].report[..5], &[0x81, 4, 7, 0, 1]);
+}
+
+/// Why: the controller keeps one profile store for 2.4 GHz and one for Bluetooth, and a commit without
+/// the right `14` before it puts the profiles of one over those of the other. An unknown store is no
+/// reason to guess.
+#[test]
+fn a_commit_names_the_store_the_profiles_came_from() {
+    let mut old = Config::from_slice(IMG_02).unwrap();
+    for (bank, known) in [(0, false), (1, true), (2, false), (3, true), (0xFFFF, false)] {
+        old.gamepad_mode = GamepadMode::from_raw(bank);
+        let mut new = old.clone();
+        new.slots[0].sticks.left_start += 1;
+        for p in [plan::write_plan(&old, &new), plan::full_write_plan(&new), plan::commit_plan(old.gamepad_mode)] {
+            assert_eq!(p.is_ok(), known, "bank {bank}");
+            let Ok(p) = p else { continue };
+            let n = p.steps.len();
+            assert_eq!(p.steps[n - 3].report[2..6], [0x14, 0, bank as u8, 0]);
+            assert_eq!(p.steps[n - 2].report[2..6], [6, 0, 0x23, 1]);
+            let live = p.without_commit();
+            assert_eq!(live.steps.len(), n - 2);
+            assert!(live.steps.iter().all(|r| !matches!(r.report[2], 0x14 | 0x06)));
+        }
+    }
 }
 
 /// Mapping "A -> B" must become exactly the captured partial write (entry 0 at 228, `00 10 00 00`)
-/// inside the app's `07 00 / 06 23 01 / 07 01` frame, not a 36-chunk rewrite.
+/// inside the app's `07 00 / 06 23 01 / 07 01` frame, not a 36-chunk rewrite. The `14` is ours: the app
+/// relies on the one from its last read.
 #[test]
 fn mapping_edit_produces_exactly_the_captured_partial_write() {
     let old = Config::from_slice(IMG_02).unwrap();
     let mut new = old.clone();
     new.slots[0].map.set(Button::A, Output::B);
-    let p = plan::write_plan(&old, &new);
+    let p = plan::write_plan(&old, &new).unwrap();
     assert_eq!(p.kind, PlanKind::Partial);
-    assert_eq!(p.steps.len(), 4);
+    let steps: Vec<_> = p.steps.iter().filter(|s| s.report[2] != 0x14).collect();
     let cap = caps_out("mapping: set A -> B");
-    assert_eq!(cap.len(), 4);
-    for (s, c) in p.steps.iter().zip(&cap) {
+    assert_eq!((p.steps.len(), steps.len(), cap.len()), (5, 4, 4));
+    for (s, c) in steps.iter().zip(&cap) {
         assert_same_packet(c, &s.report, "mapping A->B frame");
     }
     assert_eq!(&p.steps[1].report[18..22], &[0x00, 0x10, 0, 0]);
@@ -435,7 +460,7 @@ fn the_captured_edit_session_replays_packet_for_packet() {
     for (action, edit) in &edits {
         let mut next = state.clone();
         edit(&mut next.slots[0]);
-        let p = plan::write_plan(&state, &next);
+        let p = plan::write_plan(&state, &next).unwrap();
         assert_eq!(p.kind, PlanKind::Partial, "{action}");
         let cap: Vec<_> = caps_out(action).into_iter().filter(|c| c[2] == 1).collect();
         let ours = writes_of(&p);
@@ -471,7 +496,7 @@ fn the_captured_edit_session_replays_packet_for_packet() {
     for (action, edit) in &motion {
         let mut next = state.clone();
         edit(&mut next.slots[0]);
-        let p = plan::write_plan(&state, &next);
+        let p = plan::write_plan(&state, &next).unwrap();
         let cap: Vec<_> = caps_out(action).into_iter().filter(|c| c[2] == 1).collect();
         let ours = writes_of(&p);
         assert_eq!(ours.len(), 1, "{action}");
@@ -489,7 +514,7 @@ fn applying_a_plan_to_the_old_image_yields_the_new_image() {
     for a in all {
         for b in all {
             let (old, new) = (Config::from_slice(a).unwrap(), Config::from_slice(b).unwrap());
-            let p = plan::write_plan(&old, &new);
+            let p = plan::write_plan(&old, &new).unwrap();
             let got = apply_plan(&old.to_bytes(), &p.steps);
             let mut want = img(b);
             if p.kind != PlanKind::Full {
@@ -507,8 +532,8 @@ fn identical_configs_plan_nothing_and_header_noise_is_ignored() {
     let mut new = old.clone();
     new.cur_slot = 2; // firmware-owned
     new.crc_value ^= 1; // never checked by the firmware
-    assert_eq!(plan::write_plan(&old, &new).kind, PlanKind::Empty);
-    assert!(plan::write_plan(&old, &new).steps.is_empty());
+    assert_eq!(plan::write_plan(&old, &new).unwrap().kind, PlanKind::Empty);
+    assert!(plan::write_plan(&old, &new).unwrap().steps.is_empty());
 }
 
 #[test]
@@ -521,7 +546,7 @@ fn changes_without_a_partial_writer_fall_back_to_the_full_write() {
     let mut marker = old.clone();
     marker.slots[0].map.marker = Marker::DELETED; // the record flag has no partial writer
     for new in [mode, xr, marker] {
-        assert_eq!(plan::write_plan(&old, &new).kind, PlanKind::Full);
+        assert_eq!(plan::write_plan(&old, &new).unwrap().kind, PlanKind::Full);
     }
     assert_eq!(plan::diff(&img(IMG_17), &img(IMG_17)), Diff::Unchanged);
 }
@@ -531,7 +556,7 @@ fn rename_writes_flag_name_and_crc_in_one_transaction() {
     let old = Config::from_slice(IMG_17).unwrap();
     let mut new = old.clone();
     new.slots[0].name = Name::new("Racing").unwrap();
-    let p = plan::write_plan(&old, &new);
+    let p = plan::write_plan(&old, &new).unwrap();
     let offs: Vec<u32> =
         writes_of(&p).iter().map(|r| u32::from_le_bytes(r.report[14..18].try_into().unwrap())).collect();
     assert_eq!(offs, [0, 20, 12]);
@@ -543,13 +568,13 @@ fn big_records_are_chunked_and_macro_names_use_the_small_write() {
     let old = Config::from_slice(IMG_17).unwrap();
     let mut led = old.clone();
     led.slots[1].single.colours[0] = Colour(0x123456);
-    let p = plan::write_plan(&old, &led);
+    let p = plan::write_plan(&old, &led).unwrap();
     let w = writes_of(&p);
     assert_eq!(w.len(), 3, "100 bytes = 45 + 45 + 10");
     assert_eq!(u32::from_le_bytes(w[0].report[14..18].try_into().unwrap()), 1292 + 100);
     let mut m = old.clone();
     m.slots[2].macros.records[1].name = Name::new("jump").unwrap();
-    let w = plan::write_plan(&old, &m);
+    let w = plan::write_plan(&old, &m).unwrap();
     let w = writes_of(&w);
     assert_eq!(w.len(), 1);
     assert_eq!(u32::from_le_bytes(w[0].report[14..18].try_into().unwrap()), 508 + 216 * 2 + 52);
@@ -666,8 +691,8 @@ fn macro_upload_binds_then_erases_then_writes() {
     assert!(r.config.slots[0].macros.marker.is_enabled(), "the app only reads macros of an enabled record");
     assert_eq!(r.config.slots[0].macros.total_cnt, 1);
     assert_eq!(r.profile.kind, PlanKind::Full, "binding goes out as a full write like the app's");
-    // second transaction: enter, erase, 13 chunks, commit, leave
-    assert_eq!(r.data.steps.len(), 1 + 1 + 13 + 1 + 1);
+    // second transaction: enter, erase, 13 chunks, leave
+    assert_eq!(r.data.steps.len(), 1 + 1 + 13 + 1);
     assert_eq!(&r.data.steps[1].report[2..4], &[4, 1]);
     assert_eq!(&r.data.steps[2].report[2..4], &[3, 1]);
     let bad = MacroUpload { slot: 3, ..up.clone() };

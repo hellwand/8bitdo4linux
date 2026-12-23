@@ -1,11 +1,11 @@
 //! Transaction plans: the report sequences the vendor app sends, as pure data.
 //!
 //! The daemon executes a [`Plan`] step by step (send, wait for the ack, next). Plans mirror the
-//! app's transactions: `07 00` ... `06 23 01` ... `07 01` around writes, one partial write per
+//! app's transactions: `07 00` ... `14`, `06 23 01`, `07 01` around writes, one partial write per
 //! changed record (the 12 writer shapes of `protocol-from-code.md` 2.2), a full 36-chunk write
 //! when something outside those records changed.
 
-use crate::commands::{self, CHUNK, Request};
+use crate::commands::{self, CHUNK, Request, UnknownBank};
 use crate::profile::{
     BUTTON_COUNT, Button, ButtonMap, CRC_OFFSET, CUR_SLOT_OFFSET, Config, GamepadMode, MACRO_RECORD_LEN,
     MACROS_PER_SLOT, MacroBindings, OBJECT_LEN, RecordKind, SLOT_COUNT, slot_marker_offset,
@@ -22,6 +22,8 @@ pub enum PlanKind {
     Partial,
     /// Full 36-chunk write of all three slots.
     Full,
+    /// Only a commit.
+    Commit,
     /// Macro step upload/read (see [`crate::macros`]).
     Macro,
 }
@@ -31,6 +33,14 @@ pub enum PlanKind {
 pub struct Plan {
     pub kind: PlanKind,
     pub steps: Vec<Request>,
+}
+
+impl Plan {
+    /// The same writes to the working copy only.
+    pub fn without_commit(mut self) -> Plan {
+        self.steps.retain(|r| !matches!(r.report[2], 0x14 | 0x06));
+        self
+    }
 }
 
 /// Plan to read the object: `07 00`, optional `14 <bank>`, 36 reads, `07 01`. Feed the replies of
@@ -43,18 +53,25 @@ pub fn read_plan(bank: Option<GamepadMode>) -> Plan {
     Plan { kind: PlanKind::Read, steps }
 }
 
-fn wrap(kind: PlanKind, writes: Vec<Request>) -> Plan {
+/// `writes` and a commit to the store of `bank`. The app sends no `14` there and relies on the one from
+/// its last read (see [`commands::commit`]).
+fn wrap(kind: PlanKind, writes: Vec<Request>, bank: GamepadMode) -> Result<Plan, UnknownBank> {
     let mut steps = vec![commands::enter_config()];
     steps.extend(writes);
-    steps.push(commands::commit());
+    steps.extend(commands::commit(bank)?);
     steps.push(commands::leave_config());
-    Plan { kind, steps }
+    Ok(Plan { kind, steps })
 }
 
-/// Full write of `new` (all three slots): `07 00`, 36 x `01`, `06 23 01`, `07 01`. The app also
+/// Commits the working copy as it is; `bank`: from its header.
+pub fn commit_plan(bank: GamepadMode) -> Result<Plan, UnknownBank> {
+    wrap(PlanKind::Commit, Vec::new(), bank)
+}
+
+/// Full write of `new` (all three slots): `07 00`, 36 x `01`, commit, `07 01`. The app also
 /// reads the 20-byte header 5 times before; that read is not needed. [V]
-pub fn full_write_plan(new: &Config) -> Plan {
-    wrap(PlanKind::Full, commands::write_object(&new.to_bytes()))
+pub fn full_write_plan(new: &Config) -> Result<Plan, UnknownBank> {
+    wrap(PlanKind::Full, commands::write_object(&new.to_bytes()), new.gamepad_mode)
 }
 
 /// One contiguous range to write.
@@ -155,15 +172,15 @@ pub fn diff(old: &[u8; OBJECT_LEN], new: &[u8; OBJECT_LEN]) -> Diff {
 /// The app's transaction to turn `old` (as read from the device) into `new`: partial writes of
 /// the changed records if possible, else a full write; empty if nothing differs. `crc_value` and
 /// `cur_slot` differences are ignored (the firmware does not check the former and owns the latter).
-pub fn write_plan(old: &Config, new: &Config) -> Plan {
+pub fn write_plan(old: &Config, new: &Config) -> Result<Plan, UnknownBank> {
     let (o, n) = (old.to_bytes(), new.to_bytes());
     match diff(&o, &n) {
-        Diff::Unchanged => Plan { kind: PlanKind::Empty, steps: Vec::new() },
+        Diff::Unchanged => Ok(Plan { kind: PlanKind::Empty, steps: Vec::new() }),
         Diff::Full => full_write_plan(new),
         Diff::Partial(writes) => {
             let reqs =
                 writes.iter().flat_map(|w| commands::write_range(w.offset, &n[w.offset..w.offset + w.len])).collect();
-            wrap(PlanKind::Partial, reqs)
+            wrap(PlanKind::Partial, reqs, old.gamepad_mode)
         }
     }
 }
