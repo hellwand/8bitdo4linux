@@ -157,12 +157,14 @@ impl Recorder {
         }
     }
 
-    pub fn len(&self) -> usize {
-        self.steps.len()
+    /// The steps that are over.
+    pub fn steps(&self) -> &[MacroStep] {
+        &self.steps
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.steps.is_empty() && self.now.is_none()
+    /// What is held now, the step still running; `None` until the first press.
+    pub fn held(&self) -> Option<MacroStep> {
+        self.now.map(|(s, _)| s)
     }
 
     /// The recorded steps. Something still held gets a short step; a pause at the end is dropped.
@@ -212,6 +214,47 @@ mod tests {
         let steps = r.finish();
         let got: Vec<_> = steps.iter().map(|s| (s.ms, describe(s))).collect();
         assert_eq!(got, [(120, "A".into()), (50, "Pause".into()), (30, "B + RT".to_owned())]);
+    }
+
+    /// Why: the editor shows the steps while they are recorded. What the user saw must be what the
+    /// macro then holds, also with a press too short to count and one too long for a single step.
+    #[test]
+    fn the_steps_shown_while_recording_are_the_recorded_ones() {
+        let c = [0.0, 0.0];
+        let samples = [
+            sample(500, &[], c, 0.0),
+            sample(1000, &["A"], c, 0.0),
+            sample(1040, &["A", "B"], c, 0.0),
+            sample(1100, &["B"], [1.0, 0.0], 0.0),
+            sample(1100, &["X"], c, 0.0), // B lasted no time
+            sample(1130, &[], c, 0.0),
+            sample(1200, &["Y"], c, 0.0),
+            sample(71_200, &[], c, 0.0),
+            sample(71_300, &["Up"], c, 0.9),
+        ];
+        let mut r = Recorder::default();
+        let mut shown = Vec::new();
+        for s in &samples {
+            assert!(r.feed(s));
+            assert_eq!(r.steps()[..shown.len()], shown, "a step that is over never changes");
+            shown = r.steps().to_vec();
+            assert_eq!(r.held().is_some(), s.ms >= 1000, "nothing runs before the first press");
+        }
+        shown.push(MacroStep { ms: 100, ..r.held().unwrap() });
+        let end = r.finish();
+        assert_eq!(shown, end);
+        let got: Vec<_> = end.iter().map(|s| (s.ms, describe(s))).collect();
+        let want = [
+            (40, "A"),
+            (60, "A + B"),
+            (30, "X"),
+            (70, "Pause"),
+            (65_535, "Y"),
+            (4465, "Y"),
+            (100, "Pause"),
+            (100, "Up + RT"),
+        ];
+        assert_eq!(got, want.map(|(ms, t)| (ms, t.to_owned())));
     }
 
     #[test]

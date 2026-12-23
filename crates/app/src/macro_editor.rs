@@ -1,7 +1,7 @@
 //! The macro editor: a window with the steps on the left, the macro's settings and the selected
 //! step on the right. Steps are added by hand or recorded from the controller's live input.
 
-use crate::client::{self, InputWatch};
+use crate::client::{self, InputSample, InputWatch};
 use crate::commands;
 use crate::device::{Ctl, plain_row};
 use crate::macro_steps::{self as steps, DIRECTIONS, KEYS, Recorder, key_bit};
@@ -13,6 +13,7 @@ use eightbitdo_proto::profile::{MACROS_PER_SLOT, Output, Slot};
 use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 /// What the editor starts from.
 pub struct Draft {
@@ -64,7 +65,8 @@ struct Editor {
     repeat: adw::SpinRow,
     interval: adw::SpinRow,
     list: gtk::ListBox,
-    rows: RefCell<Vec<adw::ActionRow>>,
+    /// The rows with their number labels.
+    rows: RefCell<Vec<(adw::ActionRow, gtk::Label)>>,
     empty: gtk::Label,
     list_group: adw::PreferencesGroup,
     detail: adw::PreferencesGroup,
@@ -76,7 +78,19 @@ struct Editor {
     add: gtk::Button,
     record: gtk::ToggleButton,
     problem: gtk::Label,
-    recording: RefCell<Option<(InputWatch, Recorder)>>,
+    recording: RefCell<Option<Recording>>,
+}
+
+struct Recording {
+    /// Keeps the live input coming.
+    _watch: InputWatch,
+    rec: Recorder,
+    /// Since when the newest step runs.
+    since: Instant,
+    /// Counts up the time of the newest step.
+    clock: glib::SourceId,
+    /// Gone with the recording: its samples may still be on their way when the next one starts.
+    _alive: Rc<()>,
 }
 
 /// Opens the editor over the main window (`None` if the profile has no room for a new macro).
@@ -161,7 +175,6 @@ pub fn open(ctl: &Rc<Ctl>, draft: Draft) -> Option<adw::Window> {
         .margin_bottom(24)
         .build();
     list_group.add(&empty);
-    list_group.add(&list);
 
     let detail = group("Selected step", "What is held down, and for how long.");
     let ms = spin("Length", "In milliseconds.", 1.0, 65_535.0, 10.0);
@@ -214,7 +227,14 @@ pub fn open(ctl: &Rc<Ctl>, draft: Draft) -> Option<adw::Window> {
             .build()
     };
     let body = gtk::Box::builder().homogeneous(true).build();
-    body.append(&side(&[list_group.upcast_ref()]));
+    // Stop has to stay in reach while the list follows the recording: only the list scrolls.
+    let left = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+    list_group.set_margin_top(12);
+    list_group.set_margin_start(12);
+    list_group.set_margin_end(12);
+    left.append(&list_group);
+    left.append(&side(&[list.upcast_ref()]));
+    body.append(&left);
     body.append(&side(&[problem.upcast_ref(), settings.upcast_ref(), detail.upcast_ref()]));
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
@@ -364,17 +384,10 @@ impl Editor {
     /// Fills the list from the steps and selects one.
     fn rebuild(self: &Rc<Self>, select: Option<usize>) {
         self.filling.set(true);
-        self.rows.borrow_mut().drain(..).for_each(|r| self.list.remove(&r));
+        self.rows.borrow_mut().drain(..).for_each(|(r, _)| self.list.remove(&r));
         let n = self.steps.borrow().len();
         for (i, s) in self.steps.borrow().iter().enumerate() {
-            let row = plain_row(&steps::describe(s), &format!("{} ms", s.ms));
-            row.add_prefix(
-                &gtk::Label::builder()
-                    .label((i + 1).to_string())
-                    .width_chars(3)
-                    .css_classes(["dim-label", "numeric"])
-                    .build(),
-            );
+            let row = self.insert_row(i, s);
             let up = flat_button("go-up-symbolic", "Move up");
             up.set_sensitive(i > 0);
             let down = flat_button("go-down-symbolic", "Move down");
@@ -389,14 +402,26 @@ impl Editor {
                     }
                 });
             }
-            self.list.append(&row);
-            self.rows.borrow_mut().push(row);
         }
         self.filling.set(false);
         self.empty.set_visible(n == 0);
         self.list.set_visible(n > 0);
         self.select(select.filter(|_| n > 0).map(|i| i.min(n - 1)));
         self.check();
+    }
+
+    /// Adds a row for step `i` and renumbers the ones behind it.
+    fn insert_row(&self, i: usize, s: &MacroStep) -> adw::ActionRow {
+        let row = plain_row(&steps::describe(s), &format!("{} ms", s.ms));
+        let number = gtk::Label::builder().width_chars(3).css_classes(["dim-label", "numeric"]).build();
+        row.add_prefix(&number);
+        self.list.insert(&row, i as i32);
+        let mut rows = self.rows.borrow_mut();
+        rows.insert(i, (row.clone(), number));
+        for (n, (_, number)) in rows.iter().enumerate().skip(i) {
+            number.set_label(&(n + 1).to_string());
+        }
+        row
     }
 
     fn move_step(self: &Rc<Self>, i: usize, what: Move) {
@@ -424,7 +449,7 @@ impl Editor {
         let Some(i) = i else { return };
         let s = self.steps.borrow()[i];
         self.filling.set(true);
-        self.list.select_row(self.rows.borrow().get(i));
+        self.list.select_row(self.rows.borrow().get(i).map(|(r, _)| r));
         self.ms.set_value(f64::from(s.ms));
         for (b, (o, _)) in self.keys.iter().zip(KEYS) {
             b.set_active(s.keys & key_bit(o) != 0);
@@ -459,7 +484,7 @@ impl Editor {
             if let Some((d, _)) = DIRECTIONS.get(self.sticks[1].selected() as usize) {
                 s.right_joy = *d;
             }
-            if let Some(r) = self.rows.borrow().get(i) {
+            if let Some((r, _)) = self.rows.borrow().get(i) {
                 r.set_title(&steps::describe(s));
                 r.set_subtitle(&format!("{} ms", s.ms));
             }
@@ -480,10 +505,12 @@ impl Editor {
 
     /// Updates the summary and says why Save is not possible yet.
     fn check(&self) {
-        let recording = self.recording.borrow().is_some();
+        let started = self.recording.borrow().as_ref().map(|r| r.rec.held().is_some());
+        let recording = started.is_some();
         let all = self.steps.borrow();
-        self.list_group.set_description(Some(&match (recording, all.len()) {
-            (true, _) => "Recording: press buttons on the controller, then choose Stop.".to_owned(),
+        self.list_group.set_description(Some(&match (started, all.len()) {
+            (Some(false), _) => "Waiting: the recording starts with the first press on the controller.".to_owned(),
+            (Some(true), _) => "Recording: choose Stop when you are done.".to_owned(),
             (_, 0) => String::new(),
             (_, 1) => format!("1 step, {}", steps::duration_text(&all)),
             (_, n) => format!("{n} of at most {MAX_STEPS} steps, {}", steps::duration_text(&all)),
@@ -507,11 +534,14 @@ impl Editor {
         self.problem.set_visible(problem.is_some() && show);
         self.add.set_sensitive(!recording && all.len() < MAX_STEPS);
         self.record.set_sensitive(recording || all.len() < MAX_STEPS);
-        self.list.set_sensitive(!recording);
         self.detail.set_sensitive(!recording && self.selected.get().is_some());
     }
 
     /// New steps go behind the selected one.
+    fn insert_at(&self) -> usize {
+        self.selected.get().map_or(0, |i| i + 1)
+    }
+
     fn start_recording(self: &Rc<Self>) {
         let (watch, rx) = match client::watch_input(&self.ctl.path, self.ctl.device_arg().as_deref()) {
             Ok(w) => w,
@@ -520,41 +550,100 @@ impl Editor {
                 return self.show_problem(&format!("Recording is not possible: {err}"));
             }
         };
-        *self.recording.borrow_mut() = Some((watch, Recorder::default()));
+        let w = Rc::downgrade(self);
+        let clock = glib::timeout_add_local(Duration::from_millis(100), move || {
+            let Some(e) = w.upgrade() else { return glib::ControlFlow::Break };
+            e.show_running_time()
+        });
+        let alive = Rc::new(());
+        let over = Rc::downgrade(&alive);
+        *self.recording.borrow_mut() =
+            Some(Recording { _watch: watch, rec: Recorder::default(), since: Instant::now(), clock, _alive: alive });
+        // The steps that were there wait; the recorded ones are shown between them.
+        self.rows.borrow().iter().for_each(|(r, _)| r.set_sensitive(false));
+        self.empty.set_visible(false);
         self.record.set_label("Stop");
         self.record.add_css_class("destructive-action");
         self.check();
         let w = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             while let Ok(s) = rx.recv().await {
-                let Some(e) = w.upgrade() else { return };
-                let room = {
-                    let mut r = e.recording.borrow_mut();
-                    let Some((_, rec)) = r.as_mut() else { return };
-                    let Some(s) = s else { continue }; // not connected right now
-                    rec.feed(&s) && rec.len() + e.steps.borrow().len() < MAX_STEPS
-                };
-                if !room {
+                let Some(e) = w.upgrade().filter(|_| over.strong_count() > 0) else { return };
+                let Some(s) = s else { continue }; // not connected right now
+                if !e.record_sample(&s) {
                     e.record.set_active(false);
                     return;
                 }
             }
             // The connection ended by itself.
-            if let Some(e) = w.upgrade() {
+            if let Some(e) = w.upgrade().filter(|_| over.strong_count() > 0) {
                 e.record.set_active(false);
             }
         });
     }
 
+    /// Records a sample and shows what it changed; false if there is no room for more.
+    fn record_sample(&self, s: &InputSample) -> bool {
+        let mut r = self.recording.borrow_mut();
+        let Some(live) = r.as_mut() else { return false };
+        let (before, done) = (live.rec.held(), live.rec.steps().len());
+        if !live.rec.feed(s) || live.rec.steps().len() + self.steps.borrow().len() >= MAX_STEPS {
+            return false;
+        }
+        let Some(held) = live.rec.held().filter(|h| before != Some(*h)) else { return true };
+        live.since = Instant::now();
+        // The row that was running gets its final time (a very long hold becomes several steps),
+        // and one for what is held now follows.
+        for (i, s) in live.rec.steps().iter().chain([&held]).enumerate().skip(done) {
+            let at = self.insert_at() + i;
+            if i == done && before.is_some() {
+                let (row, _) = &self.rows.borrow()[at];
+                row.set_title(&steps::describe(s));
+                row.set_subtitle(&format!("{} ms", s.ms));
+                continue;
+            }
+            let row = self.insert_row(at, s);
+            row.set_selectable(false);
+            row.set_focusable(false);
+            // Only a row that was laid out has a place to scroll to.
+            row.add_tick_callback(|row, _| {
+                if row.height() == 0 {
+                    return glib::ControlFlow::Continue;
+                }
+                if let Some(v) = row.ancestor(gtk::Viewport::static_type()).and_downcast::<gtk::Viewport>() {
+                    v.scroll_to(row, None);
+                }
+                glib::ControlFlow::Break
+            });
+        }
+        drop(r);
+        if before.is_none() {
+            self.list.set_visible(true);
+            self.check();
+        }
+        true
+    }
+
+    fn show_running_time(&self) -> glib::ControlFlow {
+        let r = self.recording.borrow();
+        let Some(live) = r.as_ref() else { return glib::ControlFlow::Break };
+        if live.rec.held().is_some() {
+            let (row, _) = &self.rows.borrow()[self.insert_at() + live.rec.steps().len()];
+            row.set_subtitle(&format!("{} ms", live.since.elapsed().as_millis()));
+        }
+        glib::ControlFlow::Continue
+    }
+
     fn stop_recording(self: &Rc<Self>) {
-        let Some((_, rec)) = self.recording.borrow_mut().take() else { return };
+        let Some(Recording { rec, clock, .. }) = self.recording.borrow_mut().take() else { return };
+        clock.remove();
         self.record.set_label("Record");
         self.record.remove_css_class("destructive-action");
         let mut new = rec.finish();
-        let at = self.selected.get().map_or(0, |i| i + 1);
+        let at = self.insert_at();
         new.truncate(MAX_STEPS - self.steps.borrow().len());
         if new.is_empty() {
-            self.check();
+            self.rebuild(self.selected.get());
             return self.show_problem("Nothing was recorded. Is the controller on?");
         }
         let last = at + new.len() - 1;

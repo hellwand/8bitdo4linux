@@ -17,7 +17,8 @@
 //! MOCK_FULL_INPUT=1 streams both sticks at the edge and both triggers fully pressed (for the
 //! calibration wizard), MOCK_SWITCH_EVERY=s switches the active profile to the next saved one every s seconds while a
 //! client watches, like the controller's profile button (the daemon notices it by polling),
-//! MOCK_VERSION=v reports another daemon version than the app's.
+//! MOCK_TAPS=ms rests the sticks and triggers and, after a second, taps A with this period (for
+//! recording macros), MOCK_VERSION=v reports another daemon version than the app's.
 //! For tests only: `["mock","input","<input event JSON>"]` streams that instead of the synthetic input,
 //! `["mock","rumble"]` returns the strengths of all `rumble hold` so far.
 
@@ -618,6 +619,12 @@ pub fn input_event(t: f64) -> Value {
         return json!({"event": "input", "device": DEVICE_ID, "connected": true,
             "left": [r3(0.98 * c), r3(0.98 * s)], "right": [r3(0.98 * s), r3(0.98 * c)],
             "lt": r3(0.5 + 0.5 * (t * 1.5).sin()), "rt": r3(0.5 - 0.5 * (t * 1.5).sin())});
+    }
+    if let Some(period) = std::env::var("MOCK_TAPS").ok().and_then(|v| v.parse::<f64>().ok()) {
+        let down = t >= 3.0 && ((t - 3.0) * 1000.0 / period).fract() < 0.5; // the stream starts at 2
+        return json!({"event": "input", "device": DEVICE_ID, "connected": true,
+            "left": [0.0, 0.0], "right": [0.0, 0.0], "lt": 0.0, "rt": 0.0,
+            "buttons": if down { json!(["A"]) } else { json!([]) }, "ms": (t * 1000.0) as u64});
     }
     json!({"event": "input", "device": DEVICE_ID, "connected": true,
         "left": [r3(0.55 * (t * 0.7).cos()), r3(0.55 * (t * 0.7).sin())],

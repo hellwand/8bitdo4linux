@@ -11,6 +11,8 @@ All notable changes to this project are documented in this file. The format foll
 - Macro editor: record a macro from the controller or build it step by step, with buttons, triggers,
   stick directions and the length of each step. Macros on the controller can be edited, deleted and
   saved as a file; importing a file opens it in the editor (#24).
+- While recording a macro, every press, release and pause appears in the list as it happens, with the
+  running time of the newest step (#80).
 - `macro delete <slot> <index>` in the CLI and the daemon.
 - The live input (`input`) also reports the pressed buttons and the time of each change.
 - Builds that are not a release show it: `0.1.5-dev (fc4d272)` instead of the plain version in the app,
