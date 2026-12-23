@@ -299,6 +299,9 @@ pub struct EditPage {
     error: RefCell<String>,
     /// What Revert has to send then.
     undo: RefCell<Undo>,
+    /// What each write that failed since then has sent: the controller may hold that instead of `base`, and
+    /// a value that differs from it is the user's choice, also if it is the one in `base`.
+    tried: RefCell<Vec<Vec<Args>>>,
     pending: RefCell<Option<glib::SourceId>>,
 }
 
@@ -335,6 +338,7 @@ impl EditPage {
             write_failed: Cell::new(false),
             error: RefCell::default(),
             undo: RefCell::default(),
+            tried: RefCell::default(),
             pending: RefCell::new(None),
         });
         ctl.edit_pages.borrow_mut().push(p.clone());
@@ -466,6 +470,7 @@ impl EditPage {
         self.write_failed.set(false);
         self.error.take();
         self.undo.take();
+        self.tried.take();
         *self.unchanged.borrow_mut() = self.build_commands(ctl).ok();
         *self.base.borrow_mut() = ctl.shown();
     }
@@ -494,12 +499,16 @@ impl EditPage {
         ctl.show(now.clone());
         *self.added.borrow_mut() = added;
         let (Ok(mine), Some(unchanged)) = (mine, self.unchanged.borrow().clone()) else { return };
-        let (Some(old), Some(mut new)) = (with_commands(&base, &unchanged), with_commands(&base, &mine)) else {
+        let (Some(old), Some(new)) = (with_commands(&base, &unchanged), with_commands(&base, &mine)) else {
             return;
         };
-        if let (Some(i), Some(old), Some(new), Some(now)) = (ctl.saved_macro.get(), &old.0, &mut new.0, &now.0)
-            && let Some(lost) = model::keep_saved_button(&old.macros, &mut new.macros, &now.macros, i)
-        {
+        let tried = self.tried.borrow().clone();
+        let (mut merged, mut lost) = (now.clone(), None);
+        for from in std::iter::once(old.clone()).chain(tried.iter().filter_map(|t| with_commands(&old, t))) {
+            let Some((m, l)) = merge(&from, new.clone(), &now, merged, ctl.saved_macro.get()) else { return };
+            (merged, lost) = (m, lost.or(l));
+        }
+        if let (Some(i), Some(lost), Some(now)) = (ctl.saved_macro.get(), lost, &now.0) {
             let title = |i: usize| model::macro_title(i, &now.macros.records[i]);
             let button = model::output_label(now.macros.records[i].key_map);
             ctl.toast(&format!("{button} starts \"{}\" now, not \"{}\".", title(i), title(lost)));
@@ -519,19 +528,11 @@ impl EditPage {
                 });
             }
         }
-        let json = |s: &Shown| serde_json::to_value(&s.0).unwrap_or(Value::Null);
-        let mut merged = json(&now);
-        model::merge_edits(&json(&old), &json(&new), &mut merged);
-        let Ok(mut profile) = serde_json::from_value::<Option<Slot>>(merged) else { return };
-        if let (Some(old), Some(new), Some(now), Some(p)) = (&old.0, &new.0, &now.0, &mut profile) {
-            model::keep_chosen_buttons(&old.macros, &new.macros, &now.macros, &mut p.macros);
-        }
-        let led = if new.1 == old.1 { now.1 } else { new.1 };
 
         let (failed, error, undo) = (self.write_failed.get(), self.error.take(), self.undo.take());
         self.reload(ctl);
         *self.added.borrow_mut() = added;
-        ctl.show((profile, led));
+        ctl.show(merged);
         self.fill(ctl);
         ctl.show(now);
         self.dirty.set(self.build_commands(ctl).ok() != *self.unchanged.borrow());
@@ -543,6 +544,10 @@ impl EditPage {
         if self.write_failed.get() {
             *self.error.borrow_mut() = error;
             *self.undo.borrow_mut() = undo;
+            // Not read since: `base` still does not say what the controller holds.
+            if ctl.outdated() {
+                *self.tried.borrow_mut() = tried;
+            }
         }
         if self.dirty.get() && self.saves_itself() {
             self.schedule_write(400);
@@ -1292,6 +1297,7 @@ impl Ctl {
             if let Some(m) = failed {
                 for p in pages.iter().filter(|p| !p.undo.borrow().commands().is_empty()) {
                     *p.error.borrow_mut() = format!("undone: {m}");
+                    p.tried.borrow_mut().push(p.undo.borrow().commands());
                 }
                 ctl.update_chrome();
                 return then(ctl, Err(m));
@@ -1552,6 +1558,7 @@ impl Ctl {
                 let refused = |r: &Result<_, RpcError>| matches!(r, Err(e) if e.code() == Some("bad_args"));
                 let written = res.iter().position(refused).unwrap_or(sent.len());
                 page.undo.borrow_mut().note(&ctl.shown(), &sent[..written]);
+                page.tried.borrow_mut().push(sent[..written].to_vec());
                 ctl.known.stale.set(ctl.known.stale.get() || macros);
                 *page.error.borrow_mut() = format!("saved: {}", e.message());
                 ctl.update_chrome();
@@ -1657,6 +1664,32 @@ fn with_commands(shown: &Shown, cmds: &[Args]) -> Option<Shown> {
         }
     }
     Some((profile, led))
+}
+
+/// Puts what differs between `from` and `new` into `merged`, which is what the controller holds (`now`) with
+/// the edits found so far. `saved`: the macro that the editor has just saved; also returns the one that lost
+/// its button to it.
+fn merge(
+    from: &Shown,
+    mut new: Shown,
+    now: &Shown,
+    merged: Shown,
+    saved: Option<usize>,
+) -> Option<(Shown, Option<usize>)> {
+    let lost = match (saved, &from.0, &mut new.0, &now.0) {
+        (Some(i), Some(from), Some(new), Some(now)) => {
+            model::keep_saved_button(&from.macros, &mut new.macros, &now.macros, i)
+        }
+        _ => None,
+    };
+    let json = |s: &Shown| serde_json::to_value(&s.0).unwrap_or(Value::Null);
+    let mut profile = json(&merged);
+    model::merge_edits(&json(from), &json(&new), &mut profile);
+    let mut profile: Option<Slot> = serde_json::from_value(profile).ok()?;
+    if let (Some(from), Some(new), Some(now), Some(p)) = (&from.0, &new.0, &now.0, &mut profile) {
+        model::keep_chosen_buttons(&from.macros, &new.macros, &now.macros, &mut p.macros);
+    }
+    Some(((profile, if new.1 == from.1 { merged.1 } else { new.1 }), lost))
 }
 
 fn load_error_text(e: &RpcError) -> String {

@@ -109,6 +109,8 @@ All notable changes to this project are documented in this file. The format foll
 - Revert and Discard after a failed Apply only reset the page: the controller could keep the changes and save them
   later. The stored settings are written back now. If that fails too, the app says so, and you can try again or
   leave the page anyway (#103).
+- After a failed Apply, a setting put back by hand jumped to the value that had not been saved on the next Apply,
+  which then saved it (#103).
 - Daemon: after a save that broke off and a restart of the daemon, saving the same settings again was reported as
   saved although they were gone after switching the controller off (#103).
 - Daemon: deleting a macro again after the deletion had broken off failed with "has no macro", and the macro came back
