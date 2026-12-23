@@ -6,8 +6,11 @@ Configure 8BitDo controllers on Linux, without the vendor's Windows software. Fi
 - **Battery in your desktop:** the controller's battery shows up in UPower, and so in desktop battery
   widgets, as a gaming-input device.
 - **Profiles:** edit all three profile slots (button mapping incl. the back paddles and L4/R4, sticks and
-  triggers, vibration, macros) and switch the active profile, or no profile, from the PC.
-- **Controller settings:** lighting, motion control, a vibration test, guided stick and trigger
+  triggers, vibration, lighting colors, macros) and switch the active profile, or no profile, from
+  the PC.
+- **Lighting:** the stick ring effect, its colors on color wheels, brightness, Fire Ring speed, and
+  each of the 24 lights for the Custom effect.
+- **Controller settings:** motion control, a vibration test, guided stick and trigger
   calibration and a reset to defaults (page Maintenance in the app).
 - **Desktop app** (GTK4/libadwaita), a **command line** and a documented **socket** for your own tools.
 
@@ -111,8 +114,9 @@ controller picture), sticks and triggers, vibration, lighting, motion control an
 the vendor app's `.ini` files). It can also calibrate sticks and triggers, test vibration and reset
 the controller. Settings pages are edited locally and written with **Apply** (or dropped with
 **Revert**); a dot in the sidebar marks unsaved changes. A slot that was never written is edited
-from the factory defaults and created ("Profile N") by its first Apply. Lighting and motion belong to
-the controller, not to a profile slot. The controller picture (front, back and top view; artwork and
+from the factory defaults and created ("Profile N") by its first Apply. Motion and the lighting
+effect belong to the controller; the lighting colors belong to each profile. The Lighting page saves
+each change right away, like the vendor app. The controller picture (front, back and top view; artwork and
 generator in `crates/app/data/art`) lights the profile LEDs as the controller does (profile 2: LEDs 1 and 2).
 
 To try it without hardware or root, run the mock daemon, which keeps a profile set in memory:
