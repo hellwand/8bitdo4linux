@@ -14,6 +14,11 @@ All notable changes to this project are documented in this file. The format foll
 - `macro delete <slot> <index>` in the CLI and the daemon.
 - The live input (`input`) also reports the pressed buttons and the time of each change.
 
+### Fixed
+
+- Profiles: creating, renaming, copying or deleting a profile was reported as done even if reading
+  it back did not confirm it.
+
 ## [0.1.5] - 2026-12-23
 
 ### Changed

@@ -1442,7 +1442,11 @@ fn report(ctl: &Rc<Ctl>, res: &[Result<Value, RpcError>], ok: &str) -> bool {
             false
         }
         None => {
-            ctl.toast(ok);
+            if res.iter().flatten().any(commands::unconfirmed) {
+                ctl.toast("The controller took the change, but reading it back did not confirm it.");
+            } else {
+                ctl.toast(ok);
+            }
             true
         }
     }
@@ -2154,15 +2158,18 @@ fn export_macro(ctl: &Rc<Ctl>, index: usize) {
 }
 
 fn delete_macro(ctl: &Rc<Ctl>, index: usize) {
-    let c = ctl.clone();
+    // The edited profile can change while the dialog is open (its button on the controller).
+    let (c, slot) = (ctl.clone(), ctl.slot.get());
+    let name = ctl.profile.borrow().as_ref().and_then(|p| p.macros.records[index].name.text()).unwrap_or_default();
+    let name = if name.is_empty() { format!("Macro {}", index + 1) } else { name };
     confirm_dialog(
         ctl,
-        "Delete this macro?",
-        "It is removed from the controller. Save it as a file first if you want to keep it.",
+        &format!("Delete \"{name}\"?"),
+        &format!("The macro is removed from profile {}. Save it as a file first if you want to keep it.", slot + 1),
         "Delete",
         true,
         move || {
-            let cmds = vec![commands::macro_delete(c.slot.get(), index)];
+            let cmds = vec![commands::macro_delete(slot, index)];
             c.run("Deleting the macro (this takes a few seconds)", cmds, true, |ctl, res| {
                 report(ctl, &res, "Macro deleted.");
                 ctl.load(false);

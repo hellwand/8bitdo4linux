@@ -9,7 +9,7 @@ use crate::model;
 use crate::pages::{combo_row, flat_button, group};
 use adw::prelude::*;
 use eightbitdo_proto::macros::{MAX_STEPS, MacroFile, MacroStep, MacroUpload};
-use eightbitdo_proto::profile::{MACROS_PER_SLOT, Output};
+use eightbitdo_proto::profile::{MACROS_PER_SLOT, Output, Slot};
 use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -46,6 +46,12 @@ struct Editor {
     ctl: Rc<Ctl>,
     win: adw::Window,
     slot: usize,
+    /// The profile as it was on opening. The edited profile of the main window can change behind
+    /// the editor (its button on the controller), the macro still belongs to this one.
+    profile: Option<Slot>,
+    slot_valid: bool,
+    /// The entries of `trigger`.
+    choices: Vec<Output>,
     index: usize,
     own: Option<usize>,
     steps: RefCell<Vec<MacroStep>>,
@@ -96,14 +102,23 @@ pub fn open(ctl: &Rc<Ctl>, draft: Draft) -> Option<adw::Window> {
 
     let settings = group("Macro", "");
     let name = adw::EntryRow::builder().title("Name").use_markup(false).text(&draft.name).build();
-    let labels = model::output_labels(model::TRIGGER_CHOICES);
+    let profile = ctl.profile.borrow().clone();
+    let free = |o: &Output| profile.as_ref().is_none_or(|p| steps::trigger_taken(p, *o, None).is_none());
+    let first = draft.trigger.unwrap_or_else(|| {
+        let paddles = [Output::P1, Output::P2, Output::P3, Output::P4];
+        paddles.iter().chain(model::TRIGGER_CHOICES).copied().find(free).unwrap_or(Output::P1)
+    });
+    let mut choices = model::TRIGGER_CHOICES.to_vec();
+    if !choices.contains(&first) {
+        choices.push(first); // set by the vendor app or the CLI: keep it
+    }
+    let labels = model::output_labels(&choices);
     let trigger = combo_row(
         "Starts with",
         "The button that plays the macro.",
         &labels.iter().map(String::as_str).collect::<Vec<_>>(),
     );
-    let first = draft.trigger.unwrap_or(Output::P1);
-    trigger.set_selected(model::TRIGGER_CHOICES.iter().position(|o| *o == first).unwrap_or(0) as u32);
+    trigger.set_selected(choices.iter().position(|o| *o == first).unwrap_or(0) as u32);
     let spin = |title: &str, subtitle: &str, min: f64, max: f64, step: f64| {
         let r = adw::SpinRow::with_range(min, max, step);
         r.set_use_markup(false);
@@ -212,6 +227,9 @@ pub fn open(ctl: &Rc<Ctl>, draft: Draft) -> Option<adw::Window> {
         ctl: ctl.clone(),
         win: win.clone(),
         slot: ctl.slot.get(),
+        profile,
+        slot_valid: ctl.slot_valid(),
+        choices,
         index,
         own: draft.index,
         steps: RefCell::new(draft.file.steps),
@@ -455,7 +473,7 @@ impl Editor {
     }
 
     fn chosen_trigger(&self) -> Output {
-        model::TRIGGER_CHOICES.get(self.trigger.selected() as usize).copied().unwrap_or(Output::P1)
+        self.choices.get(self.trigger.selected() as usize).copied().unwrap_or(Output::P1)
     }
 
     /// Updates the summary and says why Save is not possible yet.
@@ -469,9 +487,7 @@ impl Editor {
             (_, n) => format!("{n} of at most {MAX_STEPS} steps, {}", steps::duration_text(&all)),
         }));
         let taken = self
-            .ctl
             .profile
-            .borrow()
             .as_ref()
             .and_then(|p| steps::trigger_taken(p, self.chosen_trigger(), self.own))
             .map(|n| format!("This button already starts \"{n}\". Choose another one."));
@@ -481,11 +497,14 @@ impl Editor {
         } else {
             self.name.remove_css_class("error");
         }
+        // A new macro starts without a name; that is no mistake to point at yet.
+        let show = taken.is_some() || self.changed.get() || !all.is_empty();
         let problem = taken.or(name);
         self.save.set_sensitive(problem.is_none() && !all.is_empty() && !recording);
         self.problem.set_text(problem.as_deref().unwrap_or(""));
-        self.problem.set_visible(problem.is_some() && self.changed.get());
+        self.problem.set_visible(problem.is_some() && show);
         self.add.set_sensitive(!recording && all.len() < MAX_STEPS);
+        self.record.set_sensitive(recording || all.len() < MAX_STEPS);
         self.list.set_sensitive(!recording);
         self.detail.set_sensitive(!recording && self.selected.get().is_some());
     }
@@ -576,7 +595,7 @@ impl Editor {
         };
         // A macro lives in a profile: an empty slot gets its factory-default profile first.
         let mut cmds = vec![commands::macro_upload(&up)];
-        if !self.ctl.slot_valid() {
+        if !self.slot_valid {
             cmds.insert(0, commands::profile_set(self.slot, &model::default_slot(self.slot)));
         }
         if self.ctl.busy.get() {
