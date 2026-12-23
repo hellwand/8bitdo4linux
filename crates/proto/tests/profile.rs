@@ -734,6 +734,11 @@ fn total_cnt_reaches_the_last_macro_whatever_is_before_it() {
     assert_eq!(hidden.slots[0].macros.total_cnt, 2);
     let other = macros::upload_plan(&hidden, &up(2)).unwrap().config;
     assert_eq!((other.slots[0].macros.total_cnt, other.slots[0].macros.incomplete()[0].0), (3, 0));
+    // The unused record before it is looked at too, so nothing may be left in it.
+    let mut stale = macros::unbind(&config, 0, 0).unwrap().slots[0].macros;
+    stale.records[0].key_map = Output::A;
+    stale.tidy();
+    assert_eq!((stale.total_cnt, stale.records[0].key_map), (2, Output::Disabled), "A would start nothing");
 }
 
 /// Firmware analysis: command 08 takes left in the length low byte and right in the high byte.

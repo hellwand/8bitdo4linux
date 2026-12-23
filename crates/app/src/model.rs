@@ -235,17 +235,18 @@ pub fn own_code(b: Button) -> Output {
     }
 }
 
-/// The macro bindings the Buttons page edits. An unused record starts nothing: a button left in one
-/// (a macro deleted elsewhere while its button was edited) would be dead.
+/// The macro bindings the Buttons page edits, tidied up: a button can be left in an unused record (a
+/// macro deleted elsewhere while its button was edited), and versions up to 0.1.5 wrote a `total_cnt`
+/// that left macros out.
 pub fn bindings(s: &Slot) -> MacroBindings {
     let mut m = s.macros;
-    m.records.iter_mut().filter(|r| !is_used(r)).for_each(|r| r.key_map = Output::Disabled);
+    m.tidy();
     m
 }
 
 /// The macro that pressing `b` plays; it replaces what the button is mapped to.
 pub fn macro_on(m: &MacroBindings, b: Button) -> Option<usize> {
-    used_records(m).into_iter().find(|(_, r)| r.key_map == own_code(b)).map(|(i, _)| i)
+    m.used().into_iter().find(|(_, r)| r.key_map == own_code(b)).map(|(i, _)| i)
 }
 
 /// Makes `b` start macro `index`, or none. A button starts one macro and a macro has one start
@@ -312,16 +313,7 @@ pub fn default_slot(index: usize) -> Slot {
     };
     s.macros.marker = Marker::ENABLED;
     s.macros.total_cnt = 0;
-    s.macros.records.fill(MacroRecord {
-        name: Name([0; 32]),
-        gamepad_mode: 0,
-        special_flag: 0,
-        max_steps: 0,
-        offset: 0,
-        key_map: Output::Disabled,
-        cycles_num: 0,
-        interval_ms: 0,
-    });
+    s.macros.records.fill(MacroRecord::UNUSED);
     s.x_rumble = eightbitdo_proto::profile::XRumble {
         marker: Marker::ENABLED,
         left_start: 1,
@@ -409,7 +401,7 @@ pub fn merge_edits(base: &Value, mine: &Value, theirs: &mut Value) {
 pub fn keep_chosen_buttons(base: &MacroBindings, mine: &MacroBindings, merged: &mut MacroBindings) {
     for i in 0..merged.records.len() {
         let r = merged.records[i];
-        if mine.records[i].key_map != base.records[i].key_map && r.key_map != Output::Disabled && is_used(&r) {
+        if mine.records[i].key_map != base.records[i].key_map && r.key_map != Output::Disabled && r.is_used() {
             let others = merged.records.iter_mut().enumerate().filter(|(j, o)| *j != i && o.key_map == r.key_map);
             others.for_each(|(_, o)| o.key_map = Output::Disabled);
         }
@@ -659,18 +651,7 @@ pub fn copy_without_macros(src: &Slot) -> Slot {
 
 /// Macros of a slot that are in use.
 pub fn used_macros(s: &Slot) -> Vec<(usize, &MacroRecord)> {
-    used_records(&s.macros)
-}
-
-pub fn used_records(m: &MacroBindings) -> Vec<(usize, &MacroRecord)> {
-    if !m.marker.is_enabled() {
-        return Vec::new();
-    }
-    m.records.iter().enumerate().filter(|(_, r)| is_used(r)).collect()
-}
-
-fn is_used(r: &MacroRecord) -> bool {
-    r.max_steps > 0 && r.max_steps != 0xFFFF
+    s.macros.used()
 }
 
 #[cfg(test)]
@@ -991,8 +972,12 @@ mod tests {
         assert_eq!(macro_on(&m, Button::X), Some(1), "replaced");
         bind_macro(&mut m, Button::X, None);
         assert_eq!(macro_on(&m, Button::X), None, "taken off");
-        assert_eq!(used_records(&m).len(), 2, "both macros are kept");
+        assert_eq!(m.used().len(), 2, "both macros are kept");
         assert_eq!(m.total_cnt, 2, "the firmware only looks at this many records");
+        // A profile of an earlier version, with the first macro deleted: any Apply here repairs it.
+        let mut old = with_macros();
+        (old.macros.records[0].max_steps, old.macros.total_cnt) = (0, 1);
+        assert_eq!(bindings(&old).total_cnt, 2);
         // Two macros without a button are not in each other's way.
         assert!(Button::ALL.iter().all(|b| macro_on(&m, *b).is_none()));
     }

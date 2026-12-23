@@ -83,6 +83,9 @@ All notable changes to this project are documented in this file. The format foll
   write it again or delete it. Found in the controller's firmware, not seen on a controller (#94).
 - Deleting a macro and the reset no longer erase the steps, only the macro's entry in the profile: nothing
   reaches them any more, and it spares the flash memory (#92).
+- Macros: a macro did not start when a place before it in the list was empty, for example after deleting
+  the first of two. Saving or deleting a macro, or an Apply on the Buttons page, repairs such a
+  profile (#88).
 - Macro files of the vendor app: the triggers did not play (RT) or played the wrong one (LT).
 - Profiles: creating, renaming, copying or deleting a profile was reported as done even if reading
   it back did not confirm it.

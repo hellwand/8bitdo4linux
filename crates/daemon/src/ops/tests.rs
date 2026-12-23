@@ -465,6 +465,12 @@ fn macro_delete_unbinds_and_keeps_the_other_macros() {
     assert_eq!(run_op(&Op::MacroDelete(0, 1), &mut f).unwrap_err().code, "bad_args", "already gone");
     let other = run_op(&Op::MacroRead(0, 0), &mut f).unwrap();
     assert_eq!(other.result["steps"], serde_json::to_value(&file.steps).unwrap());
+    // Deleting the first one of two leaves a gap; the list tells the macros, not the records.
+    let up = MacroUpload { slot: 0, index: 1, name: "jump".into(), trigger: Output::P1, file };
+    run_op(&Op::MacroUpload(Box::new(up)), &mut f).unwrap();
+    let out = run_op(&Op::MacroDelete(0, 0), &mut f).unwrap();
+    assert_eq!(out.config.unwrap().slots[0].macros.total_cnt, 2);
+    assert_eq!(run_op(&Op::ProfileList, &mut f).unwrap().result["slots"][0]["macros"], 1);
 }
 
 /// Why: a button whose macro points at erased steps holds everything down for minutes (#94). So wherever

@@ -659,7 +659,7 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
             let outs = *st.outputs.borrow();
             let mut changed = HashSet::new();
             let macros = *st.macros.borrow();
-            let used: Vec<usize> = model::used_records(&macros).into_iter().map(|(i, _)| i).collect();
+            let used: Vec<usize> = macros.used().into_iter().map(|(i, _)| i).collect();
             let names: Vec<String> = used.iter().map(|i| macro_entry(&macros, *i)).collect();
             for (i, b) in Button::ALL.iter().enumerate() {
                 let cur = outs[i];
@@ -791,7 +791,7 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
                 choose_macro(&ctl, &st1, b, None);
                 page1.mark();
             } else if let Some(n) = i.checked_sub(first_macro) {
-                let index = model::used_records(&st1.macros.borrow())[n].0;
+                let index = st1.macros.borrow().used()[n].0;
                 choose_macro(&ctl, &st1, b, Some(index));
                 page1.mark();
             }
