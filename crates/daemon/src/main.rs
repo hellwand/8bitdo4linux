@@ -25,7 +25,7 @@ use serde_json::Value;
 const DEFAULT_SOCKET: &str = "/run/8bitdo4linux/8bitdo4linux.sock";
 
 #[derive(Parser)]
-#[command(version, about = "8BitDo controller daemon and CLI")]
+#[command(version = eightbitdo_proto::VERSION, about = "8BitDo controller daemon and CLI")]
 struct Cli {
     /// Socket path
     #[arg(long, global = true, default_value = DEFAULT_SOCKET)]
@@ -114,7 +114,7 @@ fn daemon(socket: &std::path::Path, group: Option<String>, uhid: bool) -> Result
     let hub = Arc::new(hub::Hub::new());
     let worker = worker::spawn(hub.clone(), worker::Options { uhid }).map_err(|e| e.to_string())?;
     let ctx = Arc::new(server::Ctx { hub, worker, access: access::Access::new(group) });
-    eprintln!("8bitdo4linux {} listening on {}", env!("CARGO_PKG_VERSION"), socket.display());
+    eprintln!("8bitdo4linux {} listening on {}", eightbitdo_proto::VERSION, socket.display());
     server::serve(socket, ctx).map_err(|e| format!("socket {}: {e}", socket.display()))
 }
 

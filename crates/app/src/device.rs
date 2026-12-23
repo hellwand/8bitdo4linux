@@ -1247,6 +1247,7 @@ pub struct DeviceView {
     overview: Overview,
     side_title: adw::WindowTitle,
     firmware: adw::StatusPage,
+    pub version: gtk::Label,
 }
 
 struct Overview {
@@ -1564,7 +1565,8 @@ impl DeviceView {
         side_header.set_title_widget(Some(&side_title));
         let side_tb = adw::ToolbarView::new();
         side_tb.add_top_bar(&side_header);
-        side_tb.add_bottom_bar(&crate::menu::version_label());
+        let version = crate::menu::version_label();
+        side_tb.add_bottom_bar(&version);
         side_tb.set_content(Some(
             &gtk::ScrolledWindow::builder().child(&side_list).hscrollbar_policy(gtk::PolicyType::Never).build(),
         ));
@@ -1610,7 +1612,7 @@ impl DeviceView {
             });
         }
 
-        let view = DeviceView { nav_page, ctl, side_list, overview, side_title, firmware: fw };
+        let view = DeviceView { nav_page, ctl, side_list, overview, side_title, firmware: fw, version };
         view.update(dev, multi);
         view.ctl.load(true);
         view

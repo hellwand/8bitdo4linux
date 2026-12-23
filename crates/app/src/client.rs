@@ -14,6 +14,7 @@ pub const SOCKET_ENV: &str = "EIGHTBITDO4LINUX_SOCKET";
 pub const SUPPORTED_PROTOCOL: u32 = 1;
 const MAX_BACKOFF: Duration = Duration::from_secs(5);
 const WATCH_ID: u64 = 1;
+const VERSION_ID: u64 = 2;
 
 pub fn socket_path() -> PathBuf {
     match std::env::var_os(SOCKET_ENV) {
@@ -28,6 +29,9 @@ pub struct State {
     pub protocol: u32,
     #[serde(default)]
     pub devices: Vec<Device>,
+    /// Version of the daemon, not part of its state object: added by [`spawn`]'s connection.
+    #[serde(skip)]
+    pub daemon: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -279,10 +283,13 @@ fn session(stream: UnixStream, emit: &mut dyn FnMut(ClientEvent) -> bool) -> End
         Ok(w) => w,
         Err(e) => return Ended::Problem(Problem::Other(e.to_string())),
     };
-    let req = json!({"id": WATCH_ID, "args": ["watch"]});
-    if writeln!(writer, "{req}").is_err() {
-        return Ended::Closed;
+    // The version first: its answer then is there before the first state.
+    for (id, cmd) in [(VERSION_ID, "version"), (WATCH_ID, "watch")] {
+        if writeln!(writer, "{}", json!({"id": id, "args": [cmd]})).is_err() {
+            return Ended::Closed;
+        }
     }
+    let mut daemon = None;
     for line in BufReader::new(stream).lines() {
         let Ok(line) = line else { return Ended::Closed };
         if line.trim().is_empty() {
@@ -293,7 +300,12 @@ fn session(stream: UnixStream, emit: &mut dyn FnMut(ClientEvent) -> bool) -> End
             Frame::State(st) if st.protocol > SUPPORTED_PROTOCOL => {
                 return Ended::Problem(Problem::Incompatible(st.protocol));
             }
-            Frame::State(st) => ClientEvent::State(st),
+            Frame::State(st) => ClientEvent::State(State { daemon: daemon.clone(), ..st }),
+            Frame::Response { id: Some(VERSION_ID), outcome } => {
+                // Only for display: a daemon that cannot tell still works.
+                daemon = outcome.ok().and_then(|v| v.get("daemon")?.as_str().map(str::to_owned));
+                continue;
+            }
             Frame::Response { outcome: Err(e), .. } if e.is_access_denied() => {
                 return Ended::Problem(Problem::AccessDenied);
             }
@@ -568,18 +580,25 @@ mod tests {
         assert_eq!(rx.recv_blocking().unwrap(), ClientEvent::Connecting);
         assert_eq!(rx.recv_blocking().unwrap(), ClientEvent::Problem(Problem::NotRunning));
         let listener = UnixListener::bind(&path).unwrap();
-        for _ in 0..2 {
+        // The second daemon does not know `version`: no reason to drop the connection.
+        for (version, daemon) in [
+            (r#"{"id":2,"ok":true,"result":{"daemon":"0.1.4","protocol":1}}"#, Some("0.1.4")),
+            (r#"{"id":2,"ok":false,"error":"unknown","code":"unknown_command"}"#, None),
+        ] {
             let (mut s, _) = listener.accept().unwrap();
-            let mut req = String::new();
-            BufReader::new(s.try_clone().unwrap()).read_line(&mut req).unwrap();
-            assert!(req.contains(r#""watch""#));
+            let mut reqs = BufReader::new(s.try_clone().unwrap()).lines();
+            assert!(reqs.next().unwrap().unwrap().contains(r#""version""#));
+            assert!(reqs.next().unwrap().unwrap().contains(r#""watch""#));
+            writeln!(s, "{version}").unwrap();
             writeln!(s, r#"{{"id":1,"ok":true,"result":{{"subscribed":true}}}}"#).unwrap();
             writeln!(s, r#"{{"event":"state","state":{STATE}}}"#).unwrap();
             let mut got = rx.recv_blocking().unwrap();
             if got == ClientEvent::Connecting || matches!(got, ClientEvent::Problem(_)) {
                 got = rx.recv_blocking().unwrap();
             }
-            assert!(matches!(got, ClientEvent::State(ref st) if st.devices.len() == 1));
+            assert!(
+                matches!(got, ClientEvent::State(ref st) if st.devices.len() == 1 && st.daemon.as_deref() == daemon)
+            );
             drop(s); // server closes: client must come back
         }
         drop(rx);

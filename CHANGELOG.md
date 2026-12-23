@@ -13,6 +13,10 @@ All notable changes to this project are documented in this file. The format foll
   saved as a file; importing a file opens it in the editor (#24).
 - `macro delete <slot> <index>` in the CLI and the daemon.
 - The live input (`input`) also reports the pressed buttons and the time of each change.
+- Builds that are not a release show it: `0.1.5-dev (fc4d272)` instead of the plain version in the app,
+  the command line and the daemon, and a striped header bar in the app (#83).
+- The app says so when the running daemon is a different build, for example after an update without a
+  restart of the service (#83).
 
 ### Changed
 

@@ -16,7 +16,8 @@
 //! commands with `unknown_command` (an old daemon), MOCK_SLOW_MS=n pause per progress step, MOCK_CAL_MS=n centering time, MOCK_CAL_LIMIT=s session limit,
 //! MOCK_FULL_INPUT=1 streams both sticks at the edge and both triggers fully pressed (for the
 //! calibration wizard), MOCK_SWITCH_EVERY=s switches the active profile to the next saved one every s seconds while a
-//! client watches, like the controller's profile button (the daemon notices it by polling).
+//! client watches, like the controller's profile button (the daemon notices it by polling),
+//! MOCK_VERSION=v reports another daemon version than the app's.
 
 use eightbitdo_proto::macros::{MAX_STEPS, MacroUpload};
 use eightbitdo_proto::plan::{self, Diff};
@@ -644,7 +645,8 @@ fn serve(stream: UnixStream, shared: Arc<Mutex<Shared>>) {
         let first = req.args.first().map(String::as_str);
         match first {
             Some("version") => {
-                send(&mut out, &json!({"id": id, "ok": true, "result": {"daemon": "mock", "protocol": 1}}));
+                let daemon = std::env::var("MOCK_VERSION").unwrap_or_else(|_| eightbitdo_proto::VERSION.into());
+                send(&mut out, &json!({"id": id, "ok": true, "result": {"daemon": daemon, "protocol": 1}}));
             }
             Some("status" | "refresh") => {
                 send(&mut out, &json!({"id": id, "ok": true, "result": state(&sh)}));

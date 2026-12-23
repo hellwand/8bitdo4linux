@@ -12,3 +12,11 @@ pub mod profile;
 pub mod ultimate2;
 
 pub use crc::crc16_modbus;
+
+/// Version of this build for display: `0.1.5` for a release, `0.1.5-dev (fc4d272)` or
+/// `0.1.5-dev (fc4d272, modified)` for a development build (build.rs). Not for ordering.
+pub const VERSION: &str = env!("EIGHTBITDO4LINUX_VERSION");
+
+pub fn is_dev_build() -> bool {
+    VERSION != env!("CARGO_PKG_VERSION")
+}

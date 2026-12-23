@@ -2,6 +2,7 @@
 //! when the Apply and Revert shortcuts are available.
 
 use adw::prelude::*;
+use eightbitdo_proto::VERSION;
 
 pub const APP_ID: &str = "io.github.hellwand.EightBitDo4Linux";
 
@@ -40,10 +41,13 @@ pub fn button() -> gtk::MenuButton {
 }
 
 /// "8BitDo4Linux 0.1.3", small and dim, for the bottom of the controller list and the sidebar:
-/// the version is visible without a controller and without opening About.
+/// the version is visible without a controller and without opening About. [`show_daemon_version`]
+/// adds the daemon's if it differs.
 pub fn version_label() -> gtk::Label {
     gtk::Label::builder()
-        .label(format!("8BitDo4Linux {}", env!("CARGO_PKG_VERSION")))
+        .label(version_text(None))
+        .wrap(true)
+        .justify(gtk::Justification::Center)
         .css_classes(["caption", "dim-label"])
         .selectable(true)
         .margin_top(8)
@@ -51,12 +55,24 @@ pub fn version_label() -> gtk::Label {
         .build()
 }
 
+/// `daemon`: the version the connected daemon reports, `None` if there is none or it did not say.
+pub fn show_daemon_version(label: &gtk::Label, daemon: Option<&str>) {
+    label.set_label(&version_text(daemon));
+}
+
+fn version_text(daemon: Option<&str>) -> String {
+    match daemon {
+        Some(d) if d != VERSION => format!("8BitDo4Linux {VERSION}\nThe daemon is a different build: {d}"),
+        _ => format!("8BitDo4Linux {VERSION}"),
+    }
+}
+
 pub fn about(parent: &gtk::Window) -> adw::AboutWindow {
     let w = adw::AboutWindow::builder()
         .transient_for(parent)
         .application_name("8BitDo4Linux")
         .application_icon(APP_ID)
-        .version(env!("CARGO_PKG_VERSION"))
+        .version(VERSION)
         .developer_name("hellwand")
         .developers(vec!["hellwand".to_owned()])
         .website("https://hellwand.github.io/8bitdo4linux/")
@@ -106,7 +122,17 @@ fn glib_escape(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::edit_actions_enabled;
+    use super::{VERSION, edit_actions_enabled, version_text};
+
+    #[test]
+    fn names_the_daemon_only_if_it_is_another_build() {
+        // The usual case, app and daemon from one build: no second line to wonder about.
+        assert_eq!(version_text(Some(VERSION)), version_text(None));
+        // A release next to a development build of the same version, and one not yet restarted.
+        for other in ["0.1.4", concat!(env!("CARGO_PKG_VERSION"), "-dev (0000000)")] {
+            assert!(version_text(Some(other)).ends_with(&format!("different build: {other}")));
+        }
+    }
 
     #[test]
     fn needs_unsaved_edits() {

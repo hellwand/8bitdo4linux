@@ -262,7 +262,7 @@ fn dispatch(args: &[String], ctx: &Ctx, progress: &dyn Fn(&str, usize, usize)) -
     match cmd {
         "version" => {
             no_extra(1)?;
-            Ok(json!({"daemon": env!("CARGO_PKG_VERSION"), "protocol": PROTOCOL}))
+            Ok(json!({"daemon": eightbitdo_proto::VERSION, "protocol": PROTOCOL}))
         }
         "status" => {
             no_extra(1)?;

@@ -16,6 +16,13 @@ aarch64) carch=aarch64 nfpm_arch=arm64 ;;
 *) echo "unsupported architecture $(uname -m)" >&2; exit 1 ;;
 esac
 
+# not a development build, nor one of another version
+built=$(target/release/8bitdo4linux --version)
+if [ "${built#* }" != "$ver" ]; then
+  echo "target/release has version ${built#* }, not $ver; build with EIGHTBITDO4LINUX_RELEASE=1" >&2
+  exit 1
+fi
+
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 name=8bitdo4linux-$ver-$carch-linux

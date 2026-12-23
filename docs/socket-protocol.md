@@ -31,7 +31,7 @@ Error codes: `access_denied`, `bad_request` (unparseable line or missing id/args
 
 | args | result |
 |---|---|
-| `["version"]` | `{"daemon":"0.1.0","protocol":1}` |
+| `["version"]` | `{"daemon":"0.1.0","protocol":1}`. `daemon` is for display: a development build reports e.g. `0.1.5-dev (fc4d272)`. Compatibility is `protocol` |
 | `["status"]` | the state object (below) |
 | `["refresh"]` | triggers an immediate battery sample for all devices, then returns the new state |
 | `["watch"]` | `{"subscribed":true}`, then the connection also receives events (below) until closed. The current state is sent immediately as the first event. |

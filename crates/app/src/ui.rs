@@ -18,6 +18,7 @@ struct Ui {
     stack: gtk::Stack,
     status: adw::StatusPage,
     list: gtk::ListBox,
+    version: gtk::Label,
     page: RefCell<Option<OpenDevice>>,
     state: RefCell<Option<State>>,
     shot: Option<Shot>,
@@ -202,7 +203,8 @@ fn build(app: &adw::Application) -> Ui {
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
     toolbar.set_content(Some(&stack));
-    toolbar.add_bottom_bar(&menu::version_label());
+    let version = menu::version_label();
+    toolbar.add_bottom_bar(&version);
     let root = adw::NavigationPage::builder().title("Controllers").tag("devices").child(&toolbar).build();
     let nav = adw::NavigationView::new();
     nav.add(&root);
@@ -220,6 +222,9 @@ fn build(app: &adw::Application) -> Ui {
         .height_request(360)
         .content(&toasts)
         .build();
+    if eightbitdo_proto::is_dev_build() {
+        window.add_css_class("devel");
+    }
     window.present();
 
     let ui = Ui {
@@ -229,6 +234,7 @@ fn build(app: &adw::Application) -> Ui {
         stack,
         status,
         list,
+        version,
         page: RefCell::new(None),
         state: RefCell::new(None),
         shot: parse_shot(),
@@ -282,6 +288,7 @@ impl Ui {
         *self.state.borrow_mut() = st.clone();
         let devices = st.as_ref().map(|s| s.devices.as_slice()).unwrap_or(&[]);
         self.rebuild_list(devices);
+        menu::show_daemon_version(&self.version, st.as_ref().and_then(|s| s.daemon.as_deref()));
         if let Some(st) = &st {
             if st.devices.is_empty() {
                 self.status.set_child(gtk::Widget::NONE);
@@ -393,14 +400,16 @@ impl Ui {
     }
 
     fn open_device(self: &Rc<Self>, id: &str) {
-        let (dev, multi) = match self.state.borrow().as_ref() {
+        let (dev, multi, daemon) = match self.state.borrow().as_ref() {
             Some(s) => match s.devices.iter().find(|d| d.id == id) {
-                Some(d) => (d.clone(), s.devices.len() > 1),
+                Some(d) => (d.clone(), s.devices.len() > 1, s.daemon.clone()),
                 None => return,
             },
             None => return,
         };
         let view = DeviceView::new(&self.window, client::socket_path(), &dev, multi);
+        // Fixed for this page: it closes when the connection to the daemon ends.
+        menu::show_daemon_version(&view.version, daemon.as_deref());
         {
             // Ctrl+S / Ctrl+Z follow this page's unsaved state and the busy lock.
             let (c, a, r) = (Rc::downgrade(&view.ctl), self.apply_action.clone(), self.revert_action.clone());
