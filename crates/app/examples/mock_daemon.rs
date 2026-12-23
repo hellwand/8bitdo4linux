@@ -483,7 +483,8 @@ impl Mock {
                 if std::env::var_os("MOCK_FAIL_WRITES").is_some() {
                     return Err(("device_error", "the controller did not acknowledge the write (mock)".into()));
                 }
-                if self.macro_steps.remove(&(i, j)).is_none() {
+                let incomplete = self.config.slots[i].macros.records[j].is_incomplete();
+                if self.macro_steps.remove(&(i, j)).is_none() && !incomplete {
                     return Err(bad(format!("slot {i} has no macro {j}")));
                 }
                 self.config =

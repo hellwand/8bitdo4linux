@@ -674,7 +674,7 @@ fn macro_requests_stay_inside_the_macro_area() {
 }
 
 #[test]
-fn macro_upload_binds_then_erases_then_writes() {
+fn macro_upload_hides_the_record_until_the_steps_are_written() {
     let current = Config::from_slice(IMG_02).unwrap();
     let up = MacroUpload {
         slot: 0,
@@ -689,16 +689,51 @@ fn macro_upload_binds_then_erases_then_writes() {
     assert_eq!((rec.gamepad_mode, rec.cycles_num, rec.interval_ms), (3, 1, 0));
     assert_eq!(rec.name.text().as_deref(), Some("jump"));
     assert!(r.config.slots[0].macros.marker.is_enabled(), "the app only reads macros of an enabled record");
-    assert_eq!(r.config.slots[0].macros.total_cnt, 1);
-    assert_eq!(r.profile.kind, PlanKind::Full, "binding goes out as a full write like the app's");
-    // second transaction: enter, erase, 13 chunks, leave
+    assert_eq!(r.config.slots[0].macros.total_cnt, 2, "reaches the second record");
+    let hidden = &r.hidden.slots[0].macros;
+    assert_eq!((hidden.records[1].max_steps, hidden.records[1].key_map), (0, Output::Disabled));
+    assert_eq!((hidden.used().len(), hidden.incomplete()[0].0), (0, 1));
+    assert_eq!(hidden.records[1].name.text().as_deref(), Some("jump"), "so that the user knows which one it was");
+    // Small writes: in a full one the border of two packets runs through a button code.
+    assert_eq!(plan::write_plan(&current, &r.hidden).unwrap().kind, PlanKind::Partial);
+    assert_eq!(plan::write_plan(&r.hidden, &r.config).unwrap().kind, PlanKind::Partial);
+    // the steps: enter, erase, 13 chunks, leave
     assert_eq!(r.data.steps.len(), 1 + 1 + 13 + 1);
     assert_eq!(&r.data.steps[1].report[2..4], &[4, 1]);
     assert_eq!(&r.data.steps[2].report[2..4], &[3, 1]);
     let bad = MacroUpload { slot: 3, ..up.clone() };
     assert!(macros::upload_plan(&current, &bad).is_err());
-    let empty = MacroUpload { file: MacroFile { steps: vec![], ..up.file.clone() }, ..up };
+    let empty = MacroUpload { file: MacroFile { steps: vec![], ..up.file.clone() }, ..up.clone() };
     assert!(macros::upload_plan(&current, &empty).is_err());
+    // A macro that repeats without end can be told from a cleared record as well.
+    let endless = MacroUpload { file: MacroFile { cycles: 0, ..up.file.clone() }, ..up };
+    let r = macros::upload_plan(&current, &endless).unwrap();
+    assert_eq!((r.hidden.slots[0].macros.incomplete().len(), r.config.slots[0].macros.records[1].cycles_num), (1, 0));
+    let cleared = macros::unbind(&r.hidden, 0, 1).unwrap();
+    assert!(cleared.slots[0].macros.incomplete().is_empty());
+}
+
+/// Why: the firmware looks at the first `total_cnt` records only. A macro behind a gap has to be found,
+/// also while another one is hidden, and the note about a broken upload must survive other saves.
+#[test]
+fn total_cnt_reaches_the_last_macro_whatever_is_before_it() {
+    let mut config = Config::from_slice(IMG_02).unwrap();
+    let up = |index| MacroUpload {
+        slot: 0,
+        index,
+        name: "jump".into(),
+        trigger: [Output::P1, Output::P2, Output::P3][usize::from(index)],
+        file: MacroFile::parse_ini(JUMP_INI).unwrap(),
+    };
+    for index in 0..2 {
+        config = macros::upload_plan(&config, &up(index)).unwrap().config;
+    }
+    assert_eq!(macros::unbind(&config, 0, 0).unwrap().slots[0].macros.total_cnt, 2);
+    assert_eq!(macros::unbind(&config, 0, 1).unwrap().slots[0].macros.total_cnt, 1);
+    let hidden = macros::upload_plan(&config, &up(0)).unwrap().hidden;
+    assert_eq!(hidden.slots[0].macros.total_cnt, 2);
+    let other = macros::upload_plan(&hidden, &up(2)).unwrap().config;
+    assert_eq!((other.slots[0].macros.total_cnt, other.slots[0].macros.incomplete()[0].0), (3, 0));
 }
 
 /// Firmware analysis: command 08 takes left in the length low byte and right in the high byte.

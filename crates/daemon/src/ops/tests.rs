@@ -28,8 +28,12 @@ pub struct Fake {
     pub sent: Vec<[u8; 64]>,
     /// Answer this many requests, then go silent.
     pub answers_left: Option<usize>,
+    /// ... but still do what the first of the others asks for: only its answer is lost.
+    answer_lost: bool,
     /// Acknowledge writes but keep nothing (a broken flash).
     drop_writes: bool,
+    /// The same for the steps of macros.
+    drop_steps: bool,
     /// Reports that arrive before the next ack (stale input).
     noise: Vec<Vec<u8>>,
     /// The first this many `recv` calls find nothing, even if an ack is queued (a slow chip).
@@ -48,7 +52,9 @@ impl Fake {
             queue: VecDeque::new(),
             sent: Vec::new(),
             answers_left: None,
+            answer_lost: false,
             drop_writes: false,
+            drop_steps: false,
             noise: Vec::new(),
             silent_polls: 0,
         }
@@ -98,6 +104,7 @@ impl Fake {
             (0x04, 1) => {
                 self.macros.insert((r[4], (off / 4096) as u8), vec![0xFF; 4096]);
             }
+            (0x03, 1) if self.drop_steps => {}
             (0x03, 1) => {
                 let (j, base) = ((off / 4096) as u8, off / 4096 * 4096);
                 let block = self.macros.entry((r[4], j)).or_insert_with(|| vec![0xFF; 4096]);
@@ -119,6 +126,9 @@ impl Transport for Fake {
         self.sent.push(*report);
         if let Some(n) = self.answers_left.as_mut() {
             if *n == 0 {
+                if std::mem::take(&mut self.answer_lost) {
+                    self.answer(report);
+                }
                 return Ok(());
             }
             *n -= 1;
@@ -450,11 +460,121 @@ fn macro_delete_unbinds_and_keeps_the_other_macros() {
     let out = run_op(&Op::MacroDelete(0, 1), &mut f).unwrap();
     assert_eq!(out.result, json!({"slot": 0, "index": 1, "verified": true}));
     let bindings = &out.config.unwrap().slots[0].macros;
-    assert_eq!((bindings.total_cnt, bindings.records[1].key_map), (1, Output::Disabled));
+    assert_eq!((bindings.used().len(), bindings.records[1].key_map), (1, Output::Disabled));
     assert_eq!((count(&f, 0x04), commits(&f)), (0, 1));
     assert_eq!(run_op(&Op::MacroDelete(0, 1), &mut f).unwrap_err().code, "bad_args", "already gone");
     let other = run_op(&Op::MacroRead(0, 0), &mut f).unwrap();
     assert_eq!(other.result["steps"], serde_json::to_value(&file.steps).unwrap());
+}
+
+/// Why: a button whose macro points at erased steps holds everything down for minutes (#94). So wherever
+/// an upload breaks off, and also after a power cut there, every button that starts something must find all
+/// of its steps. The other macros go on working, and saving again repairs it.
+#[test]
+fn an_upload_that_breaks_off_anywhere_leaves_no_button_on_broken_steps() {
+    let new = MacroFile::parse_ini(JUMP_INI).unwrap();
+    // Shorter and longer than the new one: an old record must not get the new steps, nor the other way.
+    let old = |n: usize| {
+        let step = macros::MacroStep { ms: 77, keys: 0x10, trigger: 0, left_joy: 0x7F7F, right_joy: 0x7F7F };
+        MacroFile { cycles: 3, interval_ms: 9, steps: vec![step; n] }
+    };
+    let upload = |index, trigger, file: &MacroFile| {
+        let up = MacroUpload { slot: 0, index, name: format!("m{index}"), trigger, file: file.clone() };
+        Op::MacroUpload(Box::new(up))
+    };
+    for (index, before) in [(0u8, Some(old(5))), (1, Some(old(60))), (0, None), (1, None)] {
+        let other = 1 - index;
+        let start = || {
+            let mut f = Fake::new(IMG_02);
+            run_op(&upload(other, Output::P2, &old(3)), &mut f).unwrap();
+            if let Some(b) = &before {
+                run_op(&upload(index, Output::P1, b), &mut f).unwrap();
+            }
+            f.sent.clear();
+            f
+        };
+        let op = upload(index, Output::P1, &new);
+        let mut whole = start();
+        run_op(&op, &mut whole).unwrap();
+        assert_eq!(commits(&whole), 2);
+        let mut incomplete = 0;
+        for (n, answer_lost) in (0..whole.sent.len()).flat_map(|n| [(n, false), (n, true)]) {
+            let at = format!("macro {index}, {n} answers, the next one done: {answer_lost}");
+            let mut f = start();
+            (f.answers_left, f.answer_lost) = (Some(n), answer_lost);
+            assert_eq!(run_op(&op, &mut f).unwrap_err().code, "device_error", "{at}");
+            for (what, image) in [("working copy", f.obj), ("flash", f.flash)] {
+                let m = Config::parse(&image).slots[0].macros;
+                for (j, r) in m.records.iter().enumerate() {
+                    if r.key_map == Output::Disabled || r.max_steps == 0 {
+                        continue;
+                    }
+                    assert!(j < usize::from(m.total_cnt), "{at}: macro {j} is not looked at ({what})");
+                    let steps = steps_from_wire(&f.macros[&(0, j as u8)][..usize::from(r.max_steps) * 10]);
+                    let good = if j == usize::from(other) {
+                        steps == old(3).steps
+                    } else {
+                        steps == new.steps || before.as_ref().is_some_and(|b| steps == b.steps)
+                    };
+                    assert!(good, "{at}: macro {j} plays something else ({what})");
+                }
+                assert!(m.used().iter().any(|(j, _)| *j == usize::from(other)), "{at}: the other macro ({what})");
+            }
+            // Nothing that is erased or half written goes unnoticed after a restart.
+            let block = f.macros.get(&(0, index)).cloned().unwrap_or_default();
+            let done = block.starts_with(&new.wire_steps());
+            let untouched = before.as_ref().map_or(block.is_empty(), |b| block.starts_with(&b.wire_steps()));
+            if !done && !untouched {
+                let m = Config::parse(&f.flash).slots[0].macros;
+                assert_eq!(m.incomplete().iter().map(|(j, _)| *j).collect::<Vec<_>>(), [usize::from(index)], "{at}");
+                incomplete += 1;
+            }
+            // Saving it again, right away or after switching off and on.
+            f.answers_left = None;
+            if n % 2 == 0 {
+                f.restart(3);
+            }
+            assert_eq!(run_op(&op, &mut f).unwrap().result["verified"], true, "{at}");
+            assert_eq!((f.obj, f.flash), (whole.obj, whole.obj), "{at}");
+            assert_eq!(f.macros, whole.macros, "{at}");
+        }
+        assert!(incomplete > 10, "{incomplete}");
+    }
+}
+
+/// Why: the working copy may have the hidden record while the flash still has the old macro. Without a
+/// commit before the erase, a power cut would bring that one back on erased steps.
+#[test]
+fn a_repeated_upload_saves_the_hidden_record_again() {
+    let mut f = Fake::new(IMG_02);
+    let file = MacroFile::parse_ini(JUMP_INI).unwrap();
+    let up = MacroUpload { slot: 0, index: 0, name: "jump".into(), trigger: Output::P1, file };
+    let op = Op::MacroUpload(Box::new(up.clone()));
+    run_op(&op, &mut f).unwrap();
+    f.obj = macros::upload_plan(&f.config(), &up).unwrap().hidden.to_bytes();
+    f.sent.clear();
+    run_op(&op, &mut f).unwrap();
+    let first = |cmd| f.sent.iter().position(|r| r[2] == cmd).unwrap();
+    assert!(first(0x06) < first(0x04));
+    assert_eq!(commits(&f), 2);
+}
+
+/// Why: the controller acknowledges steps it refused to write. The macro must stay off then.
+#[test]
+fn steps_that_did_not_arrive_are_never_enabled() {
+    let mut f = Fake::new(IMG_02);
+    f.drop_steps = true;
+    let file = MacroFile::parse_ini(JUMP_INI).unwrap();
+    let up = MacroUpload { slot: 0, index: 0, name: "jump".into(), trigger: Output::P1, file };
+    let e = run_op(&Op::MacroUpload(Box::new(up)), &mut f).unwrap_err();
+    assert!(e.msg.contains("save it again"), "{e:?}");
+    let m = f.config().slots[0].macros;
+    assert_eq!((m.used().len(), m.incomplete().len(), commits(&f)), (0, 1, 1));
+    // It is no macro to read, but it can be removed.
+    assert_eq!(run_op(&Op::MacroRead(0, 0), &mut f).unwrap_err().code, "bad_args");
+    run_op(&Op::MacroDelete(0, 0), &mut f).unwrap();
+    assert!(f.config().slots[0].macros.incomplete().is_empty());
+    assert_eq!(run_op(&Op::MacroDelete(0, 0), &mut f).unwrap_err().code, "bad_args");
 }
 
 /// Why: with the cable in and the switch at BT, the steps of a macro can overwrite the Bluetooth

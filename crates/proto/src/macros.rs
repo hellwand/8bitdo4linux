@@ -7,7 +7,7 @@
 use crate::commands::{self, MACRO_BLOCK};
 use crate::plan::Plan;
 use crate::profile::{
-    Config, GamepadMode, MACROS_PER_SLOT, MacroBindings, MacroRecord, Marker, Name, NameTooLong, Output, SLOT_COUNT,
+    Config, GamepadMode, MACROS_PER_SLOT, MacroRecord, Marker, Name, NameTooLong, Output, SLOT_COUNT,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -175,22 +175,6 @@ pub struct MacroUpload {
     pub file: MacroFile,
 }
 
-/// A record without a macro.
-const UNBOUND: MacroRecord = MacroRecord {
-    name: Name([0; 32]),
-    gamepad_mode: 0,
-    special_flag: 0,
-    max_steps: 0,
-    offset: 0,
-    key_map: Output::Disabled,
-    cycles_num: 0,
-    interval_ms: 0,
-};
-
-fn bound_count(b: &MacroBindings) -> u8 {
-    b.records.iter().filter(|r| r.max_steps > 0 && r.max_steps != 0xFFFF).count() as u8
-}
-
 /// The configuration without macro `index` of `slot`. Its steps stay in flash:
 /// nothing reaches them any more, every upload erases them first, and a macro that is just playing
 /// ends normally.
@@ -201,24 +185,27 @@ pub fn unbind(current: &Config, slot: u8, index: u8) -> Result<Config, MacroErro
     }
     let mut config = current.clone();
     let b = &mut config.slots[s].macros;
-    b.records[j] = UNBOUND;
-    b.total_cnt = bound_count(b);
+    b.records[j] = MacroRecord::UNUSED;
+    b.tidy();
     Ok(config)
 }
 
 /// Result of [`upload_plan`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct MacroUploadPlan {
-    /// The profile with the updated binding record.
-    pub config: Config,
-    /// 1. Full profile write with the new binding (the app does this first). [V code]
-    pub profile: Plan,
+    /// 1. To be saved first: the profile with a record that nothing can start
+    ///    ([`MacroRecord::is_incomplete`]) in place of the macro.
+    pub hidden: Config,
     /// 2. Erase block, write steps (own `07 00`/`07 01` wrap [H]). Both go straight to flash.
     pub data: Plan,
+    /// 3. To be saved once the steps were read back: the profile with the macro.
+    pub config: Config,
 }
 
-/// Binds a macro and builds the two transactions of the app's upload (code-derived, no capture
-/// exists yet): full profile write, then erase + step write. Execute `profile` first, then `data`.
+/// The parts of an upload. The order matters: a record plays whatever is in its block, also when it is
+/// erased, which is every button held for 65 s per step [V code]. So no record with a button may point at
+/// a block that is not complete, neither in the working copy nor in flash, wherever the upload breaks off.
+/// (The app saves the finished record first. [V code])
 pub fn upload_plan(current: &Config, up: &MacroUpload) -> Result<MacroUploadPlan, MacroError> {
     let (slot, j) = (usize::from(up.slot), usize::from(up.index));
     if slot >= SLOT_COUNT || j >= MACROS_PER_SLOT {
@@ -238,7 +225,7 @@ pub fn upload_plan(current: &Config, up: &MacroUpload) -> Result<MacroUploadPlan
     let bindings = &mut config.slots[slot].macros;
     if !bindings.marker.is_enabled() {
         // Blank or deleted slot: the other records are 0xFF/garbage, start them cleared.
-        bindings.records.fill(UNBOUND);
+        bindings.records.fill(MacroRecord::UNUSED);
     }
     bindings.marker = Marker::ENABLED;
     let rec = &mut bindings.records[j];
@@ -250,13 +237,20 @@ pub fn upload_plan(current: &Config, up: &MacroUpload) -> Result<MacroUploadPlan
     rec.key_map = up.trigger;
     rec.cycles_num = up.file.cycles;
     rec.interval_ms = up.file.interval_ms;
-    bindings.total_cnt = bound_count(bindings);
+    let rec = *rec;
+    bindings.tidy();
+
+    let mut hidden = config.clone();
+    let bindings = &mut hidden.slots[slot].macros;
+    // 0 cycles (it repeats without end) would make this look like a cleared record.
+    bindings.records[j] =
+        MacroRecord { max_steps: 0, key_map: Output::Disabled, cycles_num: rec.cycles_num.max(1), ..rec };
+    bindings.tidy();
 
     let mut steps = vec![commands::enter_config(), commands::macro_erase(mode, up.slot, up.index)?];
     steps.extend(commands::macro_write(mode, up.slot, up.index, &up.file.wire_steps())?);
     steps.push(commands::leave_config());
-    let profile = crate::plan::full_write_plan(&config).map_err(|_| MacroError::WrongBank)?;
-    Ok(MacroUploadPlan { config, profile, data: Plan { kind: crate::plan::PlanKind::Macro, steps } })
+    Ok(MacroUploadPlan { hidden, data: Plan { kind: crate::plan::PlanKind::Macro, steps }, config })
 }
 
 /// Read plan for one macro (`02 01` chunks inside `07 00` / `07 01`).

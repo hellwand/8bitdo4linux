@@ -525,7 +525,7 @@ fn list_json(c: &Config) -> Value {
         .enumerate()
         .map(|(i, s)| {
             let valid = s.marker.is_enabled();
-            let macros = if valid && s.macros.marker.is_enabled() { s.macros.total_cnt } else { 0 };
+            let macros = if valid { s.macros.used().len() } else { 0 };
             json!({"slot": i, "valid": valid, "name": valid.then(|| s.name.text()).flatten(), "macros": macros})
         })
         .collect();
@@ -862,7 +862,9 @@ pub fn run(op: &Op, known: Option<&Config>, t: &mut dyn Transport, sink: &mut Si
         }
         Op::MacroDelete(slot, index) => {
             let old = read_config(t, "read", sink)?;
-            bound_macro(&old, *slot, *index)?;
+            if !old.slots[usize::from(*slot)].macros.incomplete().iter().any(|(j, _)| *j == usize::from(*index)) {
+                bound_macro(&old, *slot, *index)?;
+            }
             let new = macros::unbind(&old, *slot, *index).map_err(|e| OpError::bad_args(e.to_string()))?;
             let w = write_verified(t, &old, &new, false, sink)?;
             Ok(Outcome {
@@ -998,18 +1000,57 @@ fn upload_macro(t: &mut dyn Transport, up: &MacroUpload, sink: &mut Sink) -> Res
         return Err(OpError::bad_args(format!("slot {} holds no profile; create it with profile set", up.slot)));
     }
     let p = macros::upload_plan(&current, up).map_err(|e| OpError::bad_args(e.to_string()))?;
-    execute(t, &p.profile.steps, "write profile", sink)?;
+    // Also if the working copy has the hidden record already, after an upload that broke off: the flash
+    // may still have the macro.
+    let mut hide = plan::write_plan(&current, &p.hidden)?;
+    if hide.kind == PlanKind::Empty {
+        hide = plan::commit_plan(current.gamepad_mode)?;
+    }
+    execute(t, &hide.steps, "write profile", sink)?;
+    let hidden = read_macro_records(t, &p.hidden, up.slot, sink)?;
+    if !same_on_device(&hidden, &p.hidden) {
+        return Err(OpError::device("the controller did not take over the profile; the macro was not written"));
+    }
+    write_macro(t, up, &p, &hidden, sink).map_err(|e| OpError {
+        msg: format!(
+            "{}. The macro may be incomplete: save it again. If buttons stay pressed, press the profile button on \
+             the controller",
+            e.msg
+        ),
+        ..e
+    })
+}
+
+/// The part of an upload while the macro is hidden, and the end of that.
+fn write_macro(
+    t: &mut dyn Transport,
+    up: &MacroUpload,
+    p: &macros::MacroUploadPlan,
+    hidden: &Config,
+    sink: &mut Sink,
+) -> Result<Outcome, OpError> {
     execute(t, &p.data.steps, "write macro", sink)?;
-    let after = read_config(t, "verify", sink)?;
     let n = up.file.steps.len();
-    let steps = read_macro_steps(t, p.config.gamepad_mode, up.slot, up.index, n as u16, sink)?;
-    let verified = same_on_device(&after, &p.config) && steps == up.file.steps;
+    // The controller acknowledges steps it did not write as well.
+    if read_macro_steps(t, hidden.gamepad_mode, up.slot, up.index, n as u16, sink)? != up.file.steps {
+        return Err(OpError::device("the controller holds other steps than were written"));
+    }
+    execute(t, &plan::write_plan(hidden, &p.config)?.steps, "write profile", sink)?;
+    let after = read_macro_records(t, &p.config, up.slot, sink)?;
     Ok(Outcome {
-        result: json!({"slot": up.slot, "index": up.index, "steps": n, "verified": verified}),
+        result: json!({
+            "slot": up.slot, "index": up.index, "steps": n, "verified": same_on_device(&after, &p.config),
+        }),
         config: Some(after),
         changed: true,
         ..Outcome::default()
     })
+}
+
+/// `base` with the header and the macro records of `slot` as the controller has them.
+fn read_macro_records(t: &mut dyn Transport, base: &Config, slot: u8, sink: &mut Sink) -> Result<Config, OpError> {
+    let records = (RecordKind::MacroFun.offset(usize::from(slot)), RecordKind::MacroFun.size());
+    read_parts(t, base, &[(0, 20), records], "verify", sink)
 }
 
 mod calibrate;

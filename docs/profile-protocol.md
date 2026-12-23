@@ -26,7 +26,7 @@ all five captured device images.
 | 176 + 8s | 8 | triggers | marker, LT start/end, RT start/end; 0..255 |
 | 200 + 8s | 8 | special | marker, feature bits (below) |
 | 224 + 92s | 92 | button map | marker, 22 x u32 output mask, order A B X Y LB RB LT RT L3 R3 Select Start Share Home Up Down Left Right P1 P2 P3 P4 |
-| 500 + 216s | 216 | macro bindings | marker, `total_cnt`, 3 pad, 4 x 52-byte record (name, mode, max_steps, offset j*4096, key, cycles, interval) |
+| 500 + 216s | 216 | macro bindings | marker, `total_cnt` (the firmware looks at this many records, so it reaches the last used one [V code]), 3 pad, 4 x 52-byte record (name, mode, max_steps, offset j*4096, key, cycles, interval) |
 | 1148 + 8s | 8 | X-input vibration range | marker, L start/end, R start/end (%, default 1/100) [H use] |
 | 1172 + 12s | 12 | motion | marker = on/off, button mask, method (0 none, 1 hold, 2 toggle), sensitivity 1..10, dead zone 0..100, target (0 off, 1 right, 2 left stick) |
 | 1208 + 12s | 12 | LED dynamic | marker, colour, background |
@@ -77,9 +77,7 @@ zero (the app sends uninitialised 0xCC). Read-request CRCs are computed over the
   (`07 00`, 36 x `01`, `14 <bank>`, `06 23 01`, `07 01`, rewrites all three slots). Nothing differs: empty plan.
   `crc_value` and `cur_slot` differences are ignored.
 - Always diff against the object just read from the device, not against a cached copy.
-- `macros::upload_plan`: binds the macro in the profile and returns two plans: (1) full profile
-  write, (2) `07 00`, erase block j, step chunks, `07 01` [H that the second part belongs in
-  its own session; the app's exact wrapping was never captured].
+- `macros::upload_plan`: the parts of a macro upload, see "Saving a macro".
 
 ## Where macros are stored
 
@@ -93,6 +91,27 @@ offset` for bank 1 (Bluetooth) and always 0x60000 for any other. Nothing is chec
   (`MacroError`). In bank 1 macros cannot be read or saved, only removed from a profile.
 - Removing a macro leaves its steps in flash: nothing reaches them, every upload erases first, and a macro
   that is just playing ends normally.
+
+### Saving a macro
+
+A record plays whatever is in its block. An erased step is every button for 65 s [V code], so no record with a
+button may ever point at steps that are not complete. A write to the working copy counts at once, and the
+profile button can commit it at any time. The daemon therefore does this:
+
+1. Write the record hidden: no button, 0 steps, but with its name, cycles and interval. Commit, also if the
+   working copy has it already, and read it back.
+2. Erase the block, write the steps, read them back and compare. The controller acknowledges steps it did not write too.
+3. Write the finished record, commit, read it back.
+
+If this breaks off, a restart finds the old macro complete, the hidden record or the new macro. The hidden one is
+shown as incomplete (`MacroBindings::incomplete`); its button does its normal job. The steps are gone and
+have to be written again. The name in the hidden record is ours, the vendor app has no such state.
+
+Two gaps remain [V code]:
+
+- A macro that is playing while its block is erased goes on with the erased steps until the new ones are there.
+  If the upload breaks off just then, buttons stay pressed; the profile button on the controller ends that.
+- There is no second copy of a profile store. A power cut during a commit can cost its profiles.
 
 ## Working copy and flash
 
@@ -153,8 +172,7 @@ Long operations (full write, macro erase) send `progress` events as in the socke
 Implementation notes (deviations from the first draft, all additive): `profile delete` sets the markers
 of slot, rumble, sticks, triggers, special, button map, macros and X-input vibration range to 0 and leaves
 motion and LED as the app does; `led set` also returns `verified`; `macro read` returns name, trigger,
-cycles and interval besides `steps`; reads send no `14` (they ignore it); `macro upload` executes `profile` then `data` and verifies both (object compare and
-macro read-back); `rumble test` sends `81 04 08` with left in byte 6 and right in byte 7 (the controller multiplies both with the active profile's rumble record [H from firmware analysis]), waits
+cycles and interval besides `steps`; reads send no `14` (they ignore it); `macro upload`: see "Saving a macro"; `rumble test` sends `81 04 08` with left in byte 6 and right in byte 7 (the controller multiplies both with the active profile's rumble record [H from firmware analysis]), waits
 `ms`, then sends `0 0`. The firmware runs the motors for a fixed time of its own (100 ticks of 10 ms,
 about 1 s), so a longer `ms` only waits. [H] `rumble hold` repeats the command instead.
 Errors: `bad_args` for index/name/step-count violations, `device_error` for missing acks (timeout)

@@ -536,10 +536,35 @@ pub struct MacroRecord {
     pub max_steps: u16,
     /// `j * 4096`, address of the step block.
     pub offset: u16,
-    /// Button that triggers the macro (output mask).
+    /// Button that triggers the macro (output mask); `Disabled`: kept, but nothing starts it.
     pub key_map: Output,
     pub cycles_num: u32,
     pub interval_ms: u32,
+}
+
+impl MacroRecord {
+    /// A record without a macro.
+    pub const UNUSED: MacroRecord = MacroRecord {
+        name: Name([0; 32]),
+        gamepad_mode: 0,
+        special_flag: 0,
+        max_steps: 0,
+        offset: 0,
+        key_map: Output::Disabled,
+        cycles_num: 0,
+        interval_ms: 0,
+    };
+
+    pub fn is_used(&self) -> bool {
+        self.max_steps > 0 && self.max_steps != 0xFFFF
+    }
+
+    /// Stands in for a macro while its steps are written, and stays there if that breaks off (see
+    /// [`crate::macros::upload_plan`]). Without a button and without steps the firmware never plays it;
+    /// a record that was cleared has no cycles either.
+    pub fn is_incomplete(&self) -> bool {
+        self.max_steps == 0 && self.key_map == Output::Disabled && self.cycles_num != 0
+    }
 }
 
 /// Size of one [`MacroRecord`] on the wire.
@@ -549,7 +574,8 @@ pub const MACRO_RECORD_LEN: usize = 52;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MacroBindings {
     pub marker: Marker,
-    /// Number of records with `max_steps > 0`.
+    /// The firmware looks at this many records from the first one, so it has to reach the last used
+    /// one ([`MacroBindings::tidy`]). Not the number of macros: that is [`MacroBindings::used`].
     pub total_cnt: u8,
     pub records: [MacroRecord; MACROS_PER_SLOT],
 }
@@ -558,6 +584,31 @@ impl MacroBindings {
     /// Byte offset of the name of record `j` for `slot` (unit of the macro-name partial write, 32 bytes).
     pub fn name_offset(slot: usize, j: usize) -> usize {
         RecordKind::MacroFun.offset(slot) + 8 + MACRO_RECORD_LEN * j
+    }
+
+    /// The macros with their index.
+    pub fn used(&self) -> Vec<(usize, &MacroRecord)> {
+        if !self.marker.is_enabled() {
+            return Vec::new();
+        }
+        self.records.iter().enumerate().filter(|(_, r)| r.is_used()).collect()
+    }
+
+    /// Macros whose saving broke off, with their index.
+    pub fn incomplete(&self) -> Vec<(usize, &MacroRecord)> {
+        if !self.marker.is_enabled() {
+            return Vec::new();
+        }
+        self.records.iter().enumerate().filter(|(_, r)| r.is_incomplete()).collect()
+    }
+
+    /// Makes the firmware find every macro: `total_cnt` reaches the last used record. The unused ones
+    /// before it are looked at as well, so they are cleared: a button left in one would be dead. An
+    /// incomplete one counts as used: else half a write that hides the last macro would leave its button dead.
+    pub fn tidy(&mut self) {
+        let keep = |r: &MacroRecord| r.is_used() || r.is_incomplete();
+        self.records.iter_mut().filter(|r| !keep(r)).for_each(|r| *r = MacroRecord::UNUSED);
+        self.total_cnt = self.records.iter().rposition(keep).map_or(0, |i| i as u8 + 1);
     }
 }
 

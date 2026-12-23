@@ -2131,7 +2131,30 @@ fn macros(ctl: &Rc<Ctl>) -> gtk::Widget {
         }
         let prof = ctl.profile.borrow();
         let used = prof.as_ref().map(model::used_macros).unwrap_or_default();
-        empty.set_visible(used.is_empty());
+        let incomplete = prof.as_ref().map(|p| p.macros.incomplete()).unwrap_or_default();
+        empty.set_visible(used.is_empty() && incomplete.is_empty());
+        for (i, r) in incomplete {
+            let row = plain_row(
+                &model::macro_title(i, r),
+                "Incomplete: saving it was interrupted, so no button starts it. Write it again or delete it.",
+            );
+            let buttons = [
+                ("document-edit-symbolic", "Write the macro again", rewrite_macro as fn(&Rc<Ctl>, usize)),
+                ("user-trash-symbolic", "Delete the incomplete macro", delete_macro),
+            ];
+            for (icon, tip, run) in buttons {
+                let b = flat_button(icon, tip);
+                row.add_suffix(&b);
+                let c = Rc::downgrade(ctl);
+                b.connect_clicked(move |_| {
+                    if let Some(c) = c.upgrade().filter(guarded) {
+                        run(&c, i);
+                    }
+                });
+            }
+            g.add(&row);
+            shown.borrow_mut().push(row);
+        }
         for (i, r) in used {
             let name = model::macro_title(i, r);
             let row = plain_row(
@@ -2192,6 +2215,13 @@ fn edit_macro(ctl: &Rc<Ctl>, index: usize) {
     read_macro(ctl, index, |ctl, draft| {
         macro_editor::open(ctl, draft);
     });
+}
+
+/// The editor for a macro whose saving broke off. Its steps and its button are gone.
+fn rewrite_macro(ctl: &Rc<Ctl>, index: usize) {
+    let Some(r) = ctl.profile.borrow().as_ref().map(|p| p.macros.records[index]) else { return };
+    let file = MacroFile { cycles: r.cycles_num, interval_ms: r.interval_ms, steps: Vec::new() };
+    macro_editor::open(ctl, Draft { index: Some(index), name: r.name.text().unwrap_or_default(), trigger: None, file });
 }
 
 fn export_macro(ctl: &Rc<Ctl>, index: usize) {

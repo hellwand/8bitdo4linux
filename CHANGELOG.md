@@ -59,6 +59,10 @@ All notable changes to this project are documented in this file. The format foll
   switch at BT: the controller keeps both, and only `profile activate --persist` told it which to write.
   Every save does now. Settings not yet saved when the switch is moved are not carried over into the
   other profiles. Found in the controller's firmware, not seen on a controller (#93).
+- **An interrupted save of a macro could leave its button on missing steps**, which the controller plays as
+  all buttons held for minutes. The macro is switched off first and only comes back once its steps were
+  read back. If saving breaks off, the button does its normal job and the Macros page shows the macro as incomplete, to
+  write it again or delete it. Found in the controller's firmware, not seen on a controller (#94).
 - Deleting a macro and the reset no longer erase the steps, only the macro's entry in the profile: nothing
   reaches them any more, and it spares the flash memory (#92).
 - Macro files of the vendor app: the triggers did not play (RT) or played the wrong one (LT).
