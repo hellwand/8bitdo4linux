@@ -1,0 +1,74 @@
+//! GTK regression test: editing a profile that is only on this computer must never write to the
+//! controller, whatever is changed; only "Put on controller" does.
+//!
+//! Needs a display and the mock daemon; run it like `ui_unplug`.
+
+mod app;
+
+use app::{App, pump};
+
+use adw::prelude::*;
+use eightbitdo_proto::profile::Slot;
+use eightbitdo4linux_app::library;
+
+fn file() -> Slot {
+    library::list(&library::dir()).0.remove(0).slot
+}
+
+#[test]
+#[ignore = "needs a display and the mock daemon"]
+fn a_profile_on_this_computer_never_writes_to_the_controller() {
+    let app = App::start(Some("Fighting"));
+    let (controller, before) = (app.controller(), file());
+    app.open("Fighting");
+    assert!(app.shows("Only on this computer"));
+
+    app.edit("vibration");
+    app.click("Apply");
+    assert_ne!(file().rumble, before.rumble, "saved to the file");
+    assert!(app.shows("Saved to Fighting on this computer."));
+    app.edit("sticks");
+    app.back();
+    app.answer("apply");
+    assert_ne!(file().sticks, before.sticks);
+
+    // Lighting: the effect is only a preview here, the colors and the brightness belong to the file.
+    app.open("Fighting");
+    let saved = file();
+    app.section("lighting");
+    let effect = app.find::<adw::ComboRow>(|r| r.title() == "Effect to preview").expect("the preview");
+    effect.set_selected(if effect.selected() == 0 { 1 } else { 0 });
+    pump(1000);
+    assert_eq!(file(), saved, "the effect is no part of the profile");
+    let s = app.find::<gtk::Scale>(|s| s.adjustment().upper() == 255.0).expect("brightness");
+    s.set_value(40.0);
+    pump(1500);
+    assert_ne!(file(), saved, "the brightness is");
+    app.section("macros");
+    assert!(app.shows("Macros need the controller"));
+
+    assert_eq!(app.controller(), controller, "the controller was not written");
+
+    // Putting it on the controller: unsaved edits first go to the file, a used slot asks before it is
+    // replaced, and then that slot's profile is open on the same page.
+    let edit = app.edit("sticks");
+    let racing = app.stored(1);
+    let put = |action: &str| {
+        let b = app.find::<gtk::MenuButton>(|b| b.label().is_some_and(|l| l == "Put on controller")).expect("button");
+        b.popup();
+        b.activate_action(action, None).unwrap();
+        b.popdown();
+        pump(3000);
+    };
+    put("menu.a0-1");
+    let question = app.answer("cancel");
+    assert!(question.contains("Replace \"Profile 2: Racing\"?"), "{question}");
+    assert_eq!(app.stored(1), racing);
+    assert_ne!(file().sticks, saved.sticks, "the edit is saved to the file");
+    put("menu.a0-2");
+    assert_eq!(app.stored(2).sticks, file().sticks);
+    assert!(app.shows("Profile 3 on the controller \u{b7} Active"));
+    assert_eq!(app.find::<gtk::Scale>(|_| true).map(|s| s.value()), Some(edit), "on the same page");
+    app.back();
+    assert!(app.shows("On the controller"));
+}
