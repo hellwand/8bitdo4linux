@@ -237,14 +237,11 @@ pub fn upload_plan(current: &Config, up: &MacroUpload) -> Result<MacroUploadPlan
     rec.key_map = up.trigger;
     rec.cycles_num = up.file.cycles;
     rec.interval_ms = up.file.interval_ms;
-    let rec = *rec;
     bindings.tidy();
 
     let mut hidden = config.clone();
     let bindings = &mut hidden.slots[slot].macros;
-    // 0 cycles (it repeats without end) would make this look like a cleared record.
-    bindings.records[j] =
-        MacroRecord { max_steps: 0, key_map: Output::Disabled, cycles_num: rec.cycles_num.max(1), ..rec };
+    bindings.records[j] = bindings.records[j].hidden();
     bindings.tidy();
 
     let mut steps = vec![commands::enter_config(), commands::macro_erase(mode, up.slot, up.index)?];

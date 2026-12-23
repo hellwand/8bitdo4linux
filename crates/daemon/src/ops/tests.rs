@@ -507,6 +507,7 @@ fn an_upload_that_breaks_off_anywhere_leaves_no_button_on_broken_steps() {
                 let m = Config::parse(&image).slots[0].macros;
                 for (j, r) in m.records.iter().enumerate() {
                     if r.key_map == Output::Disabled || r.max_steps == 0 {
+                        assert!(r.key_map == Output::Disabled || r.is_incomplete(), "{at}: a dead button ({what})");
                         continue;
                     }
                     assert!(j < usize::from(m.total_cnt), "{at}: macro {j} is not looked at ({what})");
@@ -539,6 +540,44 @@ fn an_upload_that_breaks_off_anywhere_leaves_no_button_on_broken_steps() {
             assert_eq!(f.macros, whole.macros, "{at}");
         }
         assert!(incomplete > 10, "{incomplete}");
+    }
+}
+
+/// Why: hiding the first macro takes two packets, its steps go with the first and its button with the
+/// second. Lost in between, the next save of anything makes that permanent: a button that does nothing. It
+/// has to show, and to go away with the next change of the macros.
+#[test]
+fn a_macro_hidden_by_half_is_shown_and_can_be_removed() {
+    let start = || {
+        let mut f = Fake::new(IMG_02);
+        let file = MacroFile { cycles: 0, ..MacroFile::parse_ini(JUMP_INI).unwrap() };
+        for (index, trigger) in [(0, Output::P1), (1, Output::P2)] {
+            let up = MacroUpload { slot: 0, index, name: "jump".into(), trigger, file: file.clone() };
+            run_op(&Op::MacroUpload(Box::new(up)), &mut f).unwrap();
+        }
+        f.sent.clear();
+        f
+    };
+    let file = MacroFile::parse_ini(JUMP_INI).unwrap();
+    let up = |index, trigger| {
+        Op::MacroUpload(Box::new(MacroUpload { slot: 0, index, name: "new".into(), trigger, file: file.clone() }))
+    };
+    let mut f = start();
+    run_op(&up(0, Output::P1), &mut f).unwrap();
+    let write = f.sent.iter().position(|r| r[2] == 0x01).unwrap();
+    for repair in [Op::MacroDelete(0, 0), Op::MacroDelete(0, 1), up(0, Output::P1)] {
+        let mut f = start();
+        f.answers_left = Some(write + 1);
+        run_op(&up(0, Output::P1), &mut f).unwrap_err();
+        f.answers_left = None;
+        run_op(&Op::SettingsSet(0, json!({"hotwheel": {"speed": 3}})), &mut f).unwrap();
+        let m = Config::parse(&f.flash).slots[0].macros;
+        assert_eq!((m.records[0].max_steps, m.records[0].key_map), (0, Output::P1), "the case this is about");
+        assert_eq!(m.incomplete().iter().map(|(j, _)| *j).collect::<Vec<_>>(), [0]);
+        run_op(&repair, &mut f).unwrap();
+        let m = Config::parse(&f.flash).slots[0].macros;
+        assert!(m.records.iter().all(|r| r.key_map == Output::Disabled || r.is_used()), "{repair:?}: {m:?}");
+        assert_eq!(m.incomplete().len(), usize::from(repair == Op::MacroDelete(0, 1)), "still to be repaired");
     }
 }
 

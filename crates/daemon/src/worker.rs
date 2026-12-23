@@ -206,14 +206,15 @@ struct Dev {
     torn: bool,
     /// When to commit it; `None` with `unsaved`: only together with something else.
     commit_at: Option<Instant>,
-    /// The configuration before the first write that `unsaved` or `torn` is about, if it is known.
+    /// The configuration before the first write that `unsaved` or `torn` is about, if it is known: what
+    /// the flash holds.
     flash: Option<Config>,
     /// The profile store that the working copy belongs to, as last read. The controller has one for
     /// 2.4 GHz and one for Bluetooth, and restarts with the other one when its switch is moved.
     bank: Option<GamepadMode>,
     /// Back after a lost link with `unsaved` or `torn` from before. If the controller was switched
-    /// off or changed to its other profile store, it has forgotten those settings: the next read tells,
-    /// by comparing with `flash` and `bank`.
+    /// off, it has forgotten those settings: the next read tells, by comparing with `flash`. (Its other
+    /// profile store shows in `bank`, see [`Dev::run_op`].)
     relinked: bool,
 }
 
@@ -356,8 +357,14 @@ impl Dev {
             if !d.unsaved && !d.torn {
                 d.flash.clone_from(&known);
             }
-            let t = &mut Traced { t, reached: Reached::Nothing, bank: None };
+            let t = &mut Traced::new(t);
             let mut out = ops::run(op, known.as_ref(), t, sink);
+            // Its other profiles, whatever operation notices it: what was not saved is gone.
+            if t.bank.is_some_and(|now| d.bank.is_some_and(|b| b != now)) {
+                (d.unsaved, d.torn, d.commit_at, d.flash, d.relinked) = (false, false, None, None, false);
+            }
+            d.bank = t.bank.or(d.bank);
+            d.flash = t.flash.take().or(d.flash.take());
             // A write is planned against the working copy. If that holds the values already, nothing
             // was written, but they are not in the flash. (A reset does not tell whether it wrote.)
             if (d.unsaved || d.torn)
@@ -374,12 +381,10 @@ impl Dev {
                 && let Ok(Outcome { config: Some(c), .. }) = &out
             {
                 d.relinked = false;
-                let other = d.bank.is_some_and(|b| b != c.gamepad_mode);
-                if other || d.flash.as_ref().is_some_and(|f| f.to_bytes() == c.to_bytes()) {
+                if d.flash.as_ref().is_some_and(|f| f.to_bytes() == c.to_bytes()) {
                     (d.unsaved, d.torn, d.commit_at) = (false, false, None);
                 }
             }
-            d.bank = t.bank.or(d.bank);
             d.image = match &out {
                 Ok(o) if o.config.is_some() => o.config.clone(),
                 // The effect is not part of the configuration, and the active slot is always read.
@@ -1080,7 +1085,8 @@ fn update_uhid(d: &mut Dev, percent: u8) {
 mod tests {
     use super::*;
     use crate::ops::tests::{Fake, IMG_02, commits};
-    use eightbitdo_proto::profile::{LedEffect, Marker};
+    use eightbitdo_proto::macros::{MacroFile, MacroStep, MacroUpload};
+    use eightbitdo_proto::profile::{LedEffect, Marker, Output};
 
     /// A drop right after our query must lengthen the wait, or the controller would be switched
     /// off again on every power-on (seen with a query 0.3 s after linking).
@@ -1523,6 +1529,70 @@ mod tests {
                 assert_eq!({ f.obj }, *f.store(to));
             }
         }
+    }
+
+    /// Why: a client may be quicker than the commit that comes by itself. Its command reads the header, maybe
+    /// not more, and that must do to tell that the unsaved settings are gone with the other store.
+    #[test]
+    fn any_command_notices_the_other_store() {
+        let live = speed(3, false);
+        let activate = Op::ProfileActivate { slot: Some(0), persist: false };
+        for first in [Op::ProfileActive, activate, Op::MacroRead(0, 0), live.clone()] {
+            for torn in [false, true] {
+                let (mut d, mut f) = (test_dev(), Fake::new(IMG_02));
+                d.run_op(&speed(4, false), &mut f, &mut |_, _, _| {}).unwrap();
+                d.torn = torn;
+                let mut w = test_worker();
+                w.devs.insert("X".into(), d);
+                w.forget_missing(&BTreeMap::new(), Instant::now());
+                f.restart(1);
+                let mut d = test_dev();
+                w.adopt(&mut d);
+                let done = d.run_op(&first, &mut f, &mut |_, _, _| {});
+                assert_eq!(done.is_err(), matches!(first, Op::MacroRead(..)), "{first:?}");
+                // A new live change belongs to this store and is still to be saved.
+                let new = first == live;
+                assert_eq!((d.unsaved, d.torn, d.commit_at.is_some()), (new, false, new), "{first:?}");
+                assert_eq!((commits(&f), &f.flash[..]), (0, IMG_02), "{first:?}");
+            }
+        }
+    }
+
+    /// Why: an upload saves the profile twice. If the second write breaks off, the flash has the first one;
+    /// compared with the profile from before, a controller that was switched off would look unsaved for good.
+    #[test]
+    fn an_upload_that_broke_off_is_no_unsaved_change_after_switching_off() {
+        let step = MacroStep { ms: 50, keys: 0x10, trigger: 0, left_joy: 0x7F7F, right_joy: 0x7F7F };
+        let file = MacroFile { cycles: 1, interval_ms: 0, steps: vec![step] };
+        let up = MacroUpload { slot: 0, index: 0, name: "jump".into(), trigger: Output::P1, file };
+        let (op, read) = (Op::MacroUpload(Box::new(up)), Op::ProfileGet(ops::Which::All));
+        let mut whole = Fake::new(IMG_02);
+        test_dev().run_op(&op, &mut whole, &mut |_, _, _| {}).unwrap();
+        let mut late = 0;
+        for n in 0..whole.sent.len() {
+            for off in [true, false] {
+                let (mut d, mut f) = (test_dev(), Fake::new(IMG_02));
+                d.run_op(&read, &mut f, &mut |_, _, _| {}).unwrap();
+                f.answers_left = Some(n);
+                d.run_op(&op, &mut f, &mut |_, _, _| {}).unwrap_err();
+                f.answers_left = None;
+                if !d.torn {
+                    continue;
+                }
+                late += usize::from(commits(&f) == 1);
+                let mut w = test_worker();
+                w.devs.insert("X".into(), d);
+                w.forget_missing(&BTreeMap::new(), Instant::now());
+                if off {
+                    f.restart(3);
+                }
+                let mut d = test_dev();
+                w.adopt(&mut d);
+                d.run_op(&read, &mut f, &mut |_, _, _| {}).unwrap();
+                assert_eq!((d.unsaved, d.torn), (false, f.obj != f.flash), "{n} answers, off: {off}");
+            }
+        }
+        assert!(late > 4, "{late}");
     }
 
     /// Why: the commit that comes by itself has to go to the right store as well.

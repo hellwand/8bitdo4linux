@@ -41,7 +41,7 @@ fn deletes_the_macro_the_dialog_was_opened_for() {
     std::thread::sleep(Duration::from_secs(1));
     let path = std::path::PathBuf::from(std::env::var("EIGHTBITDO4LINUX_SOCKET").unwrap());
     let req = |a: Vec<String>| client::request(&path, 1, &a, &mut |_| {}).unwrap();
-    let macros = |slot| commands::parse_profile_get(&req(commands::profile_get(slot))).unwrap().macros.total_cnt;
+    let macros = |slot| commands::parse_profile_get(&req(commands::profile_get(slot))).unwrap().macros.used().len();
     let step = MacroStep { ms: 50, keys: 0x1000, trigger: 0, left_joy: 0x7F7F, right_joy: 0x7F7F };
     for slot in 0..2 {
         let file = MacroFile { cycles: 1, interval_ms: 0, steps: vec![step] };

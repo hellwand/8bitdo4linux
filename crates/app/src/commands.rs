@@ -2,7 +2,7 @@
 //! reply parsers, GTK-free. Slots are 0-based on the wire; the UI shows them as 1..3.
 
 use eightbitdo_proto::macros::{MacroFile, MacroStep, MacroUpload};
-use eightbitdo_proto::profile::{GamepadMode, LedEffect, Marker, Name, Slot};
+use eightbitdo_proto::profile::{GamepadMode, LedEffect, MacroBindings, Marker, Name, Slot};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -41,7 +41,7 @@ pub fn parse_all(v: &Value) -> Result<(ProfileList, Vec<Result<Option<Slot>, Str
     for (i, s) in slots.iter().enumerate() {
         let valid = enabled(s);
         let name = Name::deserialize(&s["name"]).ok().filter(|_| valid).and_then(|n| n.text());
-        let macros = if valid && enabled(&s["macros"]) { s["macros"]["total_cnt"].clone() } else { json!(0) };
+        let macros = MacroBindings::deserialize(&s["macros"]).map_or(0, |m| if valid { m.used().len() } else { 0 });
         infos.push(json!({"slot": i, "valid": valid, "name": name, "macros": macros}));
         let slot = valid.then(|| Slot::deserialize(s)).transpose();
         all.push(slot.map_err(|e| format!("unexpected profile: {e}")));
@@ -481,6 +481,9 @@ mod tests {
     fn the_whole_configuration_gives_the_overview_and_the_profiles() {
         let mut cfg = fixture();
         cfg.slots[1] = Config::default().slots[1].clone();
+        // One macro behind a deleted one: `total_cnt` is not the number of macros.
+        cfg.slots[0].macros.records[1].max_steps = 5;
+        cfg.slots[0].macros.tidy();
         let mut v = serde_json::to_value(&cfg).unwrap();
         v["slots"][1]["map"] = json!("garbage");
         v["slots"][2] = v["slots"][0].clone();
@@ -490,7 +493,7 @@ mod tests {
         assert_eq!((list.gamepad_mode, list.cur_slot), (cfg.gamepad_mode, cfg.cur_slot));
         assert_eq!(slots[0], Ok(Some(cfg.slots[0].clone())));
         assert_eq!((list.slots[0].valid, list.slots[0].name.clone()), (true, cfg.slots[0].name.text()));
-        assert_eq!(list.slots[0].macros, u32::from(cfg.slots[0].macros.total_cnt));
+        assert_eq!(list.slots[0].macros, 1);
         assert!(!list.slots[1].valid && list.slots[1].name.is_none() && slots[1] == Ok(None));
         assert!(list.slots[2].valid && slots[2].is_err(), "one unreadable profile does not hide the others");
         assert!(parse_all(&json!({})).is_err());

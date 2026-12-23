@@ -107,6 +107,12 @@ If this breaks off, a restart finds the old macro complete, the hidden record or
 shown as incomplete (`MacroBindings::incomplete`); its button does its normal job. The steps are gone and
 have to be written again. The name in the hidden record is ours, the vendor app has no such state.
 
+If the link is lost during such a write and the controller stays on, its working copy has half of it, which the
+next save of anything commits. The records of the first macro go out in two packets, the steps before the button:
+
+- Hidden by half: 0 steps, but still a button, which then does nothing. It counts as incomplete too.
+- Finished by half: all steps, which were read back before, but no button. It is a macro without a button.
+
 Two gaps remain [V code]:
 
 - A macro that is playing while its block is erased goes on with the erased steps until the new ones are there.

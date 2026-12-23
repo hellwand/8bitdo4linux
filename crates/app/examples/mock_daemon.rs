@@ -133,13 +133,6 @@ impl Mock {
         if n >= SLOT_COUNT { Err(bad(format!("slot must be 0..{SLOT_COUNT}, got {n}"))) } else { Ok(n) }
     }
 
-    fn used_macros(slot: &Slot) -> usize {
-        if !slot.macros.marker.is_enabled() {
-            return 0;
-        }
-        slot.macros.records.iter().filter(|r| r.max_steps > 0 && r.max_steps != 0xFFFF).count()
-    }
-
     fn now() -> u64 {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
     }
@@ -200,7 +193,7 @@ impl Mock {
             .enumerate()
             .map(|(i, s)| {
                 let valid = s.marker.is_enabled();
-                json!({"slot": i, "valid": valid, "name": if valid { s.name.text() } else { None }, "macros": Self::used_macros(s)})
+                json!({"slot": i, "valid": valid, "name": if valid { s.name.text() } else { None }, "macros": s.macros.used().len()})
             })
             .collect();
         json!({"gamepad_mode": self.config.gamepad_mode, "cur_slot": self.config.cur_slot, "slots": slots})
@@ -463,7 +456,7 @@ impl Mock {
                 r.key_map = up.trigger;
                 r.cycles_num = up.file.cycles;
                 r.interval_ms = up.file.interval_ms;
-                b.total_cnt = b.records.iter().filter(|r| r.max_steps > 0 && r.max_steps != 0xFFFF).count() as u8;
+                b.tidy();
                 self.macro_steps.insert((slot, j), serde_json::to_value(&up.file.steps).expect("steps"));
                 Ok(json!({"slot": slot, "index": j, "steps": n, "verified": true}))
             }

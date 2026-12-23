@@ -561,9 +561,16 @@ impl MacroRecord {
 
     /// Stands in for a macro while its steps are written, and stays there if that breaks off (see
     /// [`crate::macros::upload_plan`]). Without a button and without steps the firmware never plays it;
-    /// a record that was cleared has no cycles either.
+    /// a record that was cleared has no cycles either. If hiding a macro broke off between two packets, its
+    /// button is still there, and does nothing.
     pub fn is_incomplete(&self) -> bool {
-        self.max_steps == 0 && self.key_map == Output::Disabled && self.cycles_num != 0
+        self.max_steps == 0 && (self.key_map != Output::Disabled || self.cycles_num != 0)
+    }
+
+    /// The same macro without steps and without a button: [`MacroRecord::is_incomplete`].
+    pub fn hidden(self) -> MacroRecord {
+        // 0 cycles (it repeats without end) would make this look like a cleared record.
+        MacroRecord { max_steps: 0, key_map: Output::Disabled, cycles_num: self.cycles_num.max(1), ..self }
     }
 }
 
@@ -608,6 +615,7 @@ impl MacroBindings {
     pub fn tidy(&mut self) {
         let keep = |r: &MacroRecord| r.is_used() || r.is_incomplete();
         self.records.iter_mut().filter(|r| !keep(r)).for_each(|r| *r = MacroRecord::UNUSED);
+        self.records.iter_mut().filter(|r| r.is_incomplete()).for_each(|r| *r = r.hidden());
         self.total_cnt = self.records.iter().rposition(keep).map_or(0, |i| i as u8 + 1);
     }
 }

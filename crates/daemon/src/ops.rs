@@ -73,10 +73,24 @@ pub struct Traced<'a> {
     pub reached: Reached,
     /// The profile store that the working copy belongs to, as last read.
     pub bank: Option<GamepadMode>,
+    /// The configuration as read so far.
+    seen: ObjectReader,
+    /// What the flash holds while a second write follows the first commit (a macro upload), which was
+    /// read back in between.
+    pub flash: Option<Config>,
+}
+
+impl<'a> Traced<'a> {
+    pub fn new(t: &'a mut dyn Transport) -> Self {
+        Traced { t, reached: Reached::Nothing, bank: None, seen: ObjectReader::default(), flash: None }
+    }
 }
 
 impl Transport for Traced<'_> {
     fn send(&mut self, report: &[u8; 64]) -> io::Result<()> {
+        if self.reached == Reached::Flash && (report[2], report[3]) == (0x01, 0) {
+            self.flash = self.seen.finish().map(|image| Config::parse(&image));
+        }
         self.reached = match (report[2], report[3]) {
             (0x01, 0) => Reached::WorkingCopy,
             (0x06, 0) => Reached::Commit,
@@ -88,6 +102,7 @@ impl Transport for Traced<'_> {
     }
     fn recv(&mut self, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
         let r = self.t.recv(timeout)?;
+        r.iter().for_each(|r| _ = self.seen.push(r));
         if let Some((0, d)) = r.as_deref().and_then(commands::parse_read_reply)
             && let Some(h) = Header::parse(d)
         {
