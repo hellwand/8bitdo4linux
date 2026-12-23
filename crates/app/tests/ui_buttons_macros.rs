@@ -142,6 +142,19 @@ fn a_macro_is_chosen_like_a_function_and_kept_without_a_button() {
     find::<gtk::Button>(p1.upcast_ref(), &tip("Reset to factory setting")).unwrap().emit_clicked();
     pump(200);
     assert_eq!(shown(&p1), "Disabled");
+
+    // Another program gives the button to another macro before Apply: it still starts one, the chosen one.
+    view.show("buttons");
+    choose(&x, "\"Jump\"");
+    let mut other = stored().0;
+    model::bind_macro(&mut other.macros, Button::X, Some(1));
+    req(commands::settings_set(0, &model::buttons_patch(&other.map.outputs, &other.macros)));
+    view.ctl.profiles_changed(Some(&req(vec!["status".into()])["devices"][0]["profiles"]));
+    pump(300);
+    view.ctl.apply();
+    pump(2000);
+    let m = stored().0.macros;
+    assert_eq!((m.records[0].key_map, m.records[1].key_map), (Output::X, Output::Disabled));
     mock.kill().unwrap();
     mock.wait().unwrap();
 }

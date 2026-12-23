@@ -404,6 +404,18 @@ pub fn merge_edits(base: &Value, mine: &Value, theirs: &mut Value) {
     }
 }
 
+/// After [`merge_edits`]: a button chosen for a macro here is taken from a macro that got it
+/// elsewhere meanwhile, as in [`bind_macro`]. The merge looks at one macro at a time.
+pub fn keep_chosen_buttons(base: &MacroBindings, mine: &MacroBindings, merged: &mut MacroBindings) {
+    for i in 0..merged.records.len() {
+        let r = merged.records[i];
+        if mine.records[i].key_map != base.records[i].key_map && r.key_map != Output::Disabled && is_used(&r) {
+            let others = merged.records.iter_mut().enumerate().filter(|(j, o)| *j != i && o.key_map == r.key_map);
+            others.for_each(|(_, o)| o.key_map = Output::Disabled);
+        }
+    }
+}
+
 /// Stick range 0..=128 as percent.
 pub fn stick_percent(raw: f64) -> f64 {
     (raw * 100.0 / 128.0).round()
@@ -1006,6 +1018,33 @@ mod tests {
         merge_edits(&v(&base), &v(&mine), &mut merged);
         let m = bindings(&serde_json::from_value(merged).unwrap());
         assert_eq!(m.records[0].key_map, Output::Disabled);
+    }
+
+    /// Why: a button that starts two macros plays only one. The choice made here must win, whatever
+    /// the order of the macros, but a macro deleted elsewhere must not take the button from another.
+    #[test]
+    fn a_button_given_to_another_macro_elsewhere_still_starts_one() {
+        let v = |s: &Slot| serde_json::to_value(s).unwrap();
+        let base = with_macros();
+        let merge = |mine: usize, theirs: &Slot| {
+            let mut m = base.clone();
+            bind_macro(&mut m.macros, Button::X, Some(mine));
+            let mut merged = v(theirs);
+            merge_edits(&v(&base), &v(&m), &mut merged);
+            let mut merged: Slot = serde_json::from_value(merged).unwrap();
+            keep_chosen_buttons(&base.macros, &m.macros, &mut merged.macros);
+            let m = bindings(&merged);
+            (m.records[0].key_map, m.records[1].key_map)
+        };
+        for (mine, want) in [(0, (Output::X, Output::Disabled)), (1, (Output::Disabled, Output::X))] {
+            let mut theirs = base.clone();
+            bind_macro(&mut theirs.macros, Button::X, Some(1 - mine));
+            assert_eq!(merge(mine, &theirs), want);
+        }
+        let mut theirs = base.clone();
+        theirs.macros.records[0] = default_slot(0).macros.records[0];
+        bind_macro(&mut theirs.macros, Button::X, Some(1));
+        assert_eq!(merge(0, &theirs), (Output::Disabled, Output::X));
     }
 
     /// Why: both sliders stop at each other, or Apply could only complain afterwards.
