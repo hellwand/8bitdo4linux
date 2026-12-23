@@ -50,7 +50,7 @@ Swap 0x8000000 are known values, firmware behaviour [?]). Unknown masks and bits
 | `read_header` | `02 00`, len 20, total 20 | `cur_slot` in the first two data bytes |
 | `write_range` / `write_object` | `01 00`, len <= 45, total 0x638, offset | ack, `[6..7]` = bytes accepted |
 | `commit(bank)` | `14 00 <bank>`, then `06 00 23 01` | ack `06`; slow (flash), 4 s timeout [H] |
-| `led_effect_set` / `led_effect_get` | `40 00 <n>` / `41 00` | effect in data byte 18: 2 dynamic, 3 hotwheel, 4 custom, 5 off [V code] |
+| `led_effect_set` / `led_effect_get` | `40 00 <n>` / `41 00` | effect in data byte 18: 2 dynamic, 3 hotwheel, 4 custom, 5 off [V code]. Over the cable about one in ten `41 00` gets no answer, the next one always does [V] |
 | `device_info` | `00 01` | firmware, beta, PID (0x6012 cable, 0x6013 dongle) [V] |
 | `input_mode` | `05 01` | byte 18 = transport switch position: 1 = 2.4 GHz/USB, 0 = Bluetooth. Not the output mode (X-input/D-input/Switch), which is picked by a button held at power-on and cannot be read or set by a command; it shows as the dongle's USB id (310b X-input, 6012 D-input, 057e:2009 Switch). Decides the profile bank at the next restart; not used for commits, see "Two profile stores". [V read, V meaning] |
 | `attached_pid` | ch5 `08` | PID in `[18..19]` [V] |

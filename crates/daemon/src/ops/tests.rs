@@ -39,6 +39,8 @@ pub struct Fake {
     noise: Vec<Vec<u8>>,
     /// The first this many `recv` calls find nothing, even if an ack is queued (a slow chip).
     silent_polls: usize,
+    /// So many requests for the LED effect stay without an answer, as over the cable.
+    led_unanswered: usize,
 }
 
 impl Fake {
@@ -58,6 +60,7 @@ impl Fake {
             drop_steps: false,
             noise: Vec::new(),
             silent_polls: 0,
+            led_unanswered: 0,
         }
     }
 
@@ -135,6 +138,10 @@ impl Transport for Fake {
             *n -= 1;
         }
         self.queue.extend(self.noise.drain(..));
+        if (report[2], report[3]) == (0x41, 0) && self.led_unanswered > 0 {
+            self.led_unanswered -= 1;
+            return Ok(());
+        }
         let a = self.answer(report);
         self.queue.push_back(a);
         Ok(())
@@ -305,6 +312,19 @@ fn delete_clears_the_markers_like_the_app_and_keeps_led_and_motion() {
     assert_eq!(s.motion, motion);
     let list = run_op(&Op::ProfileList, &mut f).unwrap();
     assert_eq!(list.result["slots"][0]["valid"], false);
+}
+
+/// The controller now and then leaves this one request unanswered over the cable. That must not make a
+/// read fail, nor a reset that has already done its work; a controller that says nothing at all must.
+#[test]
+fn an_unanswered_request_for_the_led_effect_is_repeated_once() {
+    for op in [Op::LedGet, Op::LedSet(LedEffect::Hotwheel), Op::ProfileActive, Op::Reset] {
+        let mut f = Fake::new(IMG_17);
+        f.led_unanswered = 1;
+        assert!(run_op(&op, &mut f).is_ok(), "{op:?}");
+        f.led_unanswered = 2;
+        assert!(run_op(&op, &mut f).is_err(), "{op:?}");
+    }
 }
 
 #[test]

@@ -1031,8 +1031,15 @@ fn bound_macro(c: &Config, slot: u8, index: u8) -> Result<MacroRecord, OpError> 
     Ok(c.slots[usize::from(slot)].macros.records[usize::from(index)])
 }
 
+/// How long the first request for the LED effect may take before it is sent again.
+const LED_FIRST_TIMEOUT_MS: u32 = 250;
+
 fn read_led(t: &mut dyn Transport, sink: &mut Sink) -> Result<LedEffect, OpError> {
-    let acks = execute(t, &[commands::led_effect_get()], "read", sink)?;
+    // Over the cable the controller leaves about one in ten of these unanswered, only these, and always
+    // answers the next one (measured, firmware 1.10; answers take 5 ms). Reading twice changes nothing.
+    let ask = commands::led_effect_get();
+    let acks = execute(t, &[Request { timeout_ms: LED_FIRST_TIMEOUT_MS, ..ask }], "read", sink)
+        .or_else(|_| execute(t, &[ask], "read", sink))?;
     commands::parse_led_effect(&acks[0]).ok_or_else(|| OpError::device("unreadable LED effect reply"))
 }
 

@@ -77,6 +77,9 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
+- **Over the USB cable, reading or resetting the controller failed now and then** with "no acknowledgement
+  (command 41 00)", and the app did not follow the controller's profile and star buttons for a minute.
+  The controller leaves about one in ten requests for the lighting effect unanswered; the daemon now asks again.
 - **Buttons: A was swapped with B, and X with Y.** Profiles created by the app swapped them in games,
   and the Buttons page showed profiles made with the vendor app as swapped although they were not.
   Measured on the controller. Profiles created with earlier versions still hold the swapped mapping:
