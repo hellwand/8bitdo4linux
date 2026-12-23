@@ -6,6 +6,7 @@ use crate::commands;
 use crate::device::{CURRENT_SLOT, Ctl, EditPage, plain_row};
 use crate::macro_editor::{self, Draft};
 use crate::model::{self, MotionSettings, StickRanges};
+use crate::vibration_test::VibrationTest;
 use adw::prelude::*;
 use eightbitdo_proto::macros::MacroFile;
 use eightbitdo_proto::profile::{
@@ -949,25 +950,11 @@ fn vibration(ctl: &Rc<Ctl>) -> gtk::Widget {
 
     let t = group(
         "Try it",
-        "Runs both motors for half a second at medium strength. Uses the controller as it is now, not your unsaved changes.",
+        "The motors run while you hold a button on the controller or here, as strong as the sliders are now. \
+         Nothing is saved for that.",
     );
-    let row = plain_row("Test vibration", "");
-    let btn = gtk::Button::builder().label("Test").valign(gtk::Align::Center).build();
-    row.add_suffix(&btn);
-    row.set_activatable_widget(Some(&btn));
-    t.add(&row);
-    {
-        let c = Rc::downgrade(ctl);
-        btn.connect_clicked(move |_| {
-            if let Some(c) = c.upgrade() {
-                c.run("Testing vibration", vec![commands::rumble_test(128, 128, 500)], true, |ctl, res| {
-                    if let Some(Err(e)) = res.first() {
-                        ctl.toast_error(e);
-                    }
-                });
-            }
-        });
-    }
+    let (l, r) = (left.clone(), right.clone());
+    VibrationTest::build(ctl, &t, [&left.scale, &right.scale], move || [l.get(), r.get()]);
     let note = g.clone();
     ctl.listeners.borrow_mut().push(Box::new(move |ctl| {
         let android = ctl

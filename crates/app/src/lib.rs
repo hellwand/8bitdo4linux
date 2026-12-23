@@ -15,4 +15,5 @@ pub mod menu;
 pub mod model;
 pub mod pages;
 pub mod ui;
+pub mod vibration_test;
 pub mod wheel;

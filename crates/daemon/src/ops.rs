@@ -120,6 +120,12 @@ pub enum Op {
         right: u8,
         ms: u64,
     },
+    /// Runs the motors for as long as it is repeated; the worker stops them if it is not (see
+    /// `worker::RUMBLE_HOLD`). Returns at once.
+    RumbleHold {
+        left: u8,
+        right: u8,
+    },
     /// Starts a calibration session (the worker keeps it, see `worker::Dev::calibration`).
     CalibrateStart(CalTarget),
     /// Saves the session's calibration. The target is not on the wire of the request: the
@@ -142,6 +148,7 @@ impl Op {
                 | Op::LedGet
                 | Op::MacroRead(..)
                 | Op::RumbleTest { .. }
+                | Op::RumbleHold { .. }
         )
     }
 }
@@ -241,6 +248,10 @@ pub fn parse(args: &[String]) -> Result<Option<Op>, OpError> {
                 return Err(OpError::bad_args(format!("ms must be 1..{MAX_RUMBLE_MS}")));
             }
             Op::RumbleTest { left: num_arg("left (0-255)", a[2])?, right: num_arg("right (0-255)", a[3])?, ms }
+        }
+        ["rumble", "hold", ..] => {
+            arity(4)?;
+            Op::RumbleHold { left: num_arg("left (0-255)", a[2])?, right: num_arg("right (0-255)", a[3])? }
         }
         ["calibrate", "start", ..] => {
             arity(3)?;
@@ -709,6 +720,10 @@ pub fn run(op: &Op, known: Option<&Config>, t: &mut dyn Transport, sink: &mut Si
             std::thread::sleep(Duration::from_millis(*ms));
             t.send(&commands::rumble_report(0, 0))?;
             Ok(Outcome { result: json!({"left": left, "right": right, "ms": ms}), ..Outcome::default() })
+        }
+        Op::RumbleHold { left, right } => {
+            t.send(&commands::rumble_report(*left, *right))?;
+            Ok(Outcome { result: json!({"left": left, "right": right}), ..Outcome::default() })
         }
         Op::CalibrateStart(target) => {
             calibrate::start(t, *target, sink, calibrate::START_WAIT, calibrate::PROGRESS_EVERY)

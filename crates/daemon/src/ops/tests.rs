@@ -482,6 +482,7 @@ fn parse_accepts_the_contract_shapes_and_rejects_bad_ones() {
         parse(&args(&["rumble", "test", "1", "2", "300"])).unwrap(),
         Some(Op::RumbleTest { left: 1, right: 2, ms: 300 })
     );
+    assert_eq!(parse(&args(&["rumble", "hold", "255", "0"])).unwrap(), Some(Op::RumbleHold { left: 255, right: 0 }));
     assert_eq!(parse(&args(&["status"])).unwrap(), None);
     for bad in [
         vec!["profile", "get", "3"],
@@ -491,6 +492,8 @@ fn parse_accepts_the_contract_shapes_and_rejects_bad_ones() {
         vec!["settings", "led", "rainbow"],
         vec!["rumble", "test", "256", "0", "100"],
         vec!["rumble", "test", "1", "1", "0"],
+        vec!["rumble", "hold", "256", "0"],
+        vec!["rumble", "hold", "1", "1", "100"],
         vec!["rumble", "test", "1", "1", "999999"],
         vec!["macro", "read", "0", "4"],
         vec!["macro", "delete", "0", "4"],

@@ -109,9 +109,9 @@ of slot, rumble, sticks, triggers, special, button map, macros and X-input vibra
 motion and LED as the app does; `led set` also returns `verified`; `macro read` returns name, trigger,
 cycles and interval besides `steps`; reads send no `14` bank select (the bank is only known from the
 read itself); `macro upload` executes `profile` then `data` and verifies both (object compare and
-macro read-back); `rumble test` sends `81 04 08` with left in byte 6 and right in byte 7, waits
-`ms`, then sends `0 0`. The firmware runs the motors for a fixed time of its own (about 100, unit
-untested), so a long `ms` may buzz only briefly. [H]
+macro read-back); `rumble test` sends `81 04 08` with left in byte 6 and right in byte 7 (the controller multiplies both with the active profile's rumble record [H from firmware analysis]), waits
+`ms`, then sends `0 0`. The firmware runs the motors for a fixed time of its own (100 ticks of 10 ms,
+about 1 s), so a longer `ms` only waits. [H] `rumble hold` repeats the command instead.
 Errors: `bad_args` for index/name/step-count violations, `device_error` for missing acks (timeout)
 or a read-back that differs from what was written.
 

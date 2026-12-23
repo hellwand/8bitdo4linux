@@ -127,7 +127,7 @@ fn bad_arguments_are_refused_like_the_contract_says() {
     assert_eq!(s.code(c::settings_set(2, &model::name_patch("x"))), "bad_args"); // empty slot
     assert_eq!(s.code(c::settings_set(0, &model::name_patch("this name is much too long"))), "bad_args");
     assert_eq!(s.code(vec!["settings".into(), "led".into(), "rainbow".into()]), "bad_args");
-    assert_eq!(s.code(c::rumble_test(1, 2, 0)), "bad_args");
+    assert_eq!(s.code(vec!["rumble".into(), "hold".into(), "300".into(), "0".into()]), "bad_args");
     assert_eq!(s.code(vec!["rumble".into(), "test".into(), "300".into(), "1".into(), "10".into()]), "bad_args");
     assert_eq!(s.code(vec!["nothing".into()]), "unknown_command");
     assert_eq!(s.code(c::with_device(c::profile_list(), Some("NOPE"))), "no_device");
@@ -146,7 +146,7 @@ fn copy_delete_and_rumble() {
     let l = c::parse_profile_list(&s.ok(c::profile_list())).unwrap();
     assert!(!l.slots[2].valid);
     assert_eq!(l.slots[2].name, None);
-    s.ok(c::rumble_test(128, 128, 500));
+    s.ok(c::rumble_hold(128, 0));
 }
 
 #[test]

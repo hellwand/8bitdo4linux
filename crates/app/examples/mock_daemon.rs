@@ -18,6 +18,8 @@
 //! calibration wizard), MOCK_SWITCH_EVERY=s switches the active profile to the next saved one every s seconds while a
 //! client watches, like the controller's profile button (the daemon notices it by polling),
 //! MOCK_VERSION=v reports another daemon version than the app's.
+//! For tests only: `["mock","input","<input event JSON>"]` streams that instead of the synthetic input,
+//! `["mock","rumble"]` returns the strengths of all `rumble hold` so far.
 
 use eightbitdo_proto::macros::{MAX_STEPS, MacroUpload};
 use eightbitdo_proto::plan::{self, Diff};
@@ -47,6 +49,9 @@ pub struct Mock {
     pub macro_steps: HashMap<(usize, usize), Value>,
     /// Calibration session: target and start (unix seconds).
     pub calibration: Option<(String, u64)>,
+    /// Set by `mock input`.
+    pub input: Option<Value>,
+    pub holds: Vec<[u8; 2]>,
 }
 
 const DEVICE_ID: &str = "A1B2C3D4E5";
@@ -92,7 +97,15 @@ impl Default for Mock {
 
 impl Mock {
     pub fn new() -> Mock {
-        Mock { config: fixture(), led: LedEffect::Hotwheel, macro_steps: HashMap::new(), calibration: None, rev: 1 }
+        Mock {
+            config: fixture(),
+            led: LedEffect::Hotwheel,
+            macro_steps: HashMap::new(),
+            calibration: None,
+            rev: 1,
+            input: None,
+            holds: vec![],
+        }
     }
 
     fn slot_index(s: &str) -> Result<usize, Fail> {
@@ -493,6 +506,17 @@ impl Mock {
                 std::thread::sleep(Duration::from_millis(u64::from(ms.min(600))));
                 Ok(json!({"left": l, "right": r, "ms": ms}))
             }
+            ["rumble", "hold", l, r] => {
+                let l: u8 = l.parse().map_err(|_| bad("left strength must be 0..255"))?;
+                let r: u8 = r.parse().map_err(|_| bad("right strength must be 0..255"))?;
+                self.holds.push([l, r]);
+                Ok(json!({"left": l, "right": r}))
+            }
+            ["mock", "input", event] => {
+                self.input = Some(serde_json::from_str(event).map_err(|e| bad(e.to_string()))?);
+                Ok(json!({}))
+            }
+            ["mock", "rumble"] => Ok(json!({"holds": self.holds})),
             ["profile" | "settings" | "macro" | "rumble" | "calibrate" | "reset", ..] => {
                 Err(bad(format!("bad arguments for {:?}", a)))
             }
@@ -603,15 +627,17 @@ pub fn input_event(t: f64) -> Value {
         "buttons": if t.fract() < 0.2 { json!(["A"]) } else { json!([]) }, "ms": (t * 1000.0) as u64})
 }
 
-/// Streams [`input_event`] to `out` until `stop` is set or the client is gone.
-fn spawn_input(mut out: UnixStream) -> Arc<std::sync::atomic::AtomicBool> {
+/// Streams [`input_event`] (or what `mock input` set) to `out` until `stop` is set or the client is gone.
+fn spawn_input(mut out: UnixStream, shared: Arc<Mutex<Shared>>) -> Arc<std::sync::atomic::AtomicBool> {
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let flag = stop.clone();
     std::thread::spawn(move || {
         let t0 = Instant::now();
-        while !flag.load(std::sync::atomic::Ordering::Relaxed)
-            && send(&mut out, &input_event(t0.elapsed().as_secs_f64() + 2.0))
-        {
+        while !flag.load(std::sync::atomic::Ordering::Relaxed) {
+            let set = shared.lock().unwrap().mock.input.clone();
+            if !send(&mut out, &set.unwrap_or_else(|| input_event(t0.elapsed().as_secs_f64() + 2.0))) {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(33));
         }
     });
@@ -675,7 +701,7 @@ fn serve(stream: UnixStream, shared: Arc<Mutex<Shared>>) {
                     _ => json!({"id": id, "ok": false, "error": "usage: input watch|unwatch", "code": "bad_args"}),
                 };
                 if send(&mut out, &reply) && start {
-                    input = Some(spawn_input(out.try_clone().expect("clone")));
+                    input = Some(spawn_input(out.try_clone().expect("clone"), shared.clone()));
                 }
             }
             _ => {

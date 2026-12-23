@@ -357,6 +357,8 @@ pub struct Ctl {
     /// What the pages without a slot (Lighting, Motion) read: the records are global on the
     /// controller, so any valid slot has them; the factory default when no slot is set up.
     pub global: RefCell<Option<Slot>>,
+    /// What the slots hold, as last read or written; `None` for one that cannot be read.
+    saved: RefCell<Vec<Option<Slot>>>,
     pub led: RefCell<Option<LedEffect>>,
     /// The interactive illustration of the Buttons page (used by the screenshot helper).
     /// Every front-view picture of this device; they show the active profile's LED.
@@ -616,7 +618,20 @@ impl Ctl {
         if self.global_slot() == self.slot.get() {
             self.global.borrow_mut().clone_from(&new.0);
         }
+        if let Some(s) = self.saved.borrow_mut().get_mut(self.slot.get()) {
+            s.clone_from(&new.0);
+        }
         self.show(new);
+    }
+
+    /// The profile the controller runs; `None` if it runs none. Also right after a switch on the
+    /// controller, when `global` still waits for unsaved edits.
+    pub fn active_slot(&self) -> Option<Slot> {
+        let list = self.list.borrow();
+        let l = list.as_ref()?;
+        let i = usize::from(l.cur_slot);
+        l.slots.get(i).filter(|s| s.valid)?;
+        self.saved.borrow().get(i)?.clone()
     }
 
     fn shown(&self) -> Shown {
@@ -669,6 +684,7 @@ impl Ctl {
                     Some(Ok(Some(s))) => Ok(s.clone()),
                     _ => Ok(model::default_slot(i)),
                 };
+                *ctl.saved.borrow_mut() = (0..slots.len()).map(|i| get(i).ok()).collect();
                 let (own, global) = match (get(ctl.slot.get()), get(ctl.global_slot())) {
                     (Ok(o), Ok(g)) => (o, g),
                     (Err(m), _) | (_, Err(m)) => {
@@ -1433,6 +1449,7 @@ impl DeviceView {
             list: RefCell::new(None),
             profile: RefCell::new(None),
             global: RefCell::new(None),
+            saved: RefCell::default(),
             led: RefCell::new(None),
             arts: RefCell::new(Vec::new()),
             buttons_art: RefCell::new(None),

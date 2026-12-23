@@ -12,7 +12,7 @@ Configure 8BitDo controllers on Linux, without the vendor's Windows software. Fi
   you need it; import and export them as files.
 - **Lighting:** the stick ring effect, its colors on color wheels, brightness, Fire Ring speed, and
   each of the 24 lights for the Custom effect.
-- **Controller settings:** motion control, a vibration test, guided stick and trigger
+- **Controller settings:** motion control, a vibration test per motor from the controller, guided stick and trigger
   calibration and a reset to defaults (page Maintenance in the app).
 - **Desktop app** (GTK4/libadwaita), a **command line** and a documented **socket** for your own tools.
 
@@ -124,7 +124,8 @@ the controller. Settings pages are edited locally and written with **Apply** (or
 **Revert**); a dot in the sidebar marks unsaved changes. A slot that was never written is edited
 from the factory defaults and created ("Profile N") by its first Apply. The lighting
 effect belongs to the controller, everything else to each profile. The Lighting page saves each change
-right away, like the vendor app. The profile library on the Profiles page keeps profiles in
+right away, like the vendor app. On the Vibration page the motors run at the sliders' levels while you hold LT
+(left), RT (right) or A (both), without saving. The profile library on the Profiles page keeps profiles in
 `~/.local/share/8bitdo4linux/profiles` (one JSON file each, the format of `profile get --json`;
 macros are not kept). The controller picture (front, back and top view; artwork and
 generator in `crates/app/data/art`) lights the profile LEDs as the controller does (profile 2: LEDs 1 and 2).

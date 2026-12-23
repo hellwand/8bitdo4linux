@@ -109,9 +109,9 @@ pub fn macro_read(slot: usize, index: usize) -> Args {
     vec!["macro".into(), "read".into(), slot.to_string(), index.to_string()]
 }
 
-/// `["rumble","test","<left>","<right>","<ms>"]`, motor strength 0..255.
-pub fn rumble_test(left: u8, right: u8, ms: u32) -> Args {
-    vec!["rumble".into(), "test".into(), left.to_string(), right.to_string(), ms.to_string()]
+/// `["rumble","hold","<left>","<right>"]`, motor strength 0..255: runs until it is not repeated any more.
+pub fn rumble_hold(left: u8, right: u8) -> Args {
+    vec!["rumble".into(), "hold".into(), left.to_string(), right.to_string()]
 }
 
 /// Factory reset of profiles, macros, motion and lighting (not the stick calibration).
@@ -311,7 +311,7 @@ mod tests {
         assert_eq!(profile_delete(1), ["profile", "delete", "1"]);
         assert_eq!(led_get(), ["settings", "led", "get"]);
         assert_eq!(macro_read(0, 3), ["macro", "read", "0", "3"]);
-        assert_eq!(rumble_test(128, 128, 500), ["rumble", "test", "128", "128", "500"]);
+        assert_eq!(rumble_hold(255, 0), ["rumble", "hold", "255", "0"]);
     }
 
     #[test]

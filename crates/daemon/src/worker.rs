@@ -29,7 +29,7 @@ use crate::ops::{self, HidrawTransport, Op, OpError, Outcome, Transport};
 use crate::smooth::median;
 use crate::state::{CalibrationState, Connection, DeviceState, PROTOCOL, ProfilesSummary, State};
 use crate::uhid::UhidBattery;
-use eightbitdo_proto::commands::CalTarget;
+use eightbitdo_proto::commands::{CalTarget, rumble_report};
 use eightbitdo_proto::profile::Config;
 
 /// Reads per sample, spacing between them, and spacing between samples.
@@ -63,6 +63,9 @@ const ACTIVE_POLL: Duration = Duration::from_secs(3);
 const ACTIVE_POLL_BACKOFF: Duration = Duration::from_secs(60);
 /// A calibration session ends without saving if no `calibrate save` arrives within this time.
 const CALIBRATION_TIMEOUT: Duration = Duration::from_secs(120);
+/// `rumble hold` runs the motors this long unless it is repeated: a client that crashes or loses its
+/// connection must not leave them running. Below the controller's own limit (about 1 s per command).
+const RUMBLE_HOLD: Duration = Duration::from_millis(700);
 
 /// An open calibration session of one controller (the chip itself has no notion of it).
 #[derive(Debug, Clone, Copy)]
@@ -158,6 +161,8 @@ struct Dev {
     next_poll: Instant,
     /// Open calibration session: no battery queries, other commands refused.
     calibration: Option<Calibration>,
+    /// The motors run because of a `rumble hold`: stop them at this instant.
+    rumble_until: Option<Instant>,
 }
 
 impl Dev {
@@ -188,6 +193,7 @@ impl Dev {
             image: None,
             next_poll: ready_at,
             calibration: None,
+            rumble_until: None,
         }
     }
 
@@ -281,6 +287,9 @@ impl Dev {
                 Ok(o) if !o.changed || matches!(op, Op::LedSet(_) | Op::ProfileActivate { .. }) => known,
                 _ => None,
             };
+            if let (Op::RumbleHold { left, right }, Ok(_)) = (op, &out) {
+                d.rumble_until = (*left > 0 || *right > 0).then(|| Instant::now() + RUMBLE_HOLD);
+            }
             // A failed write may still have changed the device; make watchers look again. A failed
             // read has not: they would read again, fail again and never stop.
             match &out {
@@ -296,6 +305,15 @@ impl Dev {
                 o.result
             })
         })
+    }
+
+    /// Ends a `rumble hold`.
+    fn stop_rumble(&mut self, t: &mut dyn Transport) {
+        if self.rumble_until.take().is_some()
+            && let Err(e) = t.send(&rumble_report(0, 0))
+        {
+            eprintln!("8bitdo4linux: {}: stopping the motors failed: {e}", self.id);
+        }
     }
 
     /// During a calibration session only `save` and `abort` are allowed.
@@ -418,6 +436,7 @@ impl Worker {
             self.drain_netlink();
             self.rescan_if_due();
             self.expire_calibrations();
+            self.stop_rumble_due();
             self.sample_due();
             self.poll_due();
             self.finish_refreshes();
@@ -440,6 +459,7 @@ impl Worker {
                     .filter(|d| watched && d.profiles.is_some() && d.calibration.is_none())
                     .map(|d| d.next_poll.max(d.ready_at)),
             )
+            .chain(self.devs.values().filter_map(|d| d.rumble_until))
             .chain(self.rescan_at)
             .chain(std::iter::once(self.next_full_rescan))
             .min()
@@ -534,6 +554,10 @@ impl Worker {
         let file = hidraw::open(&d.node).map_err(|e| OpError::device(format!("open {}: {e}", d.node.display())))?;
         let mut t = HidrawTransport(file);
         let mut op = job.op.clone();
+        // Not into a write or a calibration.
+        if !matches!(op, Op::RumbleHold { .. }) {
+            d.stop_rumble(&mut t);
+        }
         if let Op::CalibrateSave(target) = &mut op {
             let c =
                 d.calibration.ok_or_else(|| OpError::bad_args("no calibration in progress; use calibrate start"))?;
@@ -632,6 +656,16 @@ impl Worker {
         self.devs.values_mut().for_each(|d| {
             d.expire_calibration(now);
         });
+    }
+
+    fn stop_rumble_due(&mut self) {
+        let now = Instant::now();
+        for d in self.devs.values_mut().filter(|d| d.rumble_until.is_some_and(|t| t <= now)) {
+            match hidraw::open(&d.node) {
+                Ok(file) => d.stop_rumble(&mut HidrawTransport(file)),
+                Err(_) => d.rumble_until = None, // the controller is gone, and stops by itself
+            }
+        }
     }
 
     fn sample_due(&mut self) {
@@ -872,6 +906,45 @@ mod tests {
         assert!(d.image.is_none());
     }
 
+    /// Why: an app that crashes while a motor runs sends no stop. The worker has to wake up in time
+    /// to do it, before the controller's own limit, and only once.
+    #[test]
+    fn a_hold_that_is_not_repeated_is_stopped() {
+        struct Sent(Vec<[u8; 64]>);
+        impl Transport for Sent {
+            fn send(&mut self, r: &[u8; 64]) -> std::io::Result<()> {
+                self.0.push(*r);
+                Ok(())
+            }
+            fn recv(&mut self, _: Duration) -> std::io::Result<Option<Vec<u8>>> {
+                Ok(None)
+            }
+        }
+        let mut t = Sent(Vec::new());
+        let mut d = test_dev();
+        let mut hold = |d: &mut Dev, left, right| {
+            d.run_op(&Op::RumbleHold { left, right }, &mut t, &mut |_, _, _| {}).unwrap();
+        };
+        hold(&mut d, 0, 9);
+        let first = d.rumble_until.expect("a deadline");
+        assert!(first <= Instant::now() + Duration::from_secs(1));
+        std::thread::sleep(Duration::from_millis(5));
+        hold(&mut d, 0, 9);
+        assert!(d.rumble_until.unwrap() > first, "repeating it goes on");
+        hold(&mut d, 0, 0);
+        assert!(d.rumble_until.is_none(), "stopped by the client");
+        hold(&mut d, 3, 0);
+        let mut w = test_worker();
+        let deadline = d.rumble_until;
+        w.devs.insert("X".into(), d);
+        assert!(w.next_deadline() <= deadline, "the worker wakes up for it");
+        let d = w.devs.get_mut("X").unwrap();
+        t.0.clear();
+        d.stop_rumble(&mut t);
+        d.stop_rumble(&mut t);
+        assert_eq!(t.0, [rumble_report(0, 0)]);
+    }
+
     /// Why: clients read again when the revision rises. If a failed read raised it, each attempt on
     /// a stuck dongle would start the next one.
     #[test]
@@ -949,7 +1022,8 @@ mod tests {
     #[test]
     fn calibration_session_refuses_everything_but_save_and_abort() {
         let d = calibrating_dev();
-        for op in [Op::ProfileList, Op::LedGet, Op::CalibrateStart(CalTarget::Sticks), Op::Reset] {
+        let hold = Op::RumbleHold { left: 1, right: 1 };
+        for op in [Op::ProfileList, Op::LedGet, Op::CalibrateStart(CalTarget::Sticks), Op::Reset, hold] {
             assert_eq!(d.gate(&op).unwrap_err().code, "device_busy", "{op:?}");
         }
         assert!(d.gate(&Op::CalibrateSave(None)).is_ok() && d.gate(&Op::CalibrateAbort).is_ok());
