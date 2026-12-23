@@ -12,3 +12,4 @@ pub mod menu;
 pub mod model;
 pub mod pages;
 pub mod ui;
+pub mod wheel;

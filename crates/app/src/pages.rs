@@ -318,11 +318,6 @@ fn track_combo(row: &adw::ComboRow, factory: u32) {
     row.connect_selected_notify(move |r| mark.show(r.selected() != factory));
 }
 
-fn rgb8(c: &gtk::gdk::RGBA) -> (u8, u8, u8) {
-    let to8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    (to8(c.red()), to8(c.green()), to8(c.blue()))
-}
-
 fn set_combo_by_value<T: PartialEq + Copy>(row: &adw::ComboRow, list: &[(T, &str)], v: T) {
     let idx = list.iter().position(|(c, _)| *c == v).unwrap_or(0);
     row.set_selected(idx as u32);
@@ -926,32 +921,28 @@ fn vibration(ctl: &Rc<Ctl>) -> gtk::Widget {
 // ---------------------------------------------------------------------------------------------
 // Lighting
 
-fn rgba(rgb: (u8, u8, u8)) -> gtk::gdk::RGBA {
-    gtk::gdk::RGBA::new(f32::from(rgb.0) / 255.0, f32::from(rgb.1) / 255.0, f32::from(rgb.2) / 255.0, 1.0)
-}
-
-/// A row with a colour button and the orange factory mark.
+/// A row with a colour wheel button and the orange factory mark.
 fn colour_row(
     page: &Rc<EditPage>,
     title: &str,
     subtitle: &str,
     factory: (u8, u8, u8),
-) -> (adw::ActionRow, gtk::ColorDialogButton) {
-    let btn = gtk::ColorDialogButton::new(Some(gtk::ColorDialog::builder().with_alpha(false).build()));
-    btn.set_valign(gtk::Align::Center);
-    btn.update_property(&[gtk::accessible::Property::Label(title)]);
+) -> (adw::ActionRow, Rc<crate::wheel::ColourPick>) {
+    let pick = crate::wheel::ColourPick::new(title);
     let row = plain_row(title, subtitle);
-    row.add_suffix(&btn);
-    row.set_activatable_widget(Some(&btn));
+    row.add_suffix(&pick.button);
+    row.set_activatable_widget(Some(&pick.button));
     let mark = FactoryMark::on(&row, true);
-    let b = btn.clone();
-    mark.button.connect_clicked(move |_| b.set_rgba(&rgba(factory)));
+    let pk = pick.clone();
+    mark.button.connect_clicked(move |_| pk.set(factory, true));
     let p = page.clone();
-    btn.connect_rgba_notify(move |c| {
-        mark.show(rgb8(&c.rgba()) != factory);
-        p.mark();
+    pick.connect_set(move |c, user| {
+        mark.show(c != factory);
+        if user {
+            p.mark();
+        }
     });
-    (row, btn)
+    (row, pick)
 }
 
 fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
@@ -999,36 +990,11 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     rings_box.append(&ring_labels);
     let custom = group("Lights", "Click a light to select it; Ctrl+click adds more.");
     custom.add(&rings_box);
-    let sel_btn = gtk::ColorDialogButton::new(Some(gtk::ColorDialog::builder().with_alpha(false).build()));
-    sel_btn.set_valign(gtk::Align::Center);
-    sel_btn.update_property(&[gtk::accessible::Property::Label("Color of the selected lights")]);
+    let sel_btn = crate::wheel::ColourPick::new("Color of the selected lights");
     let sel_row = plain_row("Color of the selected lights", "Select one or more lights first.");
     let all = gtk::Button::builder().label("Select all").valign(gtk::Align::Center).build();
     sel_row.add_suffix(&all);
-    sel_row.add_suffix(&sel_btn);
-    // The vendor app's presets: pure LED colours (screen palettes mix in other channels, which
-    // the lights show as pale tints).
-    let presets = plain_row("Pure colors", "For the selected lights; darker with Brightness.");
-    let swatches = gtk::Box::builder().spacing(4).valign(gtk::Align::Center).build();
-    for (rgb, name) in model::LED_PRESETS {
-        let dot = gtk::DrawingArea::builder().content_width(18).content_height(18).build();
-        dot.set_draw_func(move |_, cr, w, h| {
-            let (w, h) = (f64::from(w), f64::from(h));
-            cr.arc(w / 2.0, h / 2.0, w.min(h) / 2.0, 0.0, 2.0 * std::f64::consts::PI);
-            cr.set_source_rgb(f64::from(rgb.0) / 255.0, f64::from(rgb.1) / 255.0, f64::from(rgb.2) / 255.0);
-            let _ = cr.fill();
-        });
-        let b = gtk::Button::builder().child(&dot).css_classes(["flat", "circular"]).tooltip_text(name).build();
-        b.update_property(&[gtk::accessible::Property::Label(name)]);
-        let (r, p) = (rings.clone(), page.clone());
-        b.connect_clicked(move |_| {
-            if r.paint(rgb) {
-                p.mark();
-            }
-        });
-        swatches.append(&b);
-    }
-    presets.add_suffix(&swatches);
+    sel_row.add_suffix(&sel_btn.button);
     let sync = switch_row("Sync left and right", "A light colors the same place on the other ring too.");
     let copy_row = plain_row("Copy one ring to the other", "");
     let l2r = gtk::Button::builder().label("Left → right").valign(gtk::Align::Center).build();
@@ -1037,32 +1003,25 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     copy_row.add_suffix(&r2l);
     let tools = adw::PreferencesGroup::new();
     tools.add(&sel_row);
-    tools.add(&presets);
     tools.add(&sync);
     tools.add(&copy_row);
-    // The selection colour button paints only when the user picks a colour, not when it follows
-    // the selection.
-    let following = Rc::new(Cell::new(false));
     {
-        let (r, b, f, row, sw) = (rings.clone(), sel_btn.clone(), following.clone(), sel_row.clone(), swatches.clone());
+        let (r, b, row) = (rings.clone(), sel_btn.clone(), sel_row.clone());
         let update = move || {
             let any = r.any_selected();
-            b.set_sensitive(any);
-            sw.set_sensitive(any);
+            b.button.set_sensitive(any);
             row.set_subtitle(if any { "" } else { "Select one or more lights first." });
             if let Some(c) = r.selected_colour() {
-                f.set(true);
-                b.set_rgba(&rgba(c));
-                f.set(false);
+                b.set(c, false);
             }
         };
         update();
         rings.connect_selected(update);
     }
     {
-        let (r, p, f) = (rings.clone(), page.clone(), following.clone());
-        sel_btn.connect_rgba_notify(move |b| {
-            if !f.get() && r.paint(rgb8(&b.rgba())) {
+        let (r, p) = (rings.clone(), page.clone());
+        sel_btn.connect_set(move |c, user| {
+            if user && r.paint(c) {
                 p.mark();
             }
         });
@@ -1129,10 +1088,10 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
                 let v = dim.brightness().max(1);
                 let l = dim.scaled(255, v);
                 br1.set(f64::from(v));
-                db1.set_rgba(&rgba(l.dynamic.0));
-                dbb1.set_rgba(&rgba(l.dynamic.1));
-                hb1.set_rgba(&rgba(l.hotwheel.0));
-                hbb1.set_rgba(&rgba(l.hotwheel.1));
+                db1.set(l.dynamic.0, false);
+                dbb1.set(l.dynamic.1, false);
+                hb1.set(l.hotwheel.0, false);
+                hbb1.set(l.hotwheel.1, false);
                 sp1.set(f64::from(l.speed.clamp(1, 15)));
                 rg1.set_colours(l.single);
             }
@@ -1141,8 +1100,8 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
         move |_| {
             let eff = model::LED_CHOICES.get(e2.selected() as usize).map_or(LedEffect::Off, |(e, _, _)| *e);
             let l = model::Lighting {
-                dynamic: (rgb8(&db2.rgba()), rgb8(&dbb2.rgba())),
-                hotwheel: (rgb8(&hb2.rgba()), rgb8(&hbb2.rgba())),
+                dynamic: (db2.rgb(), dbb2.rgb()),
+                hotwheel: (hb2.rgb(), hbb2.rgb()),
                 speed: sp2.get(),
                 single: rg2.colours(),
             }
