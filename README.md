@@ -162,6 +162,10 @@ Any number of macros can be kept under "Macros on this computer", as `.ini` file
 that are only on this computer, also without a controller. Add one to a profile there, or choose it for a button
 on the Buttons page: Apply then copies it into the profile, if one of the four places is free.
 
+The app does not update the controller's firmware. 8BitDo's own page <https://web.8bitdo.com> can do that
+on Linux too: open it in a Chromium-based browser and connect the controller with the cable. Use it for the
+firmware only. We tried this once with the Ultimate 2 Wireless.
+
 To try it without hardware or root, run the mock daemon, which keeps a profile set in memory:
 
 ```
