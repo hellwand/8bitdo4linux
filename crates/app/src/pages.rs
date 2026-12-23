@@ -1002,7 +1002,8 @@ fn wheel_pair(
     outer.append(&card);
     outer.append(&bright_bar(adj, factory_v));
     let picks = [0, 1].map(|k| {
-        let pick = crate::wheel::ColourPick::new(names[k]);
+        let p = page.clone();
+        let pick = crate::wheel::ColourPick::new(names[k], move || p.live());
         let col = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_top(8).build();
         let head = gtk::CenterBox::new();
         head.set_center_widget(Some(&gtk::Label::builder().label(names[k]).css_classes(["heading"]).build()));
@@ -1117,7 +1118,8 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     let custom = group("Lights", "Click a light to select it; Ctrl+click adds more.");
     custom.add(&rings_box);
     let sel_g = group("Color of the selected lights", "Select one or more lights first.");
-    let sel_btn = crate::wheel::ColourPick::new("Color of the selected lights");
+    let p = page.clone();
+    let sel_btn = crate::wheel::ColourPick::new("Color of the selected lights", move || p.live());
     sel_btn.panel.add_css_class("card");
     sel_btn.panel.append(&bright_bar(&adj, factory.brightness()));
     sel_g.add(&sel_btn.panel);

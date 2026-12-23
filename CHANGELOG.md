@@ -28,9 +28,9 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Changed
 
-- Lighting: colors, brightness and speed reach the controller while you drag, and are saved to its flash
-  memory once, a few seconds after the last change or when you close the app, instead of after every
-  change. The status bar says when they are saved (#79).
+- Lighting: colors, brightness and speed reach the controller while you drag, also in the color wheels,
+  and are saved to its flash memory once, a few seconds after the last change or when you close the app,
+  instead of after every change. The status bar says when they are saved (#79).
 - Stopping the daemon saves such changes first.
 - Saving a setting and opening a controller are faster: the app and the daemon no longer read the whole
   configuration several times. What was saved is still read back and compared (#78).

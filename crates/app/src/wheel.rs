@@ -56,15 +56,17 @@ pub struct ColourPick {
     pub panel: gtk::Box,
     wheel: gtk::DrawingArea,
     rgb: Cell<Rgb>,
-    /// Shown while dragging, committed on release.
+    /// Shown while dragging; the colour of the last movement is always reported on release.
     preview: Cell<Option<Rgb>>,
     drag_start: Cell<(f64, f64)>,
     /// Called on every change; `true` when the user made it.
     on_set: RefCell<Option<SetHook>>,
+    /// Whether to report every movement of a drag too.
+    live: Box<dyn Fn() -> bool>,
 }
 
 impl ColourPick {
-    pub fn new(name: &str) -> Rc<ColourPick> {
+    pub fn new(name: &str, live: impl Fn() -> bool + 'static) -> Rc<ColourPick> {
         let wheel =
             gtk::DrawingArea::builder().content_width(SIZE).content_height(SIZE).halign(gtk::Align::Center).build();
         wheel.update_property(&[gtk::accessible::Property::Label(&format!("{name}: color wheel"))]);
@@ -76,6 +78,7 @@ impl ColourPick {
             preview: Cell::new(None),
             drag_start: Cell::new((0.0, 0.0)),
             on_set: RefCell::new(None),
+            live: Box::new(live),
         });
 
         let image = wheel_image();
@@ -169,8 +172,12 @@ impl ColourPick {
         let (dx, dy) = (x - c, y - c);
         let s = (dx.hypot(dy) / c).min(1.0);
         let h = (dy.atan2(dx) / (2.0 * PI)).rem_euclid(1.0);
-        self.preview.set(Some(hs_to_rgb(h, s)));
+        let rgb = hs_to_rgb(h, s);
+        self.preview.set(Some(rgb));
         self.wheel.queue_draw();
+        if (self.live)() && rgb != self.rgb.get() {
+            self.set(rgb, true);
+        }
     }
 
     /// Sets the colour; `user` tells the change hook whether the user made the change.

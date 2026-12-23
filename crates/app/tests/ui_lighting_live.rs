@@ -1,6 +1,7 @@
 //! GTK regression test: the Lighting page saves by itself while you work on it. A save must not take
 //! the focus or lock the page (that ended every drag), and a change made during a save must reach
-//! the controller too. All of it wears the flash once, and the page says when it is saved.
+//! the controller too. All of it wears the flash once, and the page says when it is saved. The
+//! controller follows a drag while it lasts, except with a daemon that saves every change at once.
 //!
 //! Needs a display and the mock daemon; run it like `ui_unplug`.
 
@@ -31,6 +32,24 @@ fn find_scale(w: &gtk::Widget) -> Option<gtk::Scale> {
     while let Some(w) = c {
         if let Some(s) = find_scale(&w) {
             return Some(s);
+        }
+        c = w.next_sibling();
+    }
+    None
+}
+
+/// The first colour wheel of the page and its drag gesture, driven here by its own signals.
+fn wheel(w: &gtk::Widget) -> Option<gtk::GestureDrag> {
+    if w.is::<gtk::DrawingArea>() && w.is_mapped() {
+        let all = w.observe_controllers();
+        if let Some(d) = (0..all.n_items()).find_map(|i| all.item(i)?.downcast::<gtk::GestureDrag>().ok()) {
+            return Some(d);
+        }
+    }
+    let mut c = w.first_child();
+    while let Some(w) = c {
+        if let Some(d) = wheel(&w) {
+            return Some(d);
         }
         c = w.next_sibling();
     }
@@ -139,6 +158,30 @@ fn saving_neither_takes_the_focus_nor_drops_later_changes() {
     let stored = get(0);
     assert_ne!(seen["rev"], json!(1), "the test needs events about the saves");
 
+    // A drag that never rests: the controller follows it, and has the last value in the end.
+    let ring = || get(0)["hotwheel"].clone();
+    let drag = |step: &dyn Fn(f64)| {
+        let (mut seen, mut locked) = (vec![ring()], false);
+        for i in 0..200 {
+            step(f64::from(i) / 199.0);
+            pump(10);
+            locked |= !scale.is_sensitive();
+            if i % 10 == 9 && seen.last() != Some(&ring()) {
+                seen.push(ring());
+            }
+        }
+        (seen.len() - 1, locked)
+    };
+    let gesture = wheel(win.upcast_ref()).expect("a wheel");
+    let at = |dx: f64| gesture.emit_by_name::<()>("drag-update", &[&dx, &0.0]);
+    gesture.emit_by_name::<()>("drag-begin", &[&82.0, &82.0]);
+    let by_wheel = drag(&|f| at(-80.0 * f));
+    gesture.emit_by_name::<()>("drag-end", &[&-80.0, &0.0]);
+    let by_slider = drag(&|f| scale.set_value(200.0 - (100.0 * f).round()));
+    pump(1000);
+    let shown = eightbitdo4linux_app::model::Lighting::of(&serde_json::from_value(get(0)).unwrap());
+    let (dragged, end) = (shown.scaled(255, shown.brightness()).hotwheel.0, shown.brightness());
+
     // The link changes before the commit, so quickly that the window never sees the controller gone:
     // the daemon starts over without a summary. That change is lost, not saved.
     scale.set_value(60.0);
@@ -159,6 +202,35 @@ fn saving_neither_takes_the_focus_nor_drops_later_changes() {
     let (lost, saved) = (says("before the last changes were saved"), says("Saved to the controller."));
     mock.kill().unwrap();
     mock.wait().unwrap();
+
+    // A daemon that saves every change at once gets only the released colour.
+    let mut mock = Command::new(std::env::var("MOCK").unwrap()).env("MOCK_NO_LIVE", "1").spawn().unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    let state = client::request(&path, 1, &["status".into()], &mut |_| {}).unwrap();
+    let dev = serde_json::from_value(state["devices"][0].clone()).unwrap();
+    let old = DeviceView::new(&win, path.clone(), &dev, false);
+    let nav = adw::NavigationView::new();
+    nav.push(&old.nav_page);
+    win.set_content(Some(&nav));
+    old.show("lighting");
+    pump(2000);
+    let gesture = wheel(old.nav_page.upcast_ref()).expect("a wheel");
+    let first = ring();
+    gesture.emit_by_name::<()>("drag-begin", &[&82.0, &82.0]);
+    gesture.emit_by_name::<()>("drag-update", &[&-80.0, &0.0]);
+    pump(1500);
+    let held = ring() == first;
+    gesture.emit_by_name::<()>("drag-end", &[&-80.0, &0.0]);
+    pump(1500);
+    let released = ring() != first;
+    mock.kill().unwrap();
+    mock.wait().unwrap();
+    assert_eq!((held, released), (true, true), "an old daemon commits each write: only on release");
+    for (what, (steps, locked)) in [("wheel", by_wheel), ("slider", by_slider)] {
+        assert!(steps >= 3 && !locked, "the controller follows the {what}: {steps} steps, locked: {locked}");
+    }
+    assert!(dragged.0 < 20 && dragged.1 > 235 && dragged.2 > 235, "the last colour arrived: {dragged:?}");
+    assert_eq!(end, 100, "the last brightness arrived");
     assert!(lost && !saved, "a lost change is called saved: {lost} {saved}");
     assert!(kept, "the slider lost the focus or was locked");
     assert_eq!(saves, 2, "one write per change and no reading in between");

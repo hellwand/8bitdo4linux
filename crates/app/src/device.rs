@@ -175,7 +175,8 @@ pub struct EditPage {
 /// The link went away while the controller showed settings that it had not saved.
 pub const FORGOTTEN: &str = "Controller disconnected before the last changes were saved. Check them.";
 
-/// Milliseconds from a change to its write while trying things out.
+/// Milliseconds from a change to its write while trying things out. Further changes do not start it
+/// again: the write takes the newest values, and the next one waits for its answer.
 const LIVE_PACE: u64 = 50;
 
 fn shows_apply(dirty: bool, instant: bool, write_failed: bool) -> bool {
@@ -223,6 +224,12 @@ impl EditPage {
         self.instant.get() && !self.write_failed.get()
     }
 
+    /// Can every step of a drag go to the controller? Not if each write is a flash commit, creates the
+    /// profile (which reads everything again and locks the page) or has just failed.
+    pub fn live(&self) -> bool {
+        self.saves_itself() && self.ctl.upgrade().is_some_and(|c| c.live() && c.slot_valid())
+    }
+
     fn cancel_write(&self) {
         if let Some(id) = self.pending.borrow_mut().take() {
             id.remove();
@@ -241,7 +248,7 @@ impl EditPage {
         }
         self.edits.set(self.edits.get().wrapping_add(1));
         if self.instant.get() {
-            if !self.ctl.upgrade().is_some_and(|c| c.live()) {
+            if !self.live() {
                 self.schedule_write(400);
             } else if self.pending.borrow().is_none() {
                 self.schedule_write(LIVE_PACE); // also in the middle of a drag
