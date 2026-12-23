@@ -44,7 +44,7 @@ fn a_click_during_a_quiet_request_counts() {
     app.request(commands::profile_activate(Some(0), false));
     pump(1000);
     delay("1500");
-    let make_active = app.find::<gtk::Button>(|b| b.label().is_some_and(|l| l == "Make Racing active"));
+    let make_active = app.find::<gtk::Button>(|b| b.label().is_some_and(|l| l == "Activate this profile"));
     make_active.expect("the banner").emit_clicked();
     pump(50);
     set("X");

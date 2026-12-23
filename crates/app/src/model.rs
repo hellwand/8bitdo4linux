@@ -281,18 +281,24 @@ pub fn macro_title(index: usize, r: &MacroRecord) -> String {
 /// What "no profile active" is called everywhere: the controller then runs its factory settings.
 pub const NO_PROFILE: &str = "Factory default";
 
+/// The name somebody gave a profile. "Profile 1" is none, in any slot: it only tells where the profile was
+/// set up, and a copy of it in slot 2 would read "Profile 2: Profile 1".
+fn given_name(name: Option<&str>) -> Option<&str> {
+    name.filter(|n| {
+        !n.trim().is_empty() && !(1..=eightbitdo_proto::profile::SLOT_COUNT).any(|i| *n == format!("Profile {i}"))
+    })
+}
+
 /// Only the name of the profile in a slot: "GTA", or "Profile 1" if it has none.
 pub fn slot_name(index: usize, name: Option<&str>) -> String {
-    name.filter(|n| !n.trim().is_empty()).map_or_else(|| format!("Profile {}", index + 1), str::to_owned)
+    given_name(name).map_or_else(|| format!("Profile {}", index + 1), str::to_owned)
 }
 
 /// Name of a profile slot: "Profile 1: GTA", "Profile 3 (empty)" (not set up). One name for an
 /// empty slot, so the lists, dialogs and the status bar agree.
 pub fn slot_title(index: usize, name: Option<&str>, valid: bool) -> String {
-    match (valid, name) {
-        (true, Some(n)) if !n.is_empty() && *n != format!("Profile {}", index + 1) => {
-            format!("Profile {}: {n}", index + 1)
-        }
+    match (valid, given_name(name)) {
+        (true, Some(n)) => format!("Profile {}: {n}", index + 1),
         (true, _) => format!("Profile {}", index + 1),
         (false, _) => format!("Profile {} (empty)", index + 1),
     }
@@ -915,6 +921,10 @@ mod tests {
         assert_eq!(slot_title(1, None, false), "Profile 2 (empty)");
         assert_eq!(slot_title(2, Some(""), true), "Profile 3");
         assert_eq!(slot_title(0, Some("Profile 1"), true), "Profile 1", "no \"Profile 1: Profile 1\"");
+        // A copy in another slot brings the default name along.
+        assert_eq!(slot_title(1, Some("Profile 1"), true), "Profile 2");
+        assert_eq!(slot_name(1, Some("Profile 1")), "Profile 2");
+        assert_eq!(slot_title(1, Some("Profile 10"), true), "Profile 2: Profile 10", "that is a name");
     }
 
     /// The dot says "this is not what the controller ships with": a slider one step off the factory

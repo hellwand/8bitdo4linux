@@ -927,9 +927,12 @@ impl Ctl {
         let (text, button) = match (self.load_error.borrow().as_ref(), other) {
             (Some(e), _) => (e.clone(), "Retry".to_owned()),
             (None, Some(other)) => {
-                let name = self.name();
-                // Also after a failed activation: this says nothing about the reason.
-                (format!("The controller uses {other}. You are editing {name}."), format!("Make {name} active"))
+                // Also after a failed activation: this says nothing about the reason. The name of this
+                // profile is right below; two names in one sentence are easily mixed up.
+                (
+                    format!("This profile is not active. The controller uses {other}."),
+                    "Activate this profile".to_owned(),
+                )
             }
             _ => return self.banner.set_revealed(false),
         };

@@ -27,7 +27,7 @@ fn a_switch_on_the_controller_leaves_the_edited_profile_alone() {
     let edit = app.edit("vibration");
     app.request(commands::profile_activate(Some(1), false));
     pump(1500);
-    assert!(app.shows("The controller uses Profile 2: Racing. You are editing GTA."));
+    assert!(app.shows("This profile is not active. The controller uses Profile 2: Racing."));
     assert_eq!(app.slider("vibration"), edit, "the edit is still there");
     assert!(app.shows("Unsaved changes in GTA: Vibration"));
 
@@ -38,7 +38,7 @@ fn a_switch_on_the_controller_leaves_the_edited_profile_alone() {
 
     // The way back does not need the edits to be saved first.
     let edit = app.edit("sticks");
-    app.click("Make GTA active");
+    app.click("Activate this profile");
     assert_eq!(active(), Some(0));
     assert!(!app.shows("The controller uses"));
     assert_eq!(app.slider("sticks"), edit);

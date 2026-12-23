@@ -100,11 +100,12 @@ All notable changes to this project are documented in this file. The format foll
 - **A save could put the Bluetooth profiles over the ones for 2.4 GHz** with the cable plugged in and the
   switch at BT: the controller keeps both, and only `profile activate --persist` told it which to write.
   Every save does now. Settings not yet saved when the switch is moved are not carried over into the
-  other profiles. Found in the controller's firmware, not seen on a controller (#93).
+  other profiles. Found in the controller's firmware; that the two are kept apart now was checked on a controller (#93).
 - **An interrupted save of a macro could leave its button on missing steps**, which the controller plays as
   all buttons held for minutes. The macro is switched off first and only comes back once its steps were
   read back. If saving breaks off, the button does its normal job and the Macros page shows the macro as incomplete, to
-  write it again or delete it. Found in the controller's firmware, not seen on a controller (#94).
+  write it again or delete it. Found in the controller's firmware; checked by switching a controller off during a
+  save: the button did nothing wrong, and saving again repaired the macro (#94).
 - **`profile set` could put a button on macro steps that are not there**, for example when a profile with macros
   was copied to another slot, or on another macro. The JSON of a profile does not contain the steps. If the macro in
   that place has another number of steps, name, repeats or pause, the profile is refused now, with the way to write
@@ -128,6 +129,8 @@ All notable changes to this project are documented in this file. The format foll
 - Fields for text and numbers kept the focus after a click elsewhere. A click elsewhere or Enter takes
   the value and leaves the field now, Escape brings back the old one (#87).
 - Lighting: the mark on a color wheel was cut off at the edge of the wheel.
+- A profile that was copied to another slot with its default name was listed as "Profile 2: Profile 1". It is
+  "Profile 2" now; names you gave are kept.
 - The message that the controller uses another profile was easy to miss. It has a colored background and
   button now and stays as clear when the window is not in use (#82).
 - Buttons: after pointing at another row, the picture goes back to the selected button (#84).

@@ -81,7 +81,7 @@ zero (the app sends uninitialised 0xCC). Read-request CRCs are computed over the
 
 ## Where macros are stored
 
-From the code of firmware 1.10 [V code], not tried on a controller. The macro commands name a bank, a slot
+From the code of firmware 1.10 [V code], bank 1 not tried on a controller. The macro commands name a bank, a slot
 and an offset. The address is `(slot + 0x18) * 0x4000 + offset` for bank 3 (2.4 GHz), `(slot + 0x1B) * 0x4000 +
 offset` for bank 1 (Bluetooth) and always 0x60000 for any other. Nothing is checked.
 
@@ -138,7 +138,9 @@ rings follow an uncommitted write at once, and it is gone after a power cycle.
 
 ### Two profile stores
 
-From the code of firmware 1.10 [V code], not tried on a controller.
+From the code of firmware 1.10 [V code]. Tried with the cable: with the switch at BT the controller shows other
+profiles than at 2.4G, and a profile saved there with `14 1` was still there after moving the switch to 2.4G and back,
+while the ones for 2.4 GHz stayed as they were. [V] A commit without `14` was not tried.
 
 - There is one working copy and two stores in flash: 0x7A000 for 2.4 GHz (bank 3) and 0x7B000 for Bluetooth
   (bank 1). The switch on the controller decides which one is loaded, not the cable: with the cable plugged in and the
