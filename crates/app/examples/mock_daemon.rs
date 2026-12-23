@@ -24,6 +24,7 @@
 //! MOCK_BT=1 has the switch at BT: macros are refused, everything else works.
 //! For tests only: `["mock","break","n"]` lets n more macro commands through, then one fails; an upload
 //! then leaves the macro incomplete. `["mock","input","<input event JSON>"]` streams that instead of the synthetic input,
+//! `["mock","watching"]` returns how many clients get the input,
 //! `["mock","rumble"]` returns the strengths of all `rumble hold` so far, and which had `--full`,
 //! `["mock","delay","ms"]` makes the next command take that long,
 //! `["mock","tear"]` makes the next `settings set` reach the controller but fail without a commit,
@@ -62,6 +63,8 @@ pub struct Mock {
     pub calibration: Option<(String, u64)>,
     /// Set by `mock input`.
     pub input: Option<Value>,
+    /// Clients that get the input.
+    pub watching: u32,
     pub holds: Vec<[u8; 2]>,
     pub full: Vec<bool>,
     /// Settings not committed yet (`--live`, `--no-commit`), and when to do it.
@@ -137,6 +140,7 @@ impl Mock {
             calibration: None,
             rev: 1,
             input: None,
+            watching: 0,
             holds: vec![],
             full: vec![],
             unsaved: false,
@@ -639,6 +643,7 @@ impl Mock {
                 self.input = Some(serde_json::from_str(event).map_err(|e| bad(e.to_string()))?);
                 Ok(json!({}))
             }
+            ["mock", "watching"] => Ok(json!(self.watching)),
             ["mock", "break", n] => {
                 self.break_after = Some(n.parse().map_err(|_| bad("a number"))?);
                 Ok(json!({}))
@@ -782,6 +787,7 @@ fn spawn_input(mut out: UnixStream, shared: Arc<Mutex<Shared>>) -> Arc<std::sync
     let flag = stop.clone();
     std::thread::spawn(move || {
         let t0 = Instant::now();
+        shared.lock().unwrap().mock.watching += 1;
         while !flag.load(std::sync::atomic::Ordering::Relaxed) {
             let set = shared.lock().unwrap().mock.input.clone();
             if !send(&mut out, &set.unwrap_or_else(|| input_event(t0.elapsed().as_secs_f64() + 2.0))) {
@@ -789,6 +795,7 @@ fn spawn_input(mut out: UnixStream, shared: Arc<Mutex<Shared>>) -> Arc<std::sync
             }
             std::thread::sleep(Duration::from_millis(33));
         }
+        shared.lock().unwrap().mock.watching -= 1;
     });
     stop
 }

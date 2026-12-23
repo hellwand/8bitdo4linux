@@ -135,6 +135,9 @@ pub struct InputSample {
     /// Buttons held down, as bits of a macro step.
     #[serde(default, rename = "buttons", deserialize_with = "button_keys")]
     pub keys: u16,
+    /// Home is held too; macros have no code for it.
+    #[serde(skip)]
+    pub home: bool,
     /// Time of the change in milliseconds, for differences only.
     #[serde(default)]
     pub ms: u64,
@@ -166,7 +169,9 @@ pub fn parse_line(line: &str) -> Result<Frame, String> {
             if obj.get("connected").and_then(Value::as_bool) == Some(false) {
                 return Ok(Frame::Input(None));
             }
-            return InputSample::deserialize(&v).map(|s| Frame::Input(Some(s))).map_err(|e| format!("bad input: {e}"));
+            let mut s = InputSample::deserialize(&v).map_err(|e| format!("bad input: {e}"))?;
+            s.home = obj.get("buttons").and_then(Value::as_array).is_some_and(|b| b.iter().any(|b| b == "Home"));
+            return Ok(Frame::Input(Some(s)));
         }
         return Ok(Frame::OtherEvent(ev.to_owned()));
     }
@@ -546,7 +551,8 @@ mod tests {
         let f = parse_line(
             r#"{"event":"input","device":"A","connected":true,"left":[0.5,-1.0],"right":[0.0,0.012],"lt":0.2,"rt":1.0,"buttons":["A","Home"],"ms":77}"#,
         );
-        let want = InputSample { left: [0.5, -1.0], right: [0.0, 0.012], lt: 0.2, rt: 1.0, keys: 0x2000, ms: 77 };
+        let want =
+            InputSample { left: [0.5, -1.0], right: [0.0, 0.012], lt: 0.2, rt: 1.0, keys: 0x2000, home: true, ms: 77 };
         assert_eq!(f.unwrap(), Frame::Input(Some(want)));
         assert_eq!(parse_line(r#"{"event":"input","device":"A","connected":false}"#).unwrap(), Frame::Input(None));
     }

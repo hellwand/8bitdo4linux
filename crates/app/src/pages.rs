@@ -710,6 +710,21 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
     bin.set_child(Some(&scroll));
     let toggle_set = vec![front.clone(), back.clone(), top.clone()];
     *ctl.buttons_art.borrow_mut() = Some((art.clone(), vec![front, back, top]));
+    // The controller never uses a profile that is only on this computer.
+    if matches!(ctl.target, Target::Slot(_)) {
+        let live = crate::live::Live::new(ctl);
+        let (a, t) = (art.clone(), toggle_set.clone());
+        live.picture(&art, move |b| show_in_art(&a, &t, b));
+        let caption = gtk::Label::builder()
+            .wrap(true)
+            .css_classes(["dim-label", "caption"])
+            .margin_start(12)
+            .margin_end(12)
+            .margin_bottom(12)
+            .build();
+        live.picture_caption(&caption);
+        left.append(&caption);
+    }
 
     // Refresh everything that shows the mapping.
     let refresh_all: Rc<dyn Fn()> = {

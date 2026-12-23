@@ -182,6 +182,30 @@ impl ViewArt {
     }
 }
 
+/// What is held on the controller, as the picture shows it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Pressed {
+    /// Each with how far it is pressed: 1 for a button, up to 1 for a trigger.
+    pub buttons: Vec<(Button, f64)>,
+    /// Where the left and the right stick point (-1..1 per axis, y down); `None` in the middle.
+    pub sticks: [Option<[f64; 2]>; 2],
+}
+
+impl Pressed {
+    /// The inputs that are lit; a stick counts as its button.
+    fn inputs(&self) -> Vec<Button> {
+        let sticks = [Button::L3, Button::R3].into_iter().zip(self.sticks).filter_map(|(b, s)| s.map(|_| b));
+        self.buttons.iter().map(|(b, _)| *b).chain(sticks).collect()
+    }
+}
+
+/// The button to turn the picture to: one that was pressed just now, if `view` shows none of those.
+fn turn_to(before: &Pressed, now: &Pressed, view: &ViewArt) -> Option<Button> {
+    let was = before.inputs();
+    let new: Vec<_> = now.inputs().into_iter().filter(|b| !was.contains(b)).collect();
+    if new.iter().any(|b| view.spot(*b).is_some()) { None } else { new.first().copied() }
+}
+
 /// How a selection was made. The Buttons page moves the keyboard focus to the list for a click or
 /// Enter, but not for the arrow keys: they must keep stepping through the picture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -337,6 +361,7 @@ struct ArtState {
     selected: Option<Button>,
     changed: HashSet<Button>,
     highlight: Vec<Button>,
+    pressed: Pressed,
     on_select: Option<OnSelect>,
     /// Called when the pointer moves onto another button of the picture (`None`: none).
     on_hover: Option<Rc<dyn Fn(Option<Button>)>>,
@@ -358,6 +383,10 @@ pub(crate) const ACCENT_DARK: (f64, f64, f64) = (0.38, 0.63, 0.92);
 /// The "differs from the factory setting" dot, in the picture and in the list, in both themes.
 pub(crate) const CHANGED_DOT: (f64, f64, f64) = (0.96, 0.62, 0.07);
 
+/// What is pressed on the controller: neither the selection nor the dots, nor a letter on a key.
+const PRESSED_LIGHT: (f64, f64, f64) = (0.57, 0.25, 0.67);
+const PRESSED_DARK: (f64, f64, f64) = (0.86, 0.54, 0.87);
+
 /// A colour as CSS `rgb(r, g, b)`.
 pub(crate) fn css_rgb(c: (f64, f64, f64)) -> String {
     let b = |v: f64| (v * 255.0).round() as u8;
@@ -375,6 +404,7 @@ impl Art {
             selected: None,
             changed: HashSet::new(),
             highlight: Vec::new(),
+            pressed: Pressed::default(),
             on_select: None,
             on_hover: None,
             active_profile: None,
@@ -585,6 +615,23 @@ impl Art {
         self.st.borrow().hover
     }
 
+    /// Lights up what is held on the controller. Returns a button that was pressed just now but is not
+    /// in this view, unless the user is busy with a button of the picture or the list.
+    pub fn set_pressed(&self, now: Pressed) -> Option<Button> {
+        let mut s = self.st.borrow_mut();
+        if s.pressed == now {
+            return None;
+        }
+        let turn = turn_to(&s.pressed, &now, s.art.view(s.view)).filter(|_| s.selected.is_none() && s.hover.is_none());
+        s.pressed = now;
+        self.area.queue_draw();
+        turn
+    }
+
+    pub fn pressed(&self) -> Pressed {
+        self.st.borrow().pressed.clone()
+    }
+
     /// Sets the selection without calling the callback.
     pub fn set_selected(&self, b: Option<Button>) {
         self.st.borrow_mut().selected = b;
@@ -643,6 +690,50 @@ fn raster(view: View, dark: bool, led: Option<usize>, w: i32, h: i32) -> Option<
             eprintln!("cannot render the controller illustration (is the SVG loader of gdk-pixbuf installed?): {e}");
             None
         }
+    }
+}
+
+/// Lit keys have a glow around them, which nothing else has; a trigger fills from below.
+fn draw_pressed(cr: &cairo::Context, v: &ViewArt, p: &Pressed, c: (f64, f64, f64), px: f64) {
+    let paint = |alpha: f64| cr.set_source_rgba(c.0, c.1, c.2, alpha);
+    let outline = |shape: &Shape| {
+        shape.path(cr);
+        cr.set_line_join(cairo::LineJoin::Round);
+        for (width, alpha) in [(11.0, 0.35), (3.0, 1.0)] {
+            cr.set_line_width(width * px);
+            paint(alpha);
+            let _ = cr.stroke_preserve();
+        }
+        cr.new_path();
+    };
+    for (b, amount) in &p.buttons {
+        for h in v.hotspots.iter().filter(|h| h.button == *b && h.visual) {
+            let (x, y, w, height) = h.shape.bbox();
+            cr.save().ok();
+            h.shape.path(cr);
+            cr.clip();
+            cr.rectangle(x, y + height * (1.0 - amount), w, height * amount);
+            paint(0.40);
+            let _ = cr.fill();
+            cr.restore().ok();
+            outline(&h.shape);
+        }
+    }
+    for (b, at) in [Button::L3, Button::R3].into_iter().zip(p.sticks) {
+        // The circle around the stick, not its key.
+        let ring = v.hotspots.iter().find(|h| h.button == b && !h.visual);
+        let (Some([x, y]), Some(h)) = (at, ring) else { continue };
+        let Shape::Circle { cx, cy, r } = h.shape else { continue };
+        outline(&h.shape);
+        // Diagonals report up to 1.41: the dot stays in the ring.
+        let r = r / x.hypot(y).max(1.0);
+        cr.move_to(cx, cy);
+        cr.line_to(cx + x * r, cy + y * r);
+        cr.set_line_width(5.0 * px);
+        paint(1.0);
+        let _ = cr.stroke();
+        cr.arc(cx + x * r, cy + y * r, 7.0 * px, 0.0, std::f64::consts::TAU);
+        let _ = cr.fill();
     }
 }
 
@@ -711,6 +802,7 @@ fn draw(area: &gtk::DrawingArea, cr: &cairo::Context, w: i32, h: i32, st: &mut A
     if let Some(b) = st.selected {
         ring(b, 0.38, cr);
     }
+    draw_pressed(cr, v, &st.pressed, if dark { PRESSED_DARK } else { PRESSED_LIGHT }, px);
     for b in &st.changed {
         if let Some(hsp) = v.spot(*b) {
             let (bx, by, bw, _) = hsp.shape.bbox();
@@ -842,6 +934,23 @@ mod tests {
         assert_eq!(after_view_switch(Some(Button::P3), &art.front), None);
         assert_eq!(after_view_switch(Some(Button::Lt), &art.back), Some(Button::Lt));
         assert_eq!(after_view_switch(None, &art.top), None);
+    }
+
+    /// The triggers are only on the back: without turning the picture nobody would see them light up. But
+    /// what is held already or can be seen must not turn it.
+    #[test]
+    fn a_press_turns_the_picture_only_if_it_cannot_be_seen() {
+        let front = &art_for("ultimate2").front;
+        let held = |b: &[Button]| Pressed { buttons: b.iter().map(|b| (*b, 1.0)).collect(), ..Default::default() };
+        let none = Pressed::default();
+        assert_eq!(turn_to(&none, &held(&[Button::Lt]), front), Some(Button::Lt));
+        assert_eq!(turn_to(&none, &held(&[Button::A]), front), None);
+        assert_eq!(turn_to(&none, &held(&[Button::Lt, Button::A]), front), None, "one of them is there");
+        assert_eq!(turn_to(&held(&[Button::A]), &held(&[Button::A, Button::Lt]), front), Some(Button::Lt));
+        assert_eq!(turn_to(&held(&[Button::Lt]), &held(&[Button::Lt]), front), None, "the user turned it back");
+        assert_eq!(turn_to(&held(&[Button::Lt]), &none, front), None);
+        let stick = Pressed { sticks: [None, Some([1.0, 0.0])], ..Default::default() };
+        assert_eq!(turn_to(&none, &stick, &art_for("ultimate2").back), Some(Button::R3));
     }
 
     /// Arrow keys step through the picture; only Enter or Space hands the focus to the list, and

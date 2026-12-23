@@ -6,6 +6,12 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- Buttons: what you press on the controller lights up in the picture, also the triggers, by how far they are
+  pressed, and the direction of the sticks. The controller reports the result of the mapping, so a button
+  that acts as another lights up as that one (#99).
+
 ### Changed
 
 - Without a controller, the app opens with a picture of the controller and one line on what to do, instead of

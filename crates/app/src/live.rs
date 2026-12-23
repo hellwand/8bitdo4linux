@@ -6,24 +6,33 @@
 //! widgets is mapped (page visible, window shown). They are what games see: the controller applies
 //! the ACTIVE profile's dead zone and outer limit in firmware, so the caption names that profile and
 //! says so when another one is being edited.
+//!
+//! The picture of the Buttons page lights up what is held in the same way (#99): the result of the active
+//! profile's mapping, which is all that the controller reports.
 
-use crate::art::{ACCENT_DARK, ACCENT_LIGHT};
+use crate::art::{ACCENT_DARK, ACCENT_LIGHT, Art, Pressed};
 use crate::client::{self, InputSample, InputWatch};
 use crate::device::Ctl;
+use crate::macro_steps::key_bit;
+use crate::model;
 use adw::prelude::*;
-use eightbitdo_proto::profile::Slot;
+use eightbitdo_proto::profile::{Button, Slot};
 use gtk::{cairo, glib};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 pub struct Live(Rc<State>);
 
+/// The picture that lights up, and what turns it to a button that it does not show.
+type Picture = (Art, Box<dyn Fn(Button)>);
+
 struct State {
     ctl: Weak<Ctl>,
     /// Latest position; `None` while not subscribed or the controller is not connected.
     sample: Cell<Option<InputSample>>,
     areas: RefCell<Vec<gtk::DrawingArea>>,
-    captions: RefCell<Vec<gtk::Label>>,
+    captions: RefCell<Vec<(gtk::Label, Caption)>>,
+    picture: RefCell<Option<Picture>>,
     mapped: Cell<u32>,
     watch: RefCell<Option<InputWatch>>,
     /// Counts subscriptions, so a closed one cannot overwrite the samples of its successor.
@@ -39,6 +48,9 @@ enum Active<'a> {
     None,
     Slot(&'a str),
 }
+
+/// Its text: live or not, the active profile, whether that is the edited one, unsaved changes.
+type Caption = fn(bool, Active, bool, bool) -> String;
 
 /// The caption under each live view: whose settings the dot reflects. `dirty`: the edited profile
 /// has unsaved changes (they reach the controller only with Apply).
@@ -59,6 +71,40 @@ fn caption(live: bool, active: Active, editing_active: bool, dirty: bool) -> Str
         format!("{text} It shows the saved settings until you apply your changes.")
     } else {
         text
+    }
+}
+
+/// The caption under the picture of the Buttons page.
+fn pressed_caption(live: bool, active: Active, editing_active: bool, dirty: bool) -> String {
+    if !live {
+        return "No live input from the controller.".into();
+    }
+    let which = match active {
+        _ if editing_active && dirty => " Your changes count once they are applied.".into(),
+        Active::Slot(a) if !editing_active => format!(" This is {a}, the active profile, not the one you are editing."),
+        Active::None => " No profile is active, so this is the factory default.".into(),
+        _ => String::new(),
+    };
+    format!(
+        "Press a button on the controller: what it acts as lights up, not the button itself. A disabled one stays dark.{which}"
+    )
+}
+
+/// Less than this is a trigger or a stick at rest.
+const REST: f64 = 0.05;
+
+/// What a sample lights up in the picture. The controller names functions, not keys: each lights the
+/// button that has it by default.
+fn pressed(s: &InputSample) -> Pressed {
+    let amount = |b: Button| match b {
+        Button::Lt => s.lt,
+        Button::Rt => s.rt,
+        Button::Home => f64::from(u8::from(s.home)),
+        b => f64::from(u8::from(s.keys & key_bit(model::default_output(b)) != 0)),
+    };
+    Pressed {
+        buttons: Button::ALL.into_iter().map(|b| (b, amount(b).min(1.0))).filter(|(_, a)| *a > REST).collect(),
+        sticks: [s.left, s.right].map(|[x, y]| (x.hypot(y) > REST).then_some([x, y])),
     }
 }
 
@@ -108,6 +154,7 @@ impl Live {
             sample: Cell::new(None),
             areas: RefCell::new(Vec::new()),
             captions: RefCell::new(Vec::new()),
+            picture: RefCell::new(None),
             mapped: Cell::new(0),
             watch: RefCell::new(None),
             generation: Cell::new(0),
@@ -196,6 +243,18 @@ impl Live {
             let a = area.clone();
             s.connect_value_changed(move |_| a.queue_draw());
         }
+        self.while_mapped(area);
+        self.0.areas.borrow_mut().push(area.clone());
+    }
+
+    /// Lights up in `art` what is held while it is visible; `turn` gets a pressed button that its view
+    /// does not have.
+    pub fn picture(&self, art: &Art, turn: impl Fn(Button) + 'static) {
+        self.while_mapped(&art.area);
+        *self.0.picture.borrow_mut() = Some((art.clone(), Box::new(turn)));
+    }
+
+    fn while_mapped(&self, area: &gtk::DrawingArea) {
         let w = Rc::downgrade(&self.0);
         area.connect_map(move |_| {
             if let Some(st) = w.upgrade() {
@@ -214,7 +273,6 @@ impl Live {
                 }
             }
         });
-        self.0.areas.borrow_mut().push(area.clone());
     }
 
     fn row(&self, child: &impl IsA<gtk::Widget>, label: &str) -> adw::PreferencesRow {
@@ -227,13 +285,22 @@ impl Live {
 
     /// The one caption of the page: whose settings the live views reflect.
     pub fn caption(&self) -> gtk::Widget {
-        let caption = gtk::Label::builder().wrap(true).xalign(0.0).hexpand(true).css_classes(["dim-label"]).build();
+        let label = gtk::Label::builder().wrap(true).xalign(0.0).hexpand(true).css_classes(["dim-label"]).build();
         let line = gtk::Box::builder().spacing(12).build();
         line.append(&gtk::Image::from_icon_name("find-location-symbolic"));
-        line.append(&caption);
-        self.0.captions.borrow_mut().push(caption);
-        self.0.update_captions();
+        line.append(&label);
+        self.caption_in(label, caption);
         line.upcast()
+    }
+
+    /// The caption of [`Live::picture`].
+    pub fn picture_caption(&self, label: &gtk::Label) {
+        self.caption_in(label.clone(), pressed_caption);
+    }
+
+    fn caption_in(&self, label: gtk::Label, text: Caption) {
+        self.0.captions.borrow_mut().push((label, text));
+        self.0.update_captions();
     }
 }
 
@@ -276,6 +343,11 @@ impl State {
         let changed = self.sample.get().is_some() != s.is_some();
         self.sample.set(s);
         self.areas.borrow().iter().for_each(|a| a.queue_draw());
+        if let Some((art, turn)) = self.picture.borrow().as_ref()
+            && let Some(b) = art.set_pressed(s.as_ref().map(pressed).unwrap_or_default())
+        {
+            turn(b);
+        }
         if changed {
             self.update_captions();
         }
@@ -290,9 +362,8 @@ impl State {
             (Some(_), _) => Active::Slot(&title),
         };
         let editing_active = ctl.known.active() == Some(ctl.slot());
-        let text = caption(self.sample.get().is_some(), active, editing_active, ctl.any_dirty());
-        for c in self.captions.borrow().iter() {
-            c.set_text(&text);
+        for (label, text) in self.captions.borrow().iter() {
+            label.set_text(&text(self.sample.get().is_some(), active, editing_active, ctl.any_dirty()));
         }
     }
 }
@@ -475,6 +546,56 @@ mod tests {
         assert!(t.contains("saved settings until you apply"));
         // Editing another profile: the dot never shows it, saved or not; no extra sentence.
         assert!(!caption(true, Active::Slot("Profile 1"), false, true).contains("apply"));
+    }
+
+    /// Why: the controller names functions. A key that lights up although it was not reported, or a Home that
+    /// is lost because macros have no code for it, would show the wrong button.
+    #[test]
+    fn a_reported_function_lights_the_button_that_has_it_by_default() {
+        let event = |s: &str| {
+            let line = format!(r#"{{"event":"input","device":"A","connected":true,{s}}}"#);
+            match client::parse_line(&line).unwrap() {
+                client::Frame::Input(Some(s)) => pressed(&s),
+                f => panic!("{f:?}"),
+            }
+        };
+        let rest = r#""left":[0.0,0.01],"right":[0.0,0.0],"lt":0.0,"rt":0.004"#;
+        assert_eq!(event(&format!(r#"{rest},"buttons":[]"#)), Pressed::default());
+        let all = [
+            ("A", Button::A),
+            ("B", Button::B),
+            ("X", Button::X),
+            ("Y", Button::Y),
+            ("LB", Button::Lb),
+            ("RB", Button::Rb),
+            ("Select", Button::Select),
+            ("Start", Button::Start),
+            ("Home", Button::Home),
+            ("L3", Button::L3),
+            ("R3", Button::R3),
+            ("Up", Button::Up),
+            ("Down", Button::Down),
+            ("Left", Button::Left),
+            ("Right", Button::Right),
+        ];
+        for (name, b) in all {
+            assert_eq!(event(&format!(r#"{rest},"buttons":["{name}"]"#)).buttons, [(b, 1.0)], "{name}");
+        }
+        let p = event(r#""left":[0.0,-1.0],"right":[0.0,0.0],"lt":0.4,"rt":1.0,"buttons":[]"#);
+        assert_eq!((p.buttons, p.sticks), (vec![(Button::Lt, 0.4), (Button::Rt, 1.0)], [Some([0.0, -1.0]), None]));
+    }
+
+    /// What lights up belongs to the active profile as it is saved: anyone who tries out another mapping
+    /// has to know.
+    #[test]
+    fn the_picture_says_whose_mapping_it_shows() {
+        let (a, other) = (Active::Slot("Profile 1: GTA"), "Profile 1: GTA, the active profile, not the one");
+        let same = pressed_caption(true, a, true, false);
+        assert!(same.contains("what it acts as") && !same.contains("Profile 1"));
+        assert!(pressed_caption(true, a, true, true).contains("once they are applied"));
+        assert!(pressed_caption(true, a, false, true).contains(other));
+        assert!(pressed_caption(true, Active::None, false, false).contains("factory default"));
+        assert_eq!(pressed_caption(false, a, true, false), "No live input from the controller.");
     }
 
     /// The dot follows the saved values; a ring that follows the sliders would promise a range the
