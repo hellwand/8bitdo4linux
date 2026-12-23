@@ -2,6 +2,7 @@
 //! vibration, macros, lighting, motion.
 
 use crate::art::{Art, Pick, View};
+use crate::backup;
 use crate::client::RpcError;
 use crate::commands;
 use crate::device::{CURRENT_SLOT, Ctl, EditPage, Open, Target, plain_row};
@@ -13,7 +14,8 @@ use crate::model::{self, MotionSettings, StickRanges};
 use crate::ring_lights::{RingLights, StickLights};
 use crate::vibration_test::VibrationTest;
 use adw::prelude::*;
-use eightbitdo_proto::macros::{MAX_STEPS, MacroFile, MacroUpload};
+use eightbitdo_proto::kept::Kept;
+use eightbitdo_proto::macros::{MacroFile, MacroUpload};
 use eightbitdo_proto::profile::{
     BUTTON_COUNT, Button, GamepadMode, LedEffect, MacroBindings, MacroRecord, MotionMethod, MotionTarget, Name, Output,
     Rumble, Slot, feature,
@@ -1734,7 +1736,7 @@ fn motion(ctl: &Rc<Ctl>) -> gtk::Widget {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Maintenance: calibration and reset
+// Maintenance: calibration, backup and reset
 
 fn maintenance(ctl: &Rc<Ctl>) -> gtk::Widget {
     let g = group(
@@ -1768,7 +1770,7 @@ fn maintenance(ctl: &Rc<Ctl>) -> gtk::Widget {
             reset_dialog(&c);
         }
     });
-    let page = columns(&[g.upcast_ref()], &[g2.upcast_ref()]);
+    let page = columns(&[g.upcast_ref()], &[backup::section(ctl).upcast_ref(), g2.upcast_ref()]);
     ctl.needs_read.borrow_mut().push(page.clone());
     page
 }
@@ -1810,7 +1812,7 @@ fn reset_dialog(ctl: &Rc<Ctl>) {
 // Profiles
 
 /// With the switch of the controller at BT the macros are out of reach (#92).
-const MACROS_NEED_24G: &str =
+pub const MACROS_NEED_24G: &str =
     "Macros can only be read and saved while the switch on the controller is at 2.4G, also with the cable.";
 
 pub fn confirm_dialog(
@@ -1840,7 +1842,7 @@ pub fn confirm_dialog(
 }
 
 /// Says what went wrong where a message at the bottom would cut the text off: it has one line.
-fn problem_dialog(ctl: &Ctl, heading: &str, body: &str) {
+pub fn problem_dialog(ctl: &Ctl, heading: &str, body: &str) {
     let d = adw::MessageDialog::new(Some(&ctl.window), Some(heading), Some(body));
     d.add_response("close", "Close");
     d.present();
@@ -2544,62 +2546,14 @@ fn read_profiles(
     only: Option<usize>,
     then: impl FnOnce(&Rc<Ctl>, Result<Vec<ReadProfile>, String>) + 'static,
 ) {
-    ctl.run("Reading the profile", vec![commands::profile_get_all()], true, move |ctl, res| {
-        let v = match res.into_iter().next() {
-            Some(Ok(v)) => v,
-            Some(Err(e)) => return then(ctl, Err(e.message())),
-            None => return,
-        };
-        let (list, slots) = match commands::parse_all(&v) {
-            Ok(all) => all,
-            Err(m) => return then(ctl, Err(m)),
-        };
-        let readable = list.gamepad_mode == GamepadMode::Windows;
-        let (mut read, mut wanted) = (Vec::new(), Vec::new());
-        for (n, slot) in slots.into_iter().enumerate().filter(|(n, _)| only.is_none_or(|o| o == *n)) {
-            let slot = match slot {
-                Ok(Some(s)) => s,
-                Ok(None) => continue,
-                Err(m) => return then(ctl, Err(m)),
-            };
-            let used = slot.macros.used().into_iter().filter(|(_, r)| usize::from(r.max_steps) <= MAX_STEPS);
-            let used: Vec<(usize, MacroRecord)> = used.map(|(i, r)| (i, *r)).collect();
-            if readable {
-                wanted.extend(used.iter().map(|(i, r)| (read.len(), n, *i, *r)));
-            }
-            read.push(ReadProfile {
-                slot: model::copy_without_macros(&slot),
-                steps: Steps::default(),
-                without_macros: !readable && !used.is_empty(),
-            });
-        }
-        if wanted.is_empty() {
-            return then(ctl, Ok(read));
-        }
-        let rev = commands::revision(&v);
-        let cmds = wanted.iter().map(|(_, n, i, _)| commands::macro_read(*n, *i)).collect();
-        ctl.run("Reading the macros", cmds, true, move |ctl, res| {
-            for ((at, _, i, r), v) in wanted.into_iter().zip(res) {
-                let steps = v.map_err(|e| e.message()).and_then(|v| {
-                    // The steps must belong to the profile that was read before.
-                    if commands::revision(&v) != rev {
-                        return Err("The controller has changed meanwhile. Try again.".to_owned());
-                    }
-                    commands::parse_macro_steps(&v)
-                });
-                let p = &mut read[at];
-                let added = steps.and_then(|steps| {
-                    let file = MacroFile { cycles: r.cycles_num, interval_ms: r.interval_ms, steps };
-                    let name = r.name.text().unwrap_or_default();
-                    let up = MacroUpload { slot: 0, index: i as u8, name, trigger: r.key_map, file };
-                    library::add_macro(&mut p.slot, &mut p.steps, &up)
-                });
-                if let Err(m) = added {
-                    return then(ctl, Err(m));
-                }
-            }
-            then(ctl, Ok(read));
+    backup::read_contents(ctl, vec![commands::profile_get_all()], only, move |ctl, read| {
+        let profiles = read.map(|(c, _)| {
+            let bt = c.mode != GamepadMode::Windows;
+            let read =
+                |k: Kept| ReadProfile { without_macros: bt && !k.missing.is_empty(), slot: k.slot, steps: k.steps };
+            c.slots.into_iter().flatten().map(read).collect()
         });
+        then(ctl, profiles);
     });
 }
 

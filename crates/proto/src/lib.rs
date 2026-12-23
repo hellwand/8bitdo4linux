@@ -3,9 +3,11 @@
 //! Source of the facts: the reverse-engineering notes of the Ultimate 2 Wireless
 //! (framing, CRC, command list). Every packet is 64 bytes including report ID.
 
+pub mod backup;
 pub mod commands;
 mod crc;
 pub mod frame;
+pub mod kept;
 pub mod macros;
 pub mod plan;
 pub mod profile;

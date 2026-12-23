@@ -678,14 +678,7 @@ pub fn lighting_patch(l: &Lighting) -> Value {
     })
 }
 
-/// A copy of `src` for another slot: everything but the macro bindings (their step data lives in
-/// flash blocks per slot and is not copied by `profile set`).
-pub fn copy_without_macros(src: &Slot) -> Slot {
-    let mut s = src.clone();
-    s.macros.total_cnt = 0;
-    s.macros.records.fill(MacroRecord::UNUSED);
-    s
-}
+pub use eightbitdo_proto::kept::copy_without_macros;
 
 /// Macros of a slot that are in use.
 pub fn used_macros(s: &Slot) -> Vec<(usize, &MacroRecord)> {

@@ -2,7 +2,8 @@
 
 Pure protocol layer in `crates/proto`: `profile` (typed model), `commands` (report builders and
 reply parsers), `plan` (transaction plans), `macros` (macro steps, `.ini` format, upload plan).
-No I/O; the daemon sends the reports. Source of all facts: the reverse-engineering notes
+No I/O; the daemon sends the reports. `kept` and `backup` are on top of the socket commands: profiles with the steps
+of their macros, and the backup file ([backup-file.md](backup-file.md)). Source of all facts: the reverse-engineering notes
 (`protocol-from-code.md`, `protocol-observed.md`). Labels: **[V]** verified in code and/or
 captures, **[H]** hypothesis, **[?]** unknown.
 

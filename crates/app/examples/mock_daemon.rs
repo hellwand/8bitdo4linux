@@ -29,6 +29,9 @@
 //! `["mock","delay","ms"]` makes the next command take that long,
 //! `["mock","tear"]` makes the next `settings set` reach the controller but fail without a commit,
 //! `["mock","refuse"]` refuses the next `settings set` or `macro upload` with `device_busy`,
+//! `["mock","cut","n"]` lets n more writing commands through and refuses all others until `["mock","cut","off"]`,
+//! `["mock","switch"]` moves the controller's switch between 2.4G and BT; both positions have the same profiles here,
+//! `["mock","pause","ms"]` is MOCK_SLOW_MS from then on,
 //! `["mock","restart"]` makes it forget what the flash holds, like a daemon that was restarted.
 
 use eightbitdo_proto::macros::{MAX_STEPS, MacroUpload};
@@ -80,6 +83,10 @@ pub struct Mock {
     pub delay: Duration,
     /// Set by `mock break`.
     pub break_after: Option<u64>,
+    /// Set by `mock cut`.
+    pub cut_after: Option<u64>,
+    /// Milliseconds per progress step.
+    pub pause: u64,
     /// So many writes are still to get lost.
     pub lost_writes: u64,
 }
@@ -151,6 +158,8 @@ impl Mock {
             refuse: false,
             delay: Duration::ZERO,
             break_after: None,
+            cut_after: None,
+            pause: std::env::var("MOCK_SLOW_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(120),
             lost_writes: std::env::var("MOCK_UNVERIFIED").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
         }
     }
@@ -246,7 +255,7 @@ impl Mock {
             "partial" => 3,
             _ => 0,
         };
-        let pause: u64 = std::env::var("MOCK_SLOW_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
+        let pause: u64 = self.pause;
         for i in 0..steps {
             progress(
                 json!({"message": if kind == "full" { "Writing the whole profile" } else { "Writing the changed records" }, "done": i, "total": steps}),
@@ -271,6 +280,18 @@ impl Mock {
         let refusable = matches!(what, (Some("settings"), Some("set")) | (Some("macro"), Some("upload")));
         if refusable && std::mem::take(&mut self.refuse) {
             return Err(("device_busy", "the controller linked just now; try again in 5 s (mock)".into()));
+        }
+        let writes = match what {
+            (Some("profile"), Some(w)) => matches!(w, "set" | "delete" | "activate"),
+            (Some("macro"), Some(w)) => w != "read",
+            (Some("settings"), Some(_)) => plain.get(2).is_none_or(|a| a != "get"),
+            _ => false,
+        };
+        if writes && let Some(n) = &mut self.cut_after {
+            if *n == 0 {
+                return Err(("device_error", "the controller did not acknowledge the write (mock)".into()));
+            }
+            *n -= 1;
         }
         let mut r = self.answer(&plain, progress);
         // Every save commits everything; settings with `--live` or `--no-commit` do not.
@@ -379,7 +400,7 @@ impl Mock {
                     return Err(("device_error", "the controller did not acknowledge the write (mock)".into()));
                 }
                 if !rest.is_empty() {
-                    let pause: u64 = std::env::var("MOCK_SLOW_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
+                    let pause: u64 = self.pause;
                     std::thread::sleep(Duration::from_millis(pause)); // the flash write
                 }
                 self.config.cur_slot = n;
@@ -495,7 +516,7 @@ impl Mock {
                 if std::env::var_os("MOCK_FAIL_WRITES").is_some() {
                     return Err(("device_error", "the controller did not acknowledge the write (mock)".into()));
                 }
-                let pause: u64 = std::env::var("MOCK_SLOW_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
+                let pause: u64 = self.pause;
                 for (i, what) in
                     ["Writing the profile", "Erasing the macro block", "Writing steps", "Committing"].iter().enumerate()
                 {
@@ -527,7 +548,7 @@ impl Mock {
                 let i = Self::slot_index(s)?;
                 let j: usize =
                     idx.parse().ok().filter(|j| *j < MACROS_PER_SLOT).ok_or_else(|| bad("macro index must be 0..4"))?;
-                let pause: u64 = std::env::var("MOCK_SLOW_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
+                let pause: u64 = self.pause;
                 for i in 0..4 {
                     progress(json!({"phase": "read macro", "done": i, "total": 4}));
                     std::thread::sleep(Duration::from_millis(pause));
@@ -557,7 +578,7 @@ impl Mock {
                     return Err(("device_error", "the controller did not acknowledge the write (mock)".into()));
                 }
                 let erased = self.macro_steps.len() as u32;
-                let pause: u64 = std::env::var("MOCK_SLOW_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
+                let pause: u64 = self.pause;
                 let steps = [
                     "Clearing profile 1",
                     "Clearing profile 2",
@@ -654,6 +675,19 @@ impl Mock {
             }
             ["mock", "refuse"] => {
                 self.refuse = true;
+                Ok(json!({}))
+            }
+            ["mock", "pause", ms] => {
+                self.pause = ms.parse().map_err(|_| bad("a number"))?;
+                Ok(json!({}))
+            }
+            ["mock", "cut", n] => {
+                self.cut_after = n.parse().ok();
+                Ok(json!({}))
+            }
+            ["mock", "switch"] => {
+                let bt = self.config.gamepad_mode == GamepadMode::Android;
+                self.config.gamepad_mode = if bt { GamepadMode::Windows } else { GamepadMode::Android };
                 Ok(json!({}))
             }
             ["mock", "restart"] => {

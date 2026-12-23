@@ -1,4 +1,5 @@
 mod access;
+mod backup;
 mod cli;
 mod client;
 mod evdev;
@@ -84,6 +85,10 @@ enum Cmd {
     Calibrate(cli::CalibrateCmd),
     /// Reset all profiles, macros, motion and lighting (not the stick calibration)
     Reset(cli::ResetArgs),
+    /// Save all profiles with their macros, the active profile and the LED effect to one file
+    Backup(backup::BackupArgs),
+    /// Put a file of `backup` back on the controller (shows what would change; --confirm writes it)
+    Restore(backup::RestoreArgs),
 }
 
 fn main() -> ExitCode {
@@ -104,6 +109,8 @@ fn main() -> ExitCode {
         Cmd::Rumble(c) => cli::rumble(&cli.socket, c),
         Cmd::Calibrate(c) => cli::calibrate(&cli.socket, c),
         Cmd::Reset(a) => cli::reset(&cli.socket, a),
+        Cmd::Backup(a) => backup::backup(&cli.socket, a),
+        Cmd::Restore(a) => backup::restore(&cli.socket, a),
     };
     match r {
         Ok(()) => ExitCode::SUCCESS,

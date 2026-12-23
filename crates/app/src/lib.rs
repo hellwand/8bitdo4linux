@@ -2,6 +2,7 @@
 //! unit-testable; `art` draws the controller, `ui`/`device`/`pages` build the windows.
 
 pub mod art;
+pub mod backup;
 pub mod calibrate;
 pub mod client;
 pub mod commands;

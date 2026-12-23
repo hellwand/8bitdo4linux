@@ -570,6 +570,8 @@ pub struct Ctl {
     pub find: RefCell<Option<Find>>,
     pub dev_id: RefCell<String>,
     pub model: String,
+    /// The controller's, if known (set by [`DeviceView::update`]).
+    pub firmware: RefCell<Option<String>>,
     /// More than one controller connected: requests then carry `--device <id>`.
     pub multi: Cell<bool>,
     /// A profile that is only on this computer stays open without a controller.
@@ -1877,6 +1879,7 @@ impl DeviceView {
             find: RefCell::default(),
             dev_id: RefCell::default(),
             model: dev.map(|d| d.model.clone()).unwrap_or_default(),
+            firmware: RefCell::default(),
             multi: Cell::new(multi),
             connected: Cell::new(dev.is_some()),
             toasts,
@@ -2157,6 +2160,7 @@ impl DeviceView {
         };
         if let Some(d) = d {
             *self.ctl.dev_id.borrow_mut() = d.id.clone();
+            self.ctl.firmware.borrow_mut().clone_from(&d.firmware);
         }
         if let (Some(d), Some((overview, title, firmware))) = (d, &self.device) {
             let name = display_name(d);

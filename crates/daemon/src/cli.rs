@@ -309,12 +309,23 @@ fn parse_output(text: &str) -> Result<Output, String> {
 }
 
 /// Sends the request, shows progress on a terminal, prints the result.
-fn run(socket: &Path, mut args: Vec<String>, c: &Common, render: impl FnOnce(&Value)) -> Result<(), String> {
-    if let Some(d) = &c.device {
-        args.extend([s("--device"), d.clone()]);
+fn run(socket: &Path, args: Vec<String>, c: &Common, render: impl FnOnce(&Value)) -> Result<(), String> {
+    let v = request(socket, args, c.device.as_deref(), !c.json)?;
+    if c.json {
+        println!("{v}");
+    } else {
+        render(&v);
+    }
+    Ok(())
+}
+
+/// Sends the request, shows progress on a terminal if wanted, returns the result.
+pub fn request(socket: &Path, mut args: Vec<String>, device: Option<&str>, progress: bool) -> Result<Value, String> {
+    if let Some(d) = device {
+        args.extend([s("--device"), s(d)]);
     }
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let show = !c.json && std::io::stderr().is_terminal();
+    let show = progress && std::io::stderr().is_terminal();
     let mut shown = false;
     let r = Client::connect(socket)
         .and_then(|mut cl| {
@@ -335,13 +346,7 @@ fn run(socket: &Path, mut args: Vec<String>, c: &Common, render: impl FnOnce(&Va
     if shown {
         eprintln!();
     }
-    let v = r?;
-    if c.json {
-        println!("{v}");
-    } else {
-        render(&v);
-    }
-    Ok(())
+    r
 }
 
 /// A JSON value as plain text (strings without quotes).

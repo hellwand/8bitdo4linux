@@ -5,7 +5,9 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use super::*;
+use eightbitdo_proto::backup::{Backup, Restore};
 use eightbitdo_proto::commands::CalTarget;
+use eightbitdo_proto::kept::{Kept, Reading, copy_without_macros};
 use eightbitdo_proto::macros::{MacroFile, MacroUpload};
 use eightbitdo_proto::profile::{GamepadMode, Output};
 
@@ -1249,4 +1251,144 @@ fn live_settings_arguments() {
     for bad in [&["settings", "set", "0", "--live"][..], &["settings", "set", "0", "{}", "--later"]] {
         assert_eq!(p(bad).unwrap_err().code, "bad_args", "{bad:?}");
     }
+}
+
+/// Sends the commands of a client one by one, like it: the first error ends it.
+fn send_all(f: &mut Fake, commands: &[Vec<String>]) -> Vec<Option<Value>> {
+    let mut replies = Vec::new();
+    for c in commands {
+        replies.push(run_op(&parse(c).unwrap().unwrap(), f).ok().map(|o| o.result));
+        if replies.last() == Some(&None) {
+            break;
+        }
+    }
+    replies
+}
+
+fn read_backup(f: &mut Fake) -> Backup {
+    let ask = |f: &mut Fake, a: &[&str]| send_all(f, &[args(a)]).remove(0).unwrap();
+    let reading = Reading::start(&ask(f, &["profile", "get", "all"]), None).unwrap();
+    let steps: Vec<Value> = send_all(f, &reading.commands()).into_iter().map(Option::unwrap).collect();
+    let led = ask(f, &["settings", "led", "get"]);
+    Backup::new(reading.finish(&steps).unwrap(), &led, "ultimate2", None, std::time::UNIX_EPOCH).unwrap()
+}
+
+/// Why: a restore is many writes, and the cable can be pulled at any of them. Whatever the controller has
+/// then, in use or after switching it off, a slot must hold the old profile, or the new one with every macro
+/// playing its own steps or shown as incomplete, or nothing. Restoring once more must repair all of it.
+#[test]
+fn a_restore_that_breaks_off_anywhere_leaves_no_half_profile_that_looks_whole() {
+    let step = |ms| macros::MacroStep { ms, keys: 0x10, trigger: 0, left_joy: 0x7F7F, right_joy: 0x7F7F };
+    let upload = |slot, index, n: usize| {
+        let file = MacroFile { cycles: 0, interval_ms: 9, steps: vec![step(100 * (n as u16)); n] };
+        let up = MacroUpload { slot, index, name: format!("m{n}"), trigger: Output::P1, file };
+        vec!["macro".into(), "upload".into(), serde_json::to_string(&up).unwrap()]
+    };
+    let set = |f: &Fake, name: &str, start: u8| {
+        let mut s = f.config().slots[0].clone();
+        (s.marker, s.name) = (Marker::ENABLED, eightbitdo_proto::profile::Name::new(name).unwrap());
+        (s.sticks.left_start, s.dynamic.colour.0, s.x_rumble.left_end) = (start, u32::from(start), start);
+        (s.macros.marker, s.macros.records) = (Marker::DELETED, [MacroRecord::UNUSED; MACROS_PER_SLOT]);
+        serde_json::to_string(&s).unwrap()
+    };
+    // What the backup is of: profiles in 0 and 1, the second is active.
+    let mut source = Fake::new(IMG_17);
+    let (a, b) = (set(&source, "New A", 11), set(&source, "New B", 12));
+    let setup = [
+        args(&["profile", "set", "0", &a]),
+        args(&["profile", "set", "1", &b]),
+        upload(0, 0, 4),
+        upload(0, 2, 9),
+        upload(1, 0, 2),
+        args(&["profile", "delete", "2"]),
+        args(&["settings", "led", "hotwheel"]),
+        args(&["profile", "activate", "1", "--persist"]),
+    ];
+    assert!(send_all(&mut source, &setup).iter().all(Option::is_some));
+    let file = Backup::parse(read_backup(&mut source).to_text().as_bytes()).unwrap();
+    // What it is restored over: other profiles in 0 and 2, with other macros; 1 is empty.
+    let mut start = Fake::new(IMG_17);
+    let (a, c) = (set(&start, "Old A", 21), set(&start, "Old C", 23));
+    let setup = [
+        args(&["profile", "set", "0", &a]),
+        args(&["profile", "delete", "1"]),
+        args(&["profile", "set", "2", &c]),
+        upload(0, 0, 5),
+        upload(0, 1, 3),
+        args(&["profile", "activate", "0", "--persist"]),
+    ];
+    assert!(send_all(&mut start, &setup).iter().all(Option::is_some));
+    let old = read_backup(&mut start);
+    let plan = Restore::new(&old, &file).unwrap();
+    start.sent.clear();
+
+    let mut whole = start.clone();
+    let replies = send_all(&mut whole, plan.commands());
+    let sent: Vec<_> = whole.sent.iter().map(|r| r[2]).enumerate().collect();
+    assert!(plan.outcome(&replies.iter().map(Option::as_ref).collect::<Vec<_>>()).complete);
+    assert_eq!((read_backup(&mut whole).slots, read_backup(&mut whole).active), (file.slots.clone(), Some(1)));
+    whole.restart(3);
+    let after = read_backup(&mut whole);
+    assert_eq!((&after.slots, after.active, after.led), (&file.slots, Some(1), file.led), "it is in the flash");
+
+    let (mut cuts, mut empty, mut incomplete) = (0, 0, 0);
+    // Reading changes nothing; one cut before each of the others and one after it.
+    let points = sent.into_iter().filter(|(_, cmd)| *cmd != 0x02);
+    for (n, answer_lost) in points.flat_map(|(n, _)| [(n, false), (n, true)]) {
+        let at = format!("{n} answers, the next one done: {answer_lost}");
+        let mut f = start.clone();
+        (f.answers_left, f.answer_lost) = (Some(n), answer_lost);
+        let replies = send_all(&mut f, plan.commands());
+        let o = plan.outcome(&replies.iter().map(Option::as_ref).collect::<Vec<_>>());
+        cuts += 1;
+        for (what, image) in [("working copy", f.obj), ("flash", f.flash)] {
+            let c = Config::parse(&image);
+            for (s, slot) in c.slots.iter().enumerate() {
+                let at = format!("{at}: slot {s} ({what})");
+                if !slot.marker.is_enabled() {
+                    empty += 1;
+                    assert!(o.untouched.iter().all(|u| *u != s || old.slots[s].is_none()), "{at}: {o:?}");
+                    continue;
+                }
+                let bare = copy_without_macros(slot);
+                let is = |k: &&Kept| {
+                    let mut want = copy_without_macros(&k.slot);
+                    want.macros.marker = bare.macros.marker;
+                    want == bare
+                };
+                let k = [&old, &file].into_iter().filter_map(|b| b.slots[s].as_ref()).find(is);
+                let k = k.unwrap_or_else(|| panic!("{at}: a mixture"));
+                for (j, want) in k.steps.iter().enumerate() {
+                    let r = &slot.macros.records[j];
+                    if want.is_empty() {
+                        assert!(!r.is_used() && !r.is_incomplete(), "{at}: macro {j} of nowhere");
+                    } else if r.is_incomplete() {
+                        incomplete += 1;
+                    } else {
+                        assert_eq!(usize::from(r.max_steps), want.len(), "{at}: macro {j} is gone unnoticed");
+                        let block = &f.macros[&(s as u8, j as u8)];
+                        assert_eq!(steps_from_wire(&block[..want.len() * 10]), *want, "{at}: macro {j}");
+                    }
+                }
+            }
+        }
+        f.answers_left = None;
+        let now = read_backup(&mut f);
+        for s in o.done.iter() {
+            assert_eq!(now.slots[*s], file.slots[*s], "{at}: slot {s} was called restored");
+        }
+        for s in o.untouched.iter() {
+            assert_eq!(now.slots[*s], old.slots[*s], "{at}: slot {s} was called untouched");
+        }
+        // Again, right away or after switching off and on.
+        if n % 2 == 0 {
+            f.restart(3);
+        }
+        let again = Restore::new(&read_backup(&mut f), &file).unwrap();
+        assert!(send_all(&mut f, again.commands()).iter().all(Option::is_some), "{at}");
+        f.restart(3);
+        let end = read_backup(&mut f);
+        assert_eq!((end.slots, end.active, end.led), (file.slots.clone(), file.active, file.led), "{at}");
+    }
+    assert!(cuts > 100 && empty > 100 && incomplete > 100, "{cuts} {empty} {incomplete}");
 }

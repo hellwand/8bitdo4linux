@@ -10,6 +10,8 @@ Configure 8BitDo controllers on Linux, without the vendor's Windows software. Fi
   the PC.
 - **More profiles on the computer:** keep and edit as many as you like, also without the controller,
   and put one on the controller when you need it; import and export them as files.
+- **Backup:** save everything the controller holds, with all macros, in one file and restore it, in the app or on
+  the command line.
 - **Macros:** record them from the controller or build them step by step, put them on any button, and
   keep any number of them on the computer.
 - **Lighting:** the stick ring effect, its colors on color wheels, brightness, Fire Ring speed (the
@@ -100,7 +102,9 @@ Everyone else gets one `access_denied` error line.
 8bitdo4linux calibrate run both    # guided: start, rotate sticks + press triggers, Enter, save
 8bitdo4linux calibrate start sticks|triggers|both; ... calibrate save; ... calibrate abort
 8bitdo4linux reset [--yes]         # all profiles, macros, motion and lighting; NOT the stick calibration
-# the device commands take --json (raw result) and --device <id> (several controllers)
+8bitdo4linux backup all.json       # all profiles with their macros, the active one and the LED effect; never replaces a file
+8bitdo4linux restore all.json      # shows what would be replaced (as does --dry-run); --confirm writes it
+# the device commands take --json (raw result; not backup and restore) and --device <id> (several controllers)
 8bitdo4linux daemon [--group G] [--no-uhid] [--socket PATH]
 ```
 
@@ -119,12 +123,29 @@ cable and the 2.4 GHz dongle. Alternative on the controller itself: hold LB+RB+V
 (details in docs/profile-protocol.md); it uses only normal profile writes, never the firmware's
 factory commands.
 
+## Backup
+
+`backup` and `restore`, or "Backup" on the page Maintenance in the app, save and restore all three profiles with
+their macros, which of them is active, and the lighting effect. The file ([docs/backup-file.md](docs/backup-file.md))
+is the same for both. It has no pairings, no calibration, no serial numbers or addresses. This was not tried on a
+controller yet.
+
+- The controller has separate profiles for 2.4 GHz (also used with the cable) and Bluetooth. A backup has those of the
+  position its switch is in: make one for each. Restoring one over the profiles of the other position is possible;
+  the app asks, and the command line wants `--other-store`.
+- Macros can only be read and saved at 2.4G. A backup made at BT names the macros that it lacks.
+- Before anything is written, the whole file is checked, and you see what is replaced by what. The app offers to
+  keep copies of the replaced profiles on this computer. The command line saves everything the controller holds in
+  `~/.local/share/8bitdo4linux/backups` first, unless you add `--no-copy`; that file can be restored like any other.
+- If restoring is interrupted, a profile that is not complete is empty or shows its missing macros as incomplete. You
+  are told which profiles are done. Restore the same file again to repair the others.
+
 ## Desktop app
 
 `8bitdo4linux-app` (GTK4 + libadwaita) is a client of the daemon socket. It lists the connected
 controllers and, per controller, edits the three profiles: button mapping (click a button on the
-controller picture), sticks and triggers, vibration, lighting, motion control and macros. It can also calibrate sticks and triggers, test vibration and reset
-the controller. Settings pages are edited locally and written with **Apply** (or dropped with
+controller picture), sticks and triggers, vibration, lighting, motion control and macros. It can also calibrate sticks and triggers, test vibration, and back up,
+restore and reset the controller. Settings pages are edited locally and written with **Apply** (or dropped with
 **Revert**); a dot in the sidebar marks unsaved changes. The bar at the bottom shows the controller's
 state on the left and next to it what is not saved yet, was just saved or could not be saved. Only what
 takes longer than half a second shows a thin progress line on its upper edge.
@@ -166,7 +187,7 @@ Macros can be saved as and loaded from the vendor app's `.ini` files.
 
 Before a profile on the controller is lost, by Reset, Delete or by putting another one in its place, the app
 keeps a copy on this computer, unless you switch that off in the question. With the controller's switch at BT
-the copy has no macros. The command line keeps no copies.
+the copy has no macros. On the command line only `restore` keeps a copy.
 
 Any number of macros can be kept under "Macros on this computer", as `.ini` files in
 `~/.local/share/8bitdo4linux/macros`. The list is on the Macros page of every profile, and below the profiles

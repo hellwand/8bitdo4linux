@@ -6,7 +6,7 @@ use eightbitdo_proto::profile::{GamepadMode, LedEffect, MacroBindings, Marker, N
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-pub type Args = Vec<String>;
+pub use eightbitdo_proto::kept::Args;
 
 fn args<const N: usize>(a: [&str; N]) -> Args {
     a.iter().map(|s| (*s).to_owned()).collect()

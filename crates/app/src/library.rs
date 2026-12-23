@@ -14,18 +14,15 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::commands::{self, Args};
-use crate::model::copy_without_macros;
-use eightbitdo_proto::commands::MACRO_BLOCK;
-use eightbitdo_proto::macros::{MAX_STEPS, MacroFile, MacroStep, MacroUpload};
-use eightbitdo_proto::profile::{MACROS_PER_SLOT, MacroRecord, Marker, Name, Slot};
+use crate::commands::Args;
+use eightbitdo_proto::kept::{self, copy_without_macros, uploads};
+pub use eightbitdo_proto::kept::{Steps, add_macro};
+use eightbitdo_proto::macros::{MacroFile, MacroUpload};
+use eightbitdo_proto::profile::{Name, Slot};
 use serde_json::{Value, json};
 
 /// Marks a library file (`"format"`); a file without it is still accepted on import.
 pub const FORMAT: &str = "8bitdo4linux-profile";
-
-/// The steps of a profile's macros by their place in it, empty where there is none.
-pub type Steps = [Vec<MacroStep>; MACROS_PER_SLOT];
 
 #[derive(Debug, Clone)]
 pub struct Entry {
@@ -50,44 +47,6 @@ fn data_dir() -> PathBuf {
 /// The folder of the profiles (created on first save).
 pub fn dir() -> PathBuf {
     data_dir().join("profiles")
-}
-
-/// Puts a macro into a profile that is not on the controller: its record and its steps.
-pub fn add_macro(slot: &mut Slot, steps: &mut Steps, up: &MacroUpload) -> Result<(), String> {
-    let (i, n) = (usize::from(up.index), up.file.steps.len());
-    if i >= MACROS_PER_SLOT || n == 0 || n > MAX_STEPS {
-        return Err(format!("macro {i} with {n} steps"));
-    }
-    let name = Name::new(&up.name).map_err(|e| e.to_string())?;
-    if !slot.macros.marker.is_enabled() {
-        slot.macros.records.fill(MacroRecord::UNUSED);
-        slot.macros.marker = Marker::ENABLED;
-    }
-    slot.macros.records[i] = MacroRecord {
-        name,
-        max_steps: n as u16,
-        offset: (i * MACRO_BLOCK) as u16,
-        key_map: up.trigger,
-        cycles_num: up.file.cycles,
-        interval_ms: up.file.interval_ms,
-        ..MacroRecord::UNUSED
-    };
-    slot.macros.tidy();
-    steps[i].clone_from(&up.file.steps);
-    Ok(())
-}
-
-/// The macros of a profile, to be written into slot `to` of the controller.
-fn uploads(slot: &Slot, steps: &Steps, to: u8) -> Vec<MacroUpload> {
-    let used = slot.macros.used().into_iter().filter(|(i, _)| !steps[*i].is_empty());
-    used.map(|(i, r)| MacroUpload {
-        slot: to,
-        index: i as u8,
-        name: r.name.text().unwrap_or_default(),
-        trigger: r.key_map,
-        file: MacroFile { cycles: r.cycles_num, interval_ms: r.interval_ms, steps: steps[i].clone() },
-    })
-    .collect()
 }
 
 /// Reads a profile from library or command line JSON: `{"profile": <Slot>, ...}` or a bare Slot. The
@@ -210,18 +169,8 @@ pub fn rename(e: &Entry, name: &str) -> Result<(), String> {
 }
 
 /// The commands that put a profile into a slot of the controller, if wanted with its macros.
-///
-/// The profile is written first, with a record that nothing can start in the place of each macro: if a
-/// later command fails, the missing macros show as incomplete on the Macros page.
 pub fn put_commands(e: &Entry, to: usize, macros: bool) -> Vec<Args> {
-    let mut s = copy_without_macros(&e.slot);
-    s.marker = Marker::ENABLED;
-    let ups = if macros { uploads(&e.slot, &e.steps, to as u8) } else { Vec::new() };
-    for i in ups.iter().map(|u| usize::from(u.index)) {
-        s.macros.records[i] = e.slot.macros.records[i].hidden();
-    }
-    s.macros.tidy();
-    std::iter::once(commands::profile_set(to, &s)).chain(ups.iter().map(commands::macro_upload)).collect()
+    kept::put_commands(&e.slot, &e.steps, to, macros)
 }
 
 /// A macro in the library.
@@ -330,6 +279,8 @@ pub fn change_macro(m: &Macro, name: &str, file: &MacroFile) -> Result<String, S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands;
+    use eightbitdo_proto::macros::MacroStep;
 
     fn tmp(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("8bd-lib-{tag}-{}", std::process::id()));
