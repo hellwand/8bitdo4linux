@@ -212,6 +212,52 @@ pub fn parse_calibrate_saved(v: &Value) -> bool {
     v.get("saved").and_then(Value::as_bool).unwrap_or(false)
 }
 
+/// The versions of the firmware. Daemons up to 0.3.0 do not know it.
+pub fn firmware() -> Args {
+    args(["firmware"])
+}
+
+/// Compares the firmware with the original by reading it.
+pub fn firmware_compare() -> Args {
+    args(["firmware", "compare"])
+}
+
+/// The reply to both.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Firmware {
+    pub controller: FirmwarePart,
+    /// `None` over the cable.
+    #[serde(default)]
+    pub dongle: Option<FirmwarePart>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct FirmwarePart {
+    /// `None` if it could not be read.
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub beta: bool,
+    /// Only after [`firmware_compare`].
+    #[serde(default)]
+    pub result: Option<Comparison>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Comparison {
+    Original,
+    Modified,
+    /// Nothing to compare this version with.
+    Unknown,
+    #[serde(other)]
+    Failed,
+}
+
+pub fn parse_firmware(v: &Value) -> Result<Firmware, String> {
+    Firmware::deserialize(v).map_err(|e| format!("unexpected firmware reply: {e}"))
+}
+
 /// The optional `--device <id>` pair. The contract omits where it goes; assumption: appended.
 /// Only used when more than one controller is connected.
 pub fn with_device(mut a: Args, device: Option<&str>) -> Args {
@@ -380,6 +426,28 @@ mod tests {
         assert_eq!(led_set(LedEffect::Custom), ["settings", "led", "custom"]);
         assert_eq!(led_set(LedEffect::Off), ["settings", "led", "off"]);
         assert_eq!(led_set(LedEffect::Other(9)), ["settings", "led", "off"]);
+    }
+
+    #[test]
+    fn firmware_replies_parse() {
+        assert_eq!((firmware(), firmware_compare()), (args(["firmware"]), args(["firmware", "compare"])));
+        let v = json!({"controller": {"version": "1.10", "beta": false}, "dongle": {"version": null}});
+        let f = parse_firmware(&v).unwrap();
+        assert_eq!((f.controller.version.as_deref(), f.controller.result), (Some("1.10"), None));
+        assert_eq!(f.dongle, Some(FirmwarePart::default()), "there, but its version could not be read");
+        assert_eq!(parse_firmware(&json!({"controller": {}, "dongle": null})).unwrap().dongle, None);
+        for (name, result) in [
+            ("original", Comparison::Original),
+            ("modified", Comparison::Modified),
+            ("unknown", Comparison::Unknown),
+            ("failed", Comparison::Failed),
+            // Whatever a later daemon says: never "original".
+            ("skipped", Comparison::Failed),
+        ] {
+            let v = json!({"controller": {"version": "1.10", "result": name}, "dongle": null});
+            assert_eq!(parse_firmware(&v).unwrap().controller.result, Some(result));
+        }
+        assert!(parse_firmware(&json!({})).is_err());
     }
 
     #[test]

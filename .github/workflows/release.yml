@@ -45,7 +45,7 @@ jobs:
     timeout-minutes: 45
     steps:
       # base-devel: makepkg (fakeroot, strip); Arch supports no partial upgrades, hence -Syu
-      - run: pacman -Syu --noconfirm --needed --disable-sandbox base-devel git gtk4 libadwaita rust
+      - run: pacman -Syu --noconfirm --needed --disable-sandbox base-devel git gtk4 libadwaita libsoup3 rust
       - name: Install nfpm
         env:
           ASSET: ${{ matrix.nfpm_asset }}

@@ -236,7 +236,13 @@ Add a macro to a profile on its Macros page, or choose it for a button on the Bu
 into the profile, if one of the four places is free.
 The copies in your profiles stay as they are when you change a macro here: add it again to use the new version.
 
-The app does not update the controller's firmware. 8BitDo's own page <https://web.8bitdo.com> can do that
+The Firmware page shows the installed versions of the controller and of the dongle. "Compare with the original" reads the
+firmware and says whether it equals the one that 8BitDo published. It cannot rule out changed firmware that hides
+itself, and a second chip in the controller is not covered. "Check for a newer version" asks 8BitDo's server
+(`support.8bitdo.com`) for its public list, with the release notes, and only when you press the button; nothing about
+you or the controller is sent. This page was tried with a simulated controller and a simulated server so far.
+
+The app does not download or install firmware. 8BitDo's own page <https://web.8bitdo.com> can do that
 on Linux too: open it in a Chromium-based browser and connect the controller with the cable. Use it for the
 firmware only. We tried this once with the Ultimate 2 Wireless.
 

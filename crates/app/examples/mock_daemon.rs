@@ -23,7 +23,10 @@
 //! `settings set --live` (a daemon up to 0.1.5). The state's `mock_commits` counts the flash commits.
 //! MOCK_BT=1 has the switch at BT: macros are refused, everything else works.
 //! MOCK_DINPUT=1 has the controller in D-input mode: no settings, and every command is refused.
-//! For tests only: `["mock","break","n"]` lets n more macro commands through, then one fails; an upload
+//! MOCK_NO_FIRMWARE=1 does not know `firmware` (a daemon up to 0.3.0). Otherwise the comparison takes a second and
+//! finds the original.
+//! For tests only: `["mock","firmware","modified"]` is the result for the controller from then on,
+//! `["mock","cable"]` has it on the cable, `["mock","break","n"]` lets n more macro commands through, then one fails; an upload
 //! then leaves the macro incomplete. `["mock","input","<input event JSON>"]` streams that instead of the synthetic input,
 //! `["mock","watching"]` returns how many clients get the input,
 //! `["mock","rumble"]` returns the strengths of all `rumble hold` so far, and which had `--full`,
@@ -97,6 +100,10 @@ pub struct Mock {
     /// Set by `mock dinput` or MOCK_DINPUT=1, and what was refused for it.
     pub dinput: bool,
     pub refused: u64,
+    /// Set by `mock firmware`.
+    pub compared: String,
+    /// Set by `mock cable`.
+    pub cable: bool,
     /// Set by `mock several`.
     pub several: bool,
     /// Milliseconds per progress step.
@@ -177,6 +184,8 @@ impl Mock {
             gone_with_cut: false,
             dinput: std::env::var_os("MOCK_DINPUT").is_some(),
             refused: 0,
+            compared: "original".into(),
+            cable: false,
             several: false,
             pause: std::env::var("MOCK_SLOW_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(120),
             lost_writes: std::env::var("MOCK_UNVERIFIED").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
@@ -389,6 +398,7 @@ impl Mock {
                 return Err(("device_error", "the macro read was incomplete (mock)".into()));
             }
         }
+        let known = std::env::var_os("MOCK_NO_FIRMWARE").is_none();
         match a.as_slice() {
             ["profile", "list"] => Ok(self.list()),
             ["profile", "active"] => {
@@ -686,6 +696,25 @@ impl Mock {
                 self.full.push(!full.is_empty());
                 Ok(json!({"left": l, "right": r}))
             }
+            ["firmware"] if known => Ok(json!({
+                "controller": {"version": "1.10", "beta": false},
+                "dongle": (!self.cable).then(|| json!({"version": "1.06"}))
+            })),
+            ["firmware", "compare"] if known => {
+                std::thread::sleep(Duration::from_millis(1000));
+                Ok(json!({
+                    "controller": {"version": "1.10", "result": self.compared},
+                    "dongle": (!self.cable).then(|| json!({"version": "1.06", "result": "original"}))
+                }))
+            }
+            ["mock", "firmware", result] => {
+                self.compared = (*result).to_owned();
+                Ok(json!({}))
+            }
+            ["mock", "cable"] => {
+                self.cable = true;
+                Ok(json!({}))
+            }
             ["mock", "input", event] => {
                 self.input = Some(serde_json::from_str(event).map_err(|e| bad(e.to_string()))?);
                 Ok(json!({}))
@@ -821,7 +850,7 @@ fn state(sh: &Shared) -> Value {
     let t = sh.started.elapsed().as_secs();
     let mut devices = vec![json!({
         "id": DEVICE_ID, "model": "ultimate2", "name": "8BitDo Ultimate 2 Wireless",
-        "connection": "dongle", "battery_percent": 100u64.saturating_sub(t / 5).max(1),
+        "connection": if sh.mock.cable { "cable" } else { "dongle" }, "battery_percent": 100u64.saturating_sub(t / 5).max(1),
         "charging": null, "firmware": "1.10", "colour": 1, "hidraw": "/dev/hidraw13",
         "profiles": sh.mock.profiles_summary(),
         "calibration": sh.mock.calibration_json(), "mock_commits": sh.mock.commits

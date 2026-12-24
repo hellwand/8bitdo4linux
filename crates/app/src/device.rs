@@ -12,6 +12,7 @@
 use crate::art::Art;
 use crate::client::{self, Connection, Device, JobMsg, Mode, RpcError};
 use crate::commands::{self, Args, ProfileList};
+use crate::firmware::FirmwarePage;
 use crate::library::{self, Entry, Steps};
 use crate::live::Live;
 use crate::model;
@@ -228,7 +229,7 @@ fn has_steps(cmds: &[Args]) -> bool {
     cmds.iter().any(|c| match (c[0].as_str(), c.get(1).map(String::as_str)) {
         ("macro", Some(what)) => what != "read",
         ("profile", Some(what)) => what == "set",
-        (what, _) => what == "reset",
+        (what, sub) => what == "reset" || (what, sub) == ("firmware", Some("compare")),
     })
 }
 
@@ -1736,7 +1737,7 @@ pub struct DeviceView {
     pub ctl: Rc<Ctl>,
     side_list: gtk::ListBox,
     /// The parts that only the controller's page has: overview, title and firmware page.
-    device: Option<(Overview, adw::WindowTitle, adw::StatusPage)>,
+    device: Option<(Overview, adw::WindowTitle, Option<Rc<FirmwarePage>>)>,
     pub version: gtk::Label,
 }
 
@@ -1772,14 +1773,6 @@ pub fn split_brand(name: &str) -> (&str, &str) {
         Some(rest) if !rest.trim().is_empty() => (rest, "8BitDo"),
         _ => (name, ""),
     }
-}
-
-/// The Firmware page: what is installed, then what the app cannot do (markup-escaped, a StatusPage description is markup).
-fn firmware_text(installed: Option<&str>) -> String {
-    format!(
-        "Installed version: {}\nFirmware checks and updates are not available in the app yet.",
-        glib::markup_escape_text(installed.unwrap_or("unknown"))
-    )
 }
 
 pub fn connection_text(c: &Connection) -> &'static str {
@@ -1843,7 +1836,7 @@ pub fn plain_row(title: &str, subtitle: &str) -> adw::ActionRow {
     adw::ActionRow::builder().title(title).subtitle(subtitle).use_markup(false).build()
 }
 
-fn info_row(title: &str) -> adw::ActionRow {
+pub fn info_row(title: &str) -> adw::ActionRow {
     let row = plain_row(title, "");
     row.set_subtitle_selectable(true);
     row.add_css_class("property");
@@ -1970,9 +1963,11 @@ impl DeviceView {
                 }
             }));
             stack.add_named(&overview.page, Some("overview"));
-            let fw =
-                adw::StatusPage::builder().icon_name("software-update-available-symbolic").title("Firmware").build();
-            stack.add_named(&fw, Some("firmware"));
+            // Not in D-input mode, like in the list of pages.
+            let fw = (!dinput).then(|| FirmwarePage::new(&ctl));
+            if let Some(fw) = &fw {
+                stack.add_named(&fw.widget, Some("firmware"));
+            }
             (overview, side_title.clone(), fw)
         });
         stack.set_visible_child_name(sections[0].key);
@@ -2202,7 +2197,7 @@ impl DeviceView {
             title.set_tooltip_text(Some(&name));
             self.nav_page.set_title(&name);
             overview.update(d);
-            firmware.set_description(Some(&firmware_text(d.firmware.as_deref())));
+            firmware.iter().for_each(|f| f.update(d));
         }
         let dinput = d.is_some_and(|d| d.mode == Mode::Dinput);
         let (was, now) = ((self.ctl.connected.get(), self.ctl.dinput.get()), (d.is_some() && !dinput, dinput));
@@ -2465,21 +2460,16 @@ mod tests {
     /// Only what takes seconds is named; a setting is not, however slow the controller is.
     #[test]
     fn long_operations_are_named() {
-        for c in [commands::reset(), commands::macro_delete(0, 1), commands::profile_set(0, &model::default_slot(0))] {
+        let set = commands::profile_set(0, &model::default_slot(0));
+        for c in [commands::reset(), commands::macro_delete(0, 1), set, commands::firmware_compare()] {
             assert!(has_steps(&[c]));
         }
-        let short = [commands::profile_get_all(), commands::macro_read(0, 1), commands::settings_commit()];
+        let read = commands::macro_read(0, 1);
+        let short = [commands::profile_get_all(), read, commands::settings_commit(), commands::firmware()];
         assert!(!has_steps(&short));
     }
 
     /// An unknown battery or connection leaves no dangling separator in the status bar.
-    #[test]
-    fn firmware_page_names_the_installed_version() {
-        assert!(firmware_text(Some("1.10")).starts_with("Installed version: 1.10"));
-        assert!(firmware_text(None).starts_with("Installed version: unknown"), "never an empty or missing value");
-        assert!(firmware_text(Some("<b>")).contains("&lt;b&gt;"), "the description is markup");
-    }
-
     #[test]
     fn info_line_skips_unknown_parts() {
         assert_eq!(

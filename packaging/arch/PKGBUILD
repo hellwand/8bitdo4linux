@@ -6,7 +6,7 @@ pkgdesc='Tools for 8BitDo controllers on Linux (daemon, CLI and GTK4 app)'
 arch=(x86_64)
 url='https://github.com/hellwand/8bitdo4linux'
 license=(GPL-3.0-or-later)
-depends=(systemd-libs gtk4 libadwaita)
+depends=(systemd-libs gtk4 libadwaita libsoup3)
 makedepends=(cargo)
 options=(!lto)
 
