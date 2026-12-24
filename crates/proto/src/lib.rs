@@ -14,6 +14,7 @@ pub mod macros;
 pub mod plan;
 pub mod profile;
 pub mod ultimate2;
+pub mod update;
 
 pub use crc::crc16_modbus;
 

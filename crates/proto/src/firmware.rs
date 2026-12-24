@@ -1,8 +1,8 @@
 //! Reading the firmware that runs, to compare it with the vendor's (no I/O).
 //!
-//! The commands of this channel can also erase, write and install firmware. The two builders here make only
-//! the ones that read, `05` (flash) and `c3` (checksums), and only for the running image (bank A): every address
-//! is checked in [`Target::holds`]. Which device is attached tells [`crate::commands::device_info`].
+//! The commands of this channel can also erase, write and install firmware (see [`crate::update`]). The two
+//! builders here make only the ones that read, `05` (flash) and `c3` (checksums), and only for the running image
+//! (bank A): every address is checked in [`Target::holds`]. Which device is attached tells [`crate::commands::device_info`].
 //!
 //! The tables hold a CRC-16/MODBUS and a byte sum per 0x1000 bytes of the vendor's images, nothing of the images
 //! themselves. The second chip of the controller is part of the image, but what runs on it cannot be read.
@@ -15,16 +15,16 @@ use crate::frame::{Header, REPORT_LEN, build_out};
 /// Channel of the controller behind the dongle. Its replies carry [`CH_DONGLE`]. [V]
 const CH_BEHIND_DONGLE: u8 = 0x06;
 /// Largest payload of a flash read. [V code]
-const READ_MAX: u32 = 46;
+pub(crate) const READ_MAX: u32 = 46;
 /// The firmware counts in steps of this, and leaves out a remainder without a word. [V code]
-const CHECKSUM_STEP: u32 = 0x80;
+pub(crate) const CHECKSUM_STEP: u32 = 0x80;
 /// It looks at 15 bits of the length only. [V code]
 const CHECKSUM_MAX: u32 = 0x7F80;
 /// Where the running image starts, on both devices. [V code]
-const BANK: u32 = 0x5000;
+pub(crate) const BANK: u32 = 0x5000;
 /// The product id in the image, the same as in [`crate::commands::DeviceInfo::pid`]. [V]
 pub const PRODUCT_ID_AT: u32 = BANK + 0x1C;
-const BLOCK: u32 = 0x1000;
+pub(crate) const BLOCK: u32 = 0x1000;
 
 /// Whose firmware to read, and over which way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,9 +44,13 @@ impl Target {
     pub fn pid(self) -> u16 {
         if self == Target::Dongle { 0x6013 } else { 0x6012 }
     }
+    /// Size of the vendor's image. [V]
+    pub(crate) fn image_len(self) -> u32 {
+        if self == Target::Dongle { 0x9E00 } else { 0x23800 }
+    }
     /// End of the vendor's image in flash. [V]
     fn image_end(self) -> u32 {
-        BANK + if self == Target::Dongle { 0x9E00 } else { 0x23800 }
+        BANK + self.image_len()
     }
     /// End of what may be read: on the controller with the rest of the last block, which is empty
     /// in the original and used by some modified firmware.
@@ -54,7 +58,7 @@ impl Target {
         if self == Target::Dongle { self.image_end() } else { 0x29000 }
     }
     /// `c3` adds this to its offset, without a check and with a wrap at 32 bits: the bank for updates. [V code]
-    fn checksum_base(self) -> u32 {
+    pub(crate) fn checksum_base(self) -> u32 {
         if self == Target::Dongle { 0x13000 } else { 0x32000 }
     }
     /// Is all of it in the running image?
@@ -63,9 +67,9 @@ impl Target {
     }
 }
 
-fn request(target: Target, cmd: u8, len: u32, offset: u32, data: &[u8]) -> Request {
-    let report =
-        build_out(Header { channel: target.channel(), cmd, len: len as u16, offset, ..Header::default() }, data);
+pub(crate) fn request(target: Target, header: Header, data: &[u8]) -> Request {
+    let cmd = header.cmd;
+    let report = build_out(Header { channel: target.channel(), ..header }, data);
     // The reply has the command where the request has the (unused) argument; the rest is in the same place.
     let mut header = [cmd; 14];
     header[1] = 0;
@@ -73,9 +77,14 @@ fn request(target: Target, cmd: u8, len: u32, offset: u32, data: &[u8]) -> Reque
     Request::new(report, Ack::Flash { header })
 }
 
+/// Without a check of the address.
+pub(crate) fn read_request(target: Target, address: u32, len: u32) -> Request {
+    request(target, Header { cmd: 0x05, len: len as u16, offset: address, ..Header::default() }, &[])
+}
+
 /// `05`: up to 46 bytes of flash at `address`. `None` outside of the running image. [V code]
 pub fn read(target: Target, address: u32, len: u32) -> Option<Request> {
-    (len <= READ_MAX && target.holds(address, len)).then(|| request(target, 0x05, len, address, &[]))
+    (len <= READ_MAX && target.holds(address, len)).then(|| read_request(target, address, len))
 }
 
 /// `c3`: the checksums of `len` bytes at `address`. `None` outside of the running image, and for a length that
@@ -84,10 +93,15 @@ pub fn checksum(target: Target, address: u32, len: u32) -> Option<Request> {
     if len > CHECKSUM_MAX || !len.is_multiple_of(CHECKSUM_STEP) || !target.holds(address, len) {
         return None;
     }
+    Some(checksum_request(target, address.wrapping_sub(target.checksum_base()), len))
+}
+
+/// Without a check of the place. `offset` counts from the bank for updates.
+pub(crate) fn checksum_request(target: Target, offset: u32, len: u32) -> Request {
     let mut data = [0u8; 12];
-    data[..4].copy_from_slice(&address.wrapping_sub(target.checksum_base()).to_le_bytes());
+    data[..4].copy_from_slice(&offset.to_le_bytes());
     data[4..8].copy_from_slice(&len.to_le_bytes());
-    Some(request(target, 0xC3, data.len() as u32, 0, &data))
+    request(target, Header { cmd: 0xC3, len: data.len() as u16, ..Header::default() }, &data)
 }
 
 /// The bytes that `05` read; `None` if the device refused (status) or this is another reply.
