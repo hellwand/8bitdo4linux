@@ -151,6 +151,12 @@ impl OpError {
     pub fn device(msg: impl Into<String>) -> Self {
         Self { code: "device_error", msg: msg.into() }
     }
+    /// The controller is in D-input mode.
+    pub fn read_only() -> Self {
+        let msg = "settings are not available in D-input mode; hold Home until the controller is off, \
+                   then press Home alone to switch it on in X-input mode";
+        Self { code: "read_only_mode", msg: msg.into() }
+    }
 }
 
 impl From<UnknownBank> for OpError {

@@ -6,8 +6,8 @@ use serde::Serialize;
 /// USB IDs: dongle with a linked controller in X-input mode and controller on cable share this PID.
 pub const VID: u16 = 0x2dc8;
 pub const PID_CONFIG: u16 = 0x310b;
-/// Dongle with a controller powered on in D-input mode (6012 is also what `05 08` reports for the
-/// controller on the cable). Whether it carries the vendor config interface is untested.
+/// Dongle with a controller switched on in D-input mode: a gamepad and nothing else, so no vendor commands
+/// (see [`crate::dinput`]). `05 08` also reports 6012, for the controller on the cable.
 pub const PID_DINPUT: u16 = 0x6012;
 /// Dongle without a linked controller (no replies).
 pub const PID_DONGLE_IDLE: u16 = 0x6013;

@@ -38,6 +38,20 @@ and bootloader commands are never sent.
 <img src="docs/screenshots/lighting.png" width="47%" alt="The Lighting page in a dark theme: the controller picture with the lit stick rings and the effect on the left, color wheels for ring and background, brightness and speed on the right">
 </p>
 
+## Modes of the controller
+
+In 2.4 GHz mode a button held while switching on selects how the controller appears to the PC. To change it,
+hold Home until the controller is off, then switch it on again:
+
+| Mode | Switch on with | Good for | With this project |
+|---|---|---|---|
+| **X-input** | Home alone | almost all games, vibration | everything: battery, live view, all settings |
+| **D-input** | B held + Home | games and tools that use motion (gyro), or P1, P2, L4 and R4 as buttons of their own | battery and live view; settings can only be read and changed in X-input mode |
+
+The profile set up in X-input mode, with its mappings and macros, also acts in D-input mode. P1, P2, L4 and R4 are
+buttons of their own there only while they are set to "Disabled", as from the factory. D-input mode was tested with
+the dongle only, not over the cable or Bluetooth.
+
 ## How it works
 
 ```
@@ -52,6 +66,9 @@ controller --2.4G--> dongle --hidraw (vendor config interface)--> daemon (root, 
   node changes at every switch). The daemon watches kernel uevents and finds the config channel by
   its report descriptor (usage page 0xFF7A). Dongle and cable are told apart by the vendor command
   `05 08`.
+- In D-input mode the dongle is `2dc8:6012`, a gamepad without the vendor interface. The daemon only reads its
+  input reports: a moment of them for the battery, once per minute, and all of them only while a client
+  uses `input watch`. It sends nothing.
 - The dongle answers a vendor command only after the controller's input reports have been read; if
   no program reads them, it stalls and the controller drops the link and powers off. The daemon
   therefore keeps the controller's input devices open and drains them; games still get every event.
@@ -87,6 +104,7 @@ Everyone else gets one `access_denied` error line.
 8bitdo4linux status --direct      # one raw read of the hidraw, no daemon (root: it must hold the input nodes open)
 8bitdo4linux watch                # state events as JSON lines
 8bitdo4linux input [--device ID]  # live sticks (-1..1), triggers (0..1) and buttons as JSON lines, max 30/s
+8bitdo4linux input --motion       # also rotation (degrees/s) and acceleration (g); only in D-input mode
 8bitdo4linux refresh              # sample now
 8bitdo4linux profile list|active  # slots, names, active slot
 8bitdo4linux profile activate 1|none [--persist]   # switch the active slot (until power-off; --persist saves it to flash)
@@ -230,13 +248,16 @@ needs the variable even with `--tag`, because cargo's checkout does not contain 
 ## Known limitations
 
 - The output mode (X-input, D-input or Switch) is chosen on the controller by a button held at
-  power-on in 2.4 GHz mode; no command reads or changes it, and the app does not show it. The vendor
+  power-on in 2.4 GHz mode ("Modes of the controller" above); no command changes it. The vendor
   command `05 01` is the position of the transport switch (2.4 GHz/USB or Bluetooth); the daemon uses
   it only to pick the profile bank.
 - X-input (dongle `2dc8:310b`) is the supported mode. In D-input mode (hold B while switching on with Home) the
   dongle is `2dc8:6012` and has only a gamepad interface: the daemon does not see the controller, so no battery and no
   configuration. The mappings, combinations and macros of the active profile work there too. Home alone brings
   X-input back.
+- In D-input mode there are no settings, no vibration test, no calibration, no backup and no firmware version: the
+  controller has no interface for them there. The daemon knows this mode by the exact start of the report
+  descriptor over the dongle and leaves any other device with that id alone.
 - Switch mode (dongle shows up as `057e:2009`, a Switch Pro Controller) is not supported: the
   daemon does not see the controller then, so no battery and no configuration.
 

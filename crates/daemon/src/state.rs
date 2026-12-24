@@ -14,11 +14,21 @@ pub enum Connection {
     Unknown,
 }
 
+/// What the controller was switched on as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Xinput,
+    /// Only its input reports are read; nothing is ever sent to it.
+    Dinput,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DeviceState {
     pub id: String,
     pub model: &'static str,
     pub name: &'static str,
+    pub mode: Mode,
     pub connection: Connection,
     pub battery_percent: Option<u8>,
     pub charging: Option<bool>,

@@ -8,12 +8,18 @@
 //! resumes only after a short quiet time ([`OP_QUIET`]).
 //! While at least one client watches the state, the active slot is read every [`ACTIVE_POLL`]
 //! so that a profile switch with the controller's own button reaches the clients.
+//!
+//! In D-input mode the controller is only read: nothing is sent to it, its node is opened without write
+//! access and only for a moment ([`Dev::open`], [`read_battery`]), because it sends about 1000 reports per
+//! second to whoever has it open. It has the same id as in X-input mode, so what is still to be saved or put
+//! back there ([`Left`]) has to wait until that mode is back.
 
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
+use std::fs::File;
+use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -27,9 +33,10 @@ use crate::hub::Hub;
 use crate::model::{self, Model, Reading};
 use crate::ops::{self, HidrawTransport, Op, OpError, Outcome, Reached, Traced, Transport};
 use crate::smooth::median;
-use crate::state::{CalibrationState, Connection, DeviceState, PROTOCOL, ProfilesSummary, State};
+use crate::state::{CalibrationState, Connection, DeviceState, Mode, PROTOCOL, ProfilesSummary, State};
 use crate::uhid::UhidBattery;
 use eightbitdo_proto::commands::{CalTarget, rumble_report};
+use eightbitdo_proto::dinput;
 use eightbitdo_proto::profile::{Config, GamepadMode, Rumble};
 
 /// Reads per sample, spacing between them, and spacing between samples.
@@ -100,6 +107,8 @@ struct Left {
     flash: Option<Config>,
     bank: Option<GamepadMode>,
     stored: Option<Option<u8>>,
+    /// See [`Dev::in_step`].
+    in_step: bool,
 }
 
 fn full(r: Rumble) -> Rumble {
@@ -158,11 +167,12 @@ pub struct Options {
 }
 
 /// What a scan found, by device id.
-type Found = BTreeMap<String, (&'static dyn Model, HidrawInfo)>;
+type Found = BTreeMap<String, (&'static dyn Model, Mode, HidrawInfo)>;
 
 struct Dev {
     id: String,
     model: &'static dyn Model,
+    mode: Mode,
     node: PathBuf,
     /// The hid device behind `node`; every re-enumeration makes a new one.
     sysdev: PathBuf,
@@ -229,16 +239,20 @@ struct Dev {
 }
 
 impl Dev {
-    fn new(id: String, model: &'static dyn Model, info: &HidrawInfo, settle: Duration) -> Self {
+    fn new(id: String, model: &'static dyn Model, mode: Mode, info: &HidrawInfo, settle: Duration) -> Self {
         let ready_at = Instant::now() + settle;
         Self {
             id,
             model,
+            mode,
             node: info.node.clone(),
             sysdev: info.sysdev.clone(),
             // Telling dongle from cable needs more than the read-only battery query
             // (both are 2dc8:310b with identical strings); not guessed.
-            connection: Connection::Unknown,
+            connection: match mode {
+                Mode::Xinput => Connection::Unknown,
+                Mode::Dinput => Connection::Dongle, // see `Model::mode`
+            },
             reads: Vec::new(),
             attempts: 0,
             sampling: true,
@@ -268,6 +282,14 @@ impl Dev {
             switch_lost: false,
             bank: None,
             relinked: false,
+        }
+    }
+
+    /// The node for commands.
+    fn open(&self) -> io::Result<File> {
+        match self.mode {
+            Mode::Xinput => hidraw::open(&self.node),
+            Mode::Dinput => Err(io::Error::other("nothing is sent in D-input mode")),
         }
     }
 
@@ -304,7 +326,7 @@ impl Dev {
 
     /// One read of the active slot (see [`Dev::poll_due`]).
     fn poll_active(&mut self) {
-        let r = match hidraw::open(&self.node) {
+        let r = match self.open() {
             Ok(file) => {
                 let mut t = HidrawTransport(file);
                 self.exec(|_| ops::run(&Op::ProfileActive, None, &mut t, &mut |_, _, _| {}))
@@ -479,7 +501,7 @@ impl Dev {
 
     /// [`Dev::stop_rumble`] outside of an operation.
     fn end_rumble(&mut self) {
-        match hidraw::open(&self.node) {
+        match self.open() {
             Ok(file) => _ = self.stop_rumble(&mut HidrawTransport(file)),
             // The controller is gone, and stops by itself.
             Err(_) => self.rumble_until = self.raised.map(|_| Instant::now() + COMMIT_BACKOFF),
@@ -611,6 +633,7 @@ impl Dev {
             flash: self.flash.clone(),
             bank: self.bank,
             stored: self.stored,
+            in_step: false,
         }
     }
 
@@ -625,7 +648,7 @@ impl Dev {
     }
 
     fn commit(&mut self) {
-        let r = match hidraw::open(&self.node) {
+        let r = match self.open() {
             Ok(file) => self.save(&mut HidrawTransport(file)),
             Err(e) => Err(OpError::device(format!("open {}: {e}", self.node.display()))),
         };
@@ -645,8 +668,11 @@ impl Dev {
         self.run_op(&Op::SettingsCommit, t, &mut |_, _, _| {}).map(|_| ())
     }
 
-    /// During a calibration session only `save` and `abort` are allowed.
+    /// During a calibration session only `save` and `abort` are allowed, in D-input mode nothing at all.
     fn gate(&self, op: &Op) -> Result<(), OpError> {
+        if self.mode == Mode::Dinput {
+            return Err(OpError::read_only());
+        }
         match (&self.calibration, op) {
             (Some(_), Op::CalibrateSave(_) | Op::CalibrateAbort) | (None, _) => Ok(()),
             (Some(c), _) => Err(OpError {
@@ -687,6 +713,7 @@ impl Dev {
             id: self.id.clone(),
             model: self.model.key(),
             name: self.model.name(),
+            mode: self.mode,
             connection: self.connection,
             battery_percent: self.battery,
             charging: match self.connection {
@@ -879,8 +906,8 @@ impl Worker {
             return;
         }
         let r = self.run_job_inner(&mut job);
-        // The same as `Dev::hold_back`, for a controller that is away.
-        if matches!(&r, Err(e) if e.code == "no_device") && job.op.replaces_settings() {
+        // The same as `Dev::hold_back`, for a controller that is away or in D-input mode.
+        if matches!(&r, Err(e) if matches!(e.code, "no_device" | "read_only_mode")) && job.op.replaces_settings() {
             let named = |id: &String| job.device.as_ref().is_none_or(|d| d == id);
             for (_, l) in self.left.iter_mut().filter(|(id, l)| l.unsaved && named(id)) {
                 (l.torn, l.commit_at) = (true, None);
@@ -918,7 +945,7 @@ impl Worker {
                 msg: format!("the controller linked just now; try again in {} s", wait.as_secs() + 1),
             });
         }
-        let file = hidraw::open(&d.node).map_err(|e| {
+        let file = d.open().map_err(|e| {
             d.hold_back(&job.op);
             OpError::device(format!("open {}: {e}", d.node.display()))
         })?;
@@ -968,27 +995,44 @@ impl Worker {
 
         let mut found: Found = BTreeMap::new();
         for info in hidraw::scan() {
-            if let Some(m) = model::find(&info) {
+            if let Some((m, mode)) = model::find(&info) {
                 let id = if info.uniq.is_empty() { info.node.display().to_string() } else { info.uniq.clone() };
-                found.insert(id, (m, info));
+                found.insert(id, (m, mode, info));
             }
         }
+        self.take_in(found, now);
+    }
+
+    fn take_in(&mut self, found: Found, now: Instant) {
         self.forget_missing(&found, now);
-        for (id, (m, info)) in found {
+        for (id, (m, mode, info)) in found {
             match self.devs.get_mut(&id) {
                 Some(d) => d.node = info.node, // the node changes when the device hot-switches
                 None => {
                     eprintln!("8bitdo4linux: {} {id} at {}", m.name(), info.node.display());
-                    // Before any vendor command: keep the controller's input endpoints drained,
-                    // or the dongle hangs on its reply (see evdev.rs).
-                    let held = crate::evdev::hold(&info.sysdev);
-                    if held == 0 {
-                        eprintln!("8bitdo4linux: {id}: no input nodes held; queries may hang the dongle");
-                    }
-                    let settle = settle_for(&self.settle, &id);
-                    let mut d = Dev::new(id.clone(), m, &info, settle);
-                    d.in_step = self.scanned; // switched on, unless `left` knows better
-                    self.adopt(&mut d);
+                    let d = match mode {
+                        Mode::Xinput => {
+                            // Before any vendor command: keep the controller's input endpoints drained,
+                            // or the dongle hangs on its reply (see evdev.rs).
+                            let held = crate::evdev::hold(&info.sysdev);
+                            if held == 0 {
+                                eprintln!("8bitdo4linux: {id}: no input nodes held; queries may hang the dongle");
+                            }
+                            let settle = settle_for(&self.settle, &id);
+                            let mut d = Dev::new(id.clone(), m, mode, &info, settle);
+                            d.in_step = self.scanned; // switched on, unless `left` knows better
+                            self.adopt(&mut d);
+                            d
+                        }
+                        Mode::Dinput => {
+                            // The mode is chosen when switching on, and its profile button saves the active
+                            // slot at once. The rest shows when the settings can be read again.
+                            if let Some(l) = self.left.get_mut(&id) {
+                                (l.stored, l.in_step) = (None, true);
+                            }
+                            Dev::new(id.clone(), m, mode, &info, SETTLE)
+                        }
+                    };
                     self.devs.insert(id, d);
                 }
             }
@@ -1000,7 +1044,7 @@ impl Worker {
     fn adopt(&mut self, d: &mut Dev) {
         let Some(l) = self.left.remove(&d.id) else { return };
         (d.raised, d.unsaved, d.torn, d.commit_at, d.flash) = (l.raised, l.unsaved, l.torn, l.commit_at, l.flash);
-        (d.bank, d.stored, d.in_step) = (l.bank, l.stored, false);
+        (d.bank, d.stored, d.in_step) = (l.bank, l.stored, l.in_step);
         d.rumble_until = d.raised.map(|_| d.ready_at);
         d.relinked = d.unsaved || d.torn;
     }
@@ -1013,10 +1057,12 @@ impl Worker {
     fn forget_missing(&mut self, found: &Found, now: Instant) {
         let (settle, left) = (&mut self.settle, &mut self.left);
         self.devs.retain(|id, d| {
-            let keep = found.get(id).is_some_and(|(_, info)| info.sysdev == d.sysdev);
+            let keep = found.get(id).is_some_and(|(_, _, info)| info.sysdev == d.sysdev);
             if !keep {
                 eprintln!("8bitdo4linux: {id} disappeared");
-                if d.raised.is_some() || d.unsaved || d.torn || d.active_saved() != Some(true) {
+                // Without the settings in D-input mode; what is left of X-input mode stays.
+                let known = d.mode == Mode::Xinput;
+                if known && (d.raised.is_some() || d.unsaved || d.torn || d.active_saved() != Some(true)) {
                     left.insert(id.clone(), d.left());
                 }
                 if d.calibration.is_some() {
@@ -1059,7 +1105,7 @@ impl Worker {
             }
             sample_step(d, uhid_enabled);
             // Two samples on one link: the settle time worked, forget any backoff.
-            if d.samples >= 2 {
+            if d.samples >= 2 && d.mode == Mode::Xinput {
                 self.settle.remove(&d.id);
             }
         }
@@ -1109,12 +1155,12 @@ impl Worker {
 fn sample_step(d: &mut Dev, uhid_enabled: bool) {
     d.attempts += 1;
     let got = read_battery(d);
-    if let Some(r) = got {
-        d.reads.push(r.percent);
-        d.last = Some(r);
+    if let Some(percent) = got {
+        d.reads.push(percent);
     }
-    // No reply at all on the first try (e.g. cable): do not spend two more timeouts.
-    let give_up = d.reads.is_empty();
+    // No reply at all on the first try (e.g. cable): do not spend two more timeouts. In D-input mode the
+    // dongle may only not know the level yet.
+    let give_up = d.reads.is_empty() && d.mode == Mode::Xinput;
     if d.attempts < READS_PER_SAMPLE && !give_up {
         d.next = Instant::now() + READ_SPACING;
         return;
@@ -1151,9 +1197,16 @@ fn blamed_settle(
     (short_link && dropped.saturating_duration_since(q) <= BLAME_WINDOW).then(|| (current * 2).min(SETTLE_MAX))
 }
 
-fn read_battery(d: &mut Dev) -> Option<Reading> {
+/// The raw percentage. In X-input mode this also notes what else the answer tells.
+fn read_battery(d: &mut Dev) -> Option<u8> {
+    if d.mode == Mode::Dinput {
+        return battery_from_input(&d.node)
+            .map_err(|e| eprintln!("8bitdo4linux: read {}: {e}", d.node.display()))
+            .ok()
+            .flatten();
+    }
     d.last_query = Some(Instant::now());
-    let mut f = hidraw::open(&d.node).map_err(|e| eprintln!("8bitdo4linux: open {}: {e}", d.node.display())).ok()?;
+    let mut f = d.open().map_err(|e| eprintln!("8bitdo4linux: open {}: {e}", d.node.display())).ok()?;
     let reading = hidraw::query(&mut f, &d.model.battery_request(), REPLY_TIMEOUT, |r| d.model.parse_battery(r))
         .map_err(|e| eprintln!("8bitdo4linux: read {}: {e}", d.node.display()))
         .ok()
@@ -1166,7 +1219,15 @@ fn read_battery(d: &mut Dev) -> Option<Reading> {
             d.connection = c;
         }
     }
-    Some(reading)
+    let percent = reading.percent;
+    d.last = Some(reading);
+    Some(percent)
+}
+
+/// The battery level out of the input reports of D-input mode. The node is closed again at once.
+pub fn battery_from_input(node: &Path) -> io::Result<Option<u8>> {
+    let mut f = hidraw::open_to_read(node)?;
+    hidraw::receive(&mut f, REPLY_TIMEOUT, |r| dinput::parse(r)?.battery)
 }
 
 fn update_uhid(d: &mut Dev, percent: u8) {
@@ -1241,9 +1302,9 @@ mod tests {
             vid: 0x2dc8,
             pid: 0x310b,
             uniq: String::new(),
-            rdesc_head: [0x06, 0x7a, 0xff],
+            rdesc_head: [0x06, 0x7a, 0xff, 0x09, 0x01, 0xa1, 0x01, 0x85],
         };
-        let mut d = Dev::new("X".into(), &model::Ultimate2, &info, Duration::ZERO);
+        let mut d = Dev::new("X".into(), &model::Ultimate2, Mode::Xinput, &info, Duration::ZERO);
         d.next = Instant::now();
         d
     }
@@ -2238,25 +2299,200 @@ mod tests {
         assert!(rx.try_recv().is_err(), "it ran (and failed without a device)");
     }
 
+    const NOWHERE: &str = "/nowhere/hidraw0";
+
+    /// A scan that found controller X, always under the same id.
+    fn found(mode: Mode, sysdev: &str, node: &str) -> Found {
+        let (pid, rdesc_head) = match mode {
+            Mode::Xinput => (0x310b, [0x06, 0x7a, 0xff, 0x09, 0x01, 0xa1, 0x01, 0x85]),
+            Mode::Dinput => (0x6012, dinput::DESCRIPTOR_HEAD),
+        };
+        let (node, sysdev) = (node.into(), sysdev.into());
+        let info = HidrawInfo { node, sysdev, bus: 3, vid: 0x2dc8, pid, uniq: "X".into(), rdesc_head };
+        let (m, mode) = model::find(&info).unwrap();
+        BTreeMap::from([("X".into(), (m, mode, info))])
+    }
+
     /// Only a new Dev gets its input nodes held; undrained nodes hang the dongle.
     #[test]
     fn a_controller_back_on_another_hid_device_starts_over() {
-        let info = |dir: &str| HidrawInfo {
-            node: PathBuf::from("/dev/hidraw0"),
-            sysdev: PathBuf::from(dir),
-            bus: 3,
-            vid: 0x2dc8,
-            pid: 0x310b,
-            uniq: "X".into(),
-            rdesc_head: [0x06, 0x7a, 0xff],
-        };
-        let found = |dir: &str| -> Found { BTreeMap::from([("X".into(), (&model::Ultimate2 as _, info(dir)))]) };
         let mut w = test_worker();
-        w.devs.insert("X".into(), Dev::new("X".into(), &model::Ultimate2, &info("a.1"), Duration::ZERO));
-        w.forget_missing(&found("a.1"), Instant::now());
+        w.devs.insert("X".into(), test_dev());
+        w.devs.get_mut("X").unwrap().sysdev = "a.1".into();
+        w.forget_missing(&found(Mode::Xinput, "a.1", NOWHERE), Instant::now());
         assert_eq!(w.devs.len(), 1, "the same device stays");
-        w.forget_missing(&found("a.2"), Instant::now());
+        w.forget_missing(&found(Mode::Xinput, "a.2", NOWHERE), Instant::now());
         assert!(w.devs.is_empty());
+    }
+
+    /// A file in place of the node in D-input mode: every open reads the report `raw` once.
+    struct Node(PathBuf, Vec<u8>);
+
+    impl Node {
+        fn new(test: &str, raw: Vec<u8>) -> Self {
+            let path = std::env::temp_dir().join(format!("8bitdo4linux-{test}-{}", std::process::id()));
+            std::fs::write(&path, &raw).unwrap();
+            Self(path, raw)
+        }
+        fn path(&self) -> &str {
+            self.0.to_str().unwrap()
+        }
+    }
+
+    impl Drop for Node {
+        /// Whatever a test did, nothing may have been written to it.
+        fn drop(&mut self) {
+            let now = std::fs::read(&self.0);
+            let _ = std::fs::remove_file(&self.0);
+            if !std::thread::panicking() {
+                assert_eq!(now.unwrap(), self.1, "written to the controller in D-input mode");
+            }
+        }
+    }
+
+    fn at_rest(battery: u8) -> Vec<u8> {
+        let mut raw = vec![0u8; dinput::REPORT_LEN];
+        (raw[0], raw[1], raw[14]) = (0x01, 0x0f, battery);
+        raw[2..6].fill(0x7f);
+        raw
+    }
+
+    fn ask(w: &mut Worker, op: Op) -> Result<serde_json::Value, OpError> {
+        let (done, rx) = channel();
+        let abandoned = Arc::new(AtomicBool::new(false));
+        w.run_job(OpJob { device: None, op, progress: Box::new(|_, _, _| {}), done, abandoned });
+        rx.recv().unwrap()
+    }
+
+    /// Everything the worker does by itself, as if a long time had passed.
+    fn let_pass(w: &mut Worker) {
+        for d in w.devs.values_mut() {
+            let past = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
+            (d.ready_at, d.next, d.next_poll) = (past, past, past);
+            d.commit_at = d.commit_at.map(|_| past);
+            d.rumble_until = d.rumble_until.map(|_| past);
+        }
+        w.commit_due();
+        w.stop_rumble_due();
+        w.sample_due();
+        w.poll_due();
+    }
+
+    /// Why: the serial number is the same in both modes. Unsaved settings, a lent vibration level and the
+    /// slot in the flash belong to X-input mode: they must not be written, forgotten or replaced meanwhile,
+    /// and be compared with the controller when it is back. It was switched off for the change, so its
+    /// working copy is then the flash, and there is nothing to save.
+    #[test]
+    fn dinput_mode_leaves_what_xinput_mode_left_behind_alone() {
+        let node = Node::new("both-modes", at_rest(62));
+        for torn in [false, true] {
+            let (mut d, mut f) = (test_dev(), weak());
+            d.sysdev = "a.1".into();
+            d.in_step = true;
+            let activate = Op::ProfileActivate { slot: Some(1), persist: false };
+            for op in [&Op::ProfileList, &activate, &speed(3, false), &FULL] {
+                d.run_op(op, &mut f, &mut |_, _, _| {}).unwrap();
+            }
+            d.torn = torn;
+            assert!(d.unsaved && d.raised.is_some() && d.commit_at.is_some() && d.active_saved() == Some(false));
+            let mut w = test_worker();
+            w.devs.insert("X".into(), d);
+            w.take_in(found(Mode::Dinput, "a.2", node.path()), Instant::now());
+            w.settle.insert("X".into(), SETTLE * 4);
+            for _ in 0..2 * READS_PER_SAMPLE {
+                let_pass(&mut w);
+            }
+            let d = &w.devs["X"];
+            assert!(!d.unsaved && !d.torn && d.raised.is_none() && d.commit_at.is_none() && d.profiles.is_none());
+            assert_eq!((d.battery, w.settle.get("X")), (Some(62), Some(&(SETTLE * 4))));
+            // Off and on in the same mode, then back.
+            w.take_in(BTreeMap::new(), Instant::now());
+            w.take_in(found(Mode::Dinput, "a.3", node.path()), Instant::now());
+            w.take_in(found(Mode::Xinput, "a.4", NOWHERE), Instant::now());
+            f.flash[18] = 2; // the profile button in D-input mode
+            f.restart(3);
+            f.sent.clear();
+            let d = w.devs.get_mut("X").unwrap();
+            assert!(w.left.is_empty() && d.unsaved && d.torn == torn && d.raised.is_some() && d.relinked);
+            d.stop_rumble(&mut f).unwrap();
+            d.save(&mut f).unwrap();
+            let p = d.state().profiles.unwrap();
+            assert_eq!((p.active, p.unsaved, p.active_saved), (Some(2), false, Some(true)));
+            assert!(!d.torn && d.raised.is_none() && d.commit_at.is_none());
+            assert!(f.sent.iter().all(|r| r[2] != 0x01) && commits(&f) == 0, "only read");
+            assert_eq!(f.obj, f.flash);
+        }
+    }
+
+    /// Why: nothing at all is sent in this mode. The refusal has to say how to get out of it, and it must be
+    /// the same for everything, also for what would not need the controller.
+    #[test]
+    fn every_operation_is_refused_in_dinput_mode() {
+        let node = Node::new("refused", at_rest(62));
+        let mut w = test_worker();
+        w.take_in(found(Mode::Dinput, "a.1", node.path()), Instant::now());
+        let hold = Op::RumbleHold { left: 1, right: 1, full: false };
+        for op in [
+            Op::ProfileGet(ops::Which::All),
+            Op::ProfileList,
+            Op::ProfileActive,
+            Op::ProfileActivate { slot: None, persist: true },
+            Op::ProfileDelete(0),
+            Op::SettingsCommit,
+            speed(3, false),
+            Op::MacroDelete(0, 0),
+            Op::LedGet,
+            Op::LedSet(LedEffect::Hotwheel),
+            Op::CalibrateStart(CalTarget::Both),
+            Op::CalibrateSave(None),
+            Op::CalibrateAbort,
+            Op::Reset,
+            hold,
+        ] {
+            let name = format!("{op:?}");
+            let e = ask(&mut w, op).unwrap_err();
+            assert!(e.code == "read_only_mode" && e.msg.contains("press Home alone"), "{name}: {e:?}");
+        }
+        assert!(w.devs["X"].open().is_err());
+    }
+
+    /// Why: as with a controller that is away, whoever wanted to replace unsaved settings must not find them
+    /// saved by themselves later.
+    #[test]
+    fn a_refused_replacement_keeps_unsaved_settings_from_being_saved() {
+        let node = Node::new("replacement", at_rest(62));
+        let mut d = test_dev();
+        d.run_op(&speed(3, false), &mut Fake::new(IMG_02), &mut |_, _, _| {}).unwrap();
+        let mut w = test_worker();
+        w.devs.insert("X".into(), d);
+        w.take_in(found(Mode::Dinput, "a.2", node.path()), Instant::now());
+        ask(&mut w, Op::ProfileList).unwrap_err();
+        assert!(!w.left["X"].torn && w.left["X"].commit_at.is_some());
+        ask(&mut w, Op::SettingsSet(0, serde_json::json!({}))).unwrap_err();
+        assert!(w.left["X"].torn && w.left["X"].commit_at.is_none());
+    }
+
+    /// The battery has to show up like in X-input mode, and nothing that is not known may be claimed.
+    #[test]
+    fn dinput_mode_shows_the_battery_and_no_settings() {
+        let state = |battery: u8| {
+            let node = Node::new(&format!("battery-{battery}"), at_rest(battery));
+            let mut w = test_worker();
+            w.take_in(found(Mode::Dinput, "a.1", node.path()), Instant::now());
+            for _ in 0..READS_PER_SAMPLE {
+                assert!(w.devs["X"].sampling);
+                let_pass(&mut w);
+            }
+            assert!(w.devs["X"].next > Instant::now() + SAMPLE_INTERVAL / 2 && !w.devs["X"].sampling);
+            serde_json::to_value(w.devs["X"].state()).unwrap()
+        };
+        let s = state(93);
+        assert_eq!((&s["mode"], &s["connection"]), (&"dinput".into(), &"dongle".into()));
+        assert_eq!((&s["battery_percent"], &s["charging"]), (&93.into(), &false.into()));
+        for unknown in ["profiles", "firmware", "colour", "calibration"] {
+            assert!(s[unknown].is_null(), "{unknown}: {s}");
+        }
+        assert_eq!(serde_json::to_value(test_dev().state()).unwrap()["mode"], "xinput");
     }
 
     #[test]

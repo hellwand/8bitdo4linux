@@ -24,7 +24,8 @@ Success: `{"id":1,"ok":true,"result":<any JSON>}`
 Failure: `{"id":1,"ok":false,"error":"human readable message","code":"machine_code"}`
 
 Error codes: `access_denied`, `bad_request` (unparseable line or missing id/args),
-`unknown_command`, `bad_args`, `no_device`, `device_busy`, `device_error`, `internal`.
+`unknown_command`, `bad_args`, `no_device`, `device_busy`, `device_error`,
+`read_only_mode` (the controller is in D-input mode, see "State object"), `internal`.
 `code` may be absent in old daemons; clients must rely on `ok` and show `error`.
 
 ## Commands
@@ -35,7 +36,7 @@ Error codes: `access_denied`, `bad_request` (unparseable line or missing id/args
 | `["status"]` | the state object (below) |
 | `["refresh"]` | triggers an immediate battery sample for all devices, then returns the new state |
 | `["watch"]` | `{"subscribed":true}`, then the connection also receives events (below) until closed. The current state is sent immediately as the first event. |
-| `["input","watch"]`, optional trailing `--device <id>` | `{"subscribed":true,"device":"A1B2C3D4E5"}`, then `input` events (below) for that controller until the connection closes or `["input","unwatch"]` (`{"unsubscribed":true}`). A second `input watch` on the same connection replaces the first. `no_device` for an unknown id or no controller, `bad_args` with several controllers and no `--device` |
+| `["input","watch"]`, optional `"--motion"`, optional trailing `--device <id>` | `{"subscribed":true,"device":"A1B2C3D4E5"}`, then `input` events (below) for that controller until the connection closes or `["input","unwatch"]` (`{"unsubscribed":true}`). A second `input watch` on the same connection replaces the first. `no_device` for an unknown id or no controller, `bad_args` with several controllers and no `--device`, and for `--motion` if the controller is not in D-input mode |
 
 Device commands (details, JSON shapes and the protocol behind them: [profile-protocol.md](profile-protocol.md)).
 Slots are 0-based. Complex values travel as one JSON string argument. A trailing
@@ -179,6 +180,7 @@ Rules for every device command:
       "id": "A1B2C3D4E5",
       "model": "ultimate2",
       "name": "8BitDo Ultimate 2 Wireless",
+      "mode": "xinput",
       "connection": "dongle",
       "battery_percent": 62,
       "charging": null,
@@ -193,6 +195,10 @@ Rules for every device command:
 
 - `id`: stable per physical dongle/controller (USB serial); use it to address a device in later commands.
 - `model`: model key of the daemon's model modules (`ultimate2`, more later).
+- `mode`: `"xinput"` or `"dinput"`, as the controller was switched on; missing in daemons up to 0.2.0, which know
+  X-input only. `id` is the same in both. In `"dinput"` the daemon only reads: `firmware`, `colour`, `profiles` and
+  `calibration` are `null`, and every device command fails with `read_only_mode`. Settings that were not saved in
+  X-input mode are neither saved nor reported meanwhile. In between the controller disappears, as it has to be switched off.
 - `connection`: `"dongle"` (2.4 GHz), `"cable"`, or `"unknown"` (version 1 daemons cannot tell them apart
   without sending more than the battery query; they are the same USB device 2dc8:310b).
 - `battery_percent`: smoothed 0..100, or `null` if unknown (e.g. no reply over the cable).
@@ -237,11 +243,17 @@ must not take it for the response).
   outer limit in firmware; no raw sensor values are available.
 - `buttons`: the digital buttons held down, as games see them (after the profile's mapping): `A`,
   `B`, `X`, `Y`, `LB`, `RB`, `Select`, `Start`, `Home`, `L3`, `R3`, `Up`, `Down`, `Left`, `Right`.
-- `ms`: time of the change in milliseconds (kernel event time); only differences are meaningful.
+  In D-input mode also `P1`, `P2`, `L4`, `R4`, each while its function is "Disabled". Clients ignore names they do not know.
+- `motion` (only with `--motion`, only in D-input mode): `{"gyro":[0.1,-0.2,0.0],"accel":[0.01,1.02,0.03]}`, rotation
+  around x, y, z in degrees per second and acceleration along them in g. With the controller flat on the table x points to
+  the right, y up and z to the player; the rotations are right-handed (x is positive when the top edge goes up, y when the
+  controller turns to the left). At rest `accel` is 1 on the axis that points up.
+- `ms`: time of the change in milliseconds (kernel event time, in D-input mode when it was read); only differences are meaningful.
 - The current position is sent at once, then only changes, at most every 33 ms (~30 per second); a
   pressed or released button is sent at once.
 - `{"event":"input","device":"…","connected":false}` once when the gamepad node disappears
   (unplugged); samples resume by themselves when it comes back.
+- In D-input mode the values come from the input reports of the hidraw node instead, in the same form.
 - The daemon reads the node with its own file descriptor only while someone subscribes; it never
   grabs the device, games keep getting every event.
 

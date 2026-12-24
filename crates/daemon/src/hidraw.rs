@@ -19,7 +19,7 @@ pub struct HidrawInfo {
     pub pid: u16,
     pub uniq: String,
     /// First bytes of the report descriptor.
-    pub rdesc_head: [u8; 3],
+    pub rdesc_head: [u8; 8],
 }
 
 /// Parses `HID_ID=0003:00002DC8:0000310B` and `HID_UNIQ=` out of a hid device's uevent.
@@ -50,7 +50,7 @@ pub fn scan_in(root: &Path) -> Vec<HidrawInfo> {
         let dev = entry.path().join("device");
         let Ok(uevent) = fs::read_to_string(dev.join("uevent")) else { continue };
         let Some((bus, vid, pid, uniq)) = parse_uevent(&uevent) else { continue };
-        let mut rdesc_head = [0u8; 3];
+        let mut rdesc_head = [0u8; 8];
         let Ok(mut f) = File::open(dev.join("report_descriptor")) else { continue };
         if f.read_exact(&mut rdesc_head).is_err() {
             continue;
@@ -66,15 +66,29 @@ pub fn open(node: &Path) -> io::Result<File> {
     OpenOptions::new().read(true).write(true).open(node)
 }
 
+/// Only for reading: a write to this file fails.
+pub fn open_to_read(node: &Path) -> io::Result<File> {
+    File::open(node)
+}
+
 /// Sends `request`, then waits up to `timeout` for a report accepted by `accept`. Other
 /// reports (stale replies, input) are skipped. `Ok(None)` means no matching reply.
 pub fn query<T>(
     file: &mut File,
     request: &[u8],
     timeout: Duration,
-    mut accept: impl FnMut(&[u8]) -> Option<T>,
+    accept: impl FnMut(&[u8]) -> Option<T>,
 ) -> io::Result<Option<T>> {
     file.write_all(request)?;
+    receive(file, timeout, accept)
+}
+
+/// The second half of [`query`], for reports that come without being asked for.
+pub fn receive<T>(
+    file: &mut File,
+    timeout: Duration,
+    mut accept: impl FnMut(&[u8]) -> Option<T>,
+) -> io::Result<Option<T>> {
     let deadline = Instant::now() + timeout;
     let mut buf = [0u8; 64];
     loop {

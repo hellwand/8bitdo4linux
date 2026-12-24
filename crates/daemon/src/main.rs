@@ -65,6 +65,9 @@ enum Cmd {
         /// Controller id (only needed with several controllers)
         #[arg(long)]
         device: Option<String>,
+        /// Add motion data: rotation in degrees/s, acceleration in g (only in D-input mode)
+        #[arg(long)]
+        motion: bool,
     },
     /// Sample the battery of all controllers now
     Refresh,
@@ -99,10 +102,12 @@ fn main() -> ExitCode {
         Cmd::Status { json, direct: false } => call(&cli.socket, &["status"]).map(|v| print_state(&v, json)),
         Cmd::Refresh => call(&cli.socket, &["refresh"]).map(|v| print_state(&v, false)),
         Cmd::Watch => watch(&cli.socket, &["watch"]),
-        Cmd::Input { device } => match device {
-            Some(d) => watch(&cli.socket, &["input", "watch", "--device", &d]),
-            None => watch(&cli.socket, &["input", "watch"]),
-        },
+        Cmd::Input { device, motion } => {
+            let mut args = vec!["input", "watch"];
+            args.extend(motion.then_some("--motion"));
+            args.extend(device.iter().flat_map(|d| ["--device", d]));
+            watch(&cli.socket, &args)
+        }
         Cmd::Profile(c) => cli::profile(&cli.socket, c),
         Cmd::Settings(c) => cli::settings(&cli.socket, c),
         Cmd::Macro(c) => cli::macros(&cli.socket, c),
@@ -171,6 +176,11 @@ fn print_state(state: &Value, json: bool) {
         let s = |k: &str| d[k].as_str().unwrap_or("?").to_string();
         println!("{}  [{}]", s("name"), s("id"));
         println!("  connection: {}", s("connection"));
+        if d["mode"] == "dinput" {
+            println!(
+                "  mode:       D-input (no settings; for X-input hold Home until it is off, then press Home alone)"
+            );
+        }
         match d["battery_percent"].as_u64() {
             Some(p) => println!("  battery:    {p} %{}", if d["charging"] == true { " (charging)" } else { "" }),
             None => println!("  battery:    unknown"),
@@ -184,7 +194,18 @@ fn print_state(state: &Value, json: bool) {
 fn direct(json: bool) -> Result<(), String> {
     let mut devices = Vec::new();
     for info in hidraw::scan() {
-        let Some(m) = model::find(&info) else { continue };
+        let Some((m, mode)) = model::find(&info) else { continue };
+        let id = if info.uniq.is_empty() { info.node.display().to_string() } else { info.uniq.clone() };
+        if mode == state::Mode::Dinput {
+            let percent =
+                worker::battery_from_input(&info.node).map_err(|e| format!("read {}: {e}", info.node.display()))?;
+            devices.push(serde_json::json!({
+                "id": id, "model": m.key(), "name": m.name(), "mode": mode, "connection": "dongle",
+                "battery_percent": percent, "charging": null, "firmware": null, "colour": null,
+                "hidraw": info.node.display().to_string(), "profiles": null, "calibration": null,
+            }));
+            continue;
+        }
         evdev::hold_all(&info.sysdev).map_err(|e| {
             format!(
                 "refusing to query {} without holding its input nodes open ({e}); \
@@ -195,9 +216,8 @@ fn direct(json: bool) -> Result<(), String> {
         let mut f = hidraw::open(&info.node).map_err(|e| format!("open {}: {e}", info.node.display()))?;
         let r = hidraw::query(&mut f, &m.battery_request(), Duration::from_secs(2), |r| m.parse_battery(r))
             .map_err(|e| format!("read {}: {e}", info.node.display()))?;
-        let id = if info.uniq.is_empty() { info.node.display().to_string() } else { info.uniq.clone() };
         devices.push(serde_json::json!({
-            "id": id, "model": m.key(), "name": m.name(), "connection": "unknown",
+            "id": id, "model": m.key(), "name": m.name(), "mode": mode, "connection": "unknown",
             "battery_percent": r.as_ref().map(|r| r.percent), "charging": null,
             "firmware": r.as_ref().map(|r| r.firmware.clone()), "colour": r.as_ref().map(|r| r.colour),
             "hidraw": info.node.display().to_string(), "profiles": null, "calibration": null,

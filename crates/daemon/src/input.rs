@@ -5,6 +5,9 @@
 //! runs while nobody subscribes. Values are normalised here from the node's absinfo: sticks -1..1
 //! per axis (y positive = down, as evdev reports it), triggers 0..1. They are what games see: the
 //! controller applies the active profile's dead zone and outer limit in firmware.
+//!
+//! In D-input mode the reports themselves are read, from the hidraw node: only they have the buttons
+//! P1, P2, L4 and R4 under their names, and motion.
 
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -14,10 +17,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use eightbitdo_proto::dinput;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use serde_json::{Value, json};
 
 use crate::hub::Hub;
+use crate::state::Mode;
 
 const EV_SYN: u16 = 0;
 const EV_KEY: u16 = 1;
@@ -56,6 +61,8 @@ const KEYS: [(&str, u16); 15] = [
     ("Left", 0x222),
     ("Right", 0x223),
 ];
+/// Only in D-input mode; their bits follow those of [`KEYS`].
+const EXTRA_KEYS: [&str; 4] = ["P1", "P2", "L4", "R4"];
 const UP: usize = 11;
 const LEFT: usize = 13;
 /// Bytes of the EV_ABS capability bitmap (ABS_MAX = 0x3f).
@@ -118,8 +125,33 @@ pub struct Sample {
     pub right: [f64; 2],
     pub lt: f64,
     pub rt: f64,
-    /// Pressed digital buttons, bits by position in [`KEYS`].
-    pub buttons: u16,
+    /// Pressed digital buttons, bits by position in [`button_names`].
+    pub buttons: u32,
+    /// Only in D-input mode, for a client that asked for it.
+    pub motion: Option<Motion>,
+}
+
+/// See [`dinput::Report::gyro`] and [`dinput::Report::accel`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Motion {
+    pub gyro: [f64; 3],
+    pub accel: [f64; 3],
+}
+
+fn button_names() -> impl Iterator<Item = &'static str> {
+    KEYS.into_iter().map(|(n, _)| n).chain(EXTRA_KEYS)
+}
+
+fn report_sample(r: &dinput::Report, motion: bool) -> Sample {
+    let held = r.held().filter_map(|h| button_names().position(|n| n == h));
+    Sample {
+        left: r.left.map(round3),
+        right: r.right.map(round3),
+        lt: round3(r.lt),
+        rt: round3(r.rt),
+        buttons: held.fold(0, |b, i| b | 1 << i),
+        motion: motion.then(|| Motion { gyro: r.gyro().map(round3), accel: r.accel().map(round3) }),
+    }
 }
 
 /// The six axes of a gamepad node: codes, ranges and current raw values.
@@ -128,7 +160,7 @@ pub struct Axes {
     pub codes: [u16; 6],
     pub ranges: [Range; 6],
     pub values: [i32; 6],
-    pub buttons: u16,
+    pub buttons: u32,
 }
 
 impl Axes {
@@ -155,7 +187,7 @@ impl Axes {
     }
 
     fn press(&mut self, bit: usize, down: bool) {
-        self.buttons = self.buttons & !(1 << bit) | u16::from(down) << bit;
+        self.buttons = self.buttons & !(1 << bit) | u32::from(down) << bit;
     }
 
     fn key(&mut self, code: u16, down: bool) {
@@ -172,6 +204,7 @@ impl Axes {
             lt: trigger(v[4], r[4]),
             rt: trigger(v[5], r[5]),
             buttons: self.buttons,
+            motion: None,
         }
     }
 }
@@ -197,7 +230,7 @@ impl Limiter {
     }
 
     /// The buttons of the last sample sent.
-    fn buttons(&self) -> Option<u16> {
+    fn buttons(&self) -> Option<u32> {
         self.sent.map(|(s, _)| s.buttons)
     }
 
@@ -236,6 +269,10 @@ fn event_ms(rec: &[u8]) -> u64 {
     n(&rec[..word]) * 1000 + n(&rec[word..2 * word]) / 1000
 }
 
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
 /// Reads the (non-blocking) node `fd`, keeps `axes` current and hands rate-limited samples to
 /// `emit` (false = client gone) with the time of the event in milliseconds, the first one at once. `resync` re-reads all axes after the
 /// kernel dropped events (SYN_DROPPED).
@@ -251,8 +288,7 @@ pub fn stream(
     let mut lim = Limiter::default();
     let first = axes.sample();
     lim.take(first, Instant::now());
-    let mut ms_now =
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    let mut ms_now = now_ms();
     if !emit(&first, ms_now) {
         return End::Stopped;
     }
@@ -306,6 +342,39 @@ pub fn stream(
             return End::Stopped;
         }
     }
+}
+
+/// The same as [`stream`] for the hidraw node `fd` in D-input mode. Reports come all the time, so a change
+/// that was held back goes out with one of the next.
+pub fn stream_reports(
+    fd: impl AsFd,
+    motion: bool,
+    stop: &AtomicBool,
+    emit: &mut dyn FnMut(&Sample, u64) -> bool,
+) -> End {
+    let mut buf = [0u8; 64];
+    let mut lim = Limiter::default();
+    while !stop.load(Ordering::Relaxed) {
+        let mut fds = [PollFd::new(fd.as_fd(), PollFlags::POLLIN)];
+        match poll(&mut fds, PollTimeout::from(STOP_CHECK.as_millis() as u16)) {
+            Ok(0) | Err(nix::errno::Errno::EINTR) => continue,
+            Ok(_) => {}
+            Err(_) => return End::Gone,
+        }
+        let n = match nix::unistd::read(fd.as_fd(), &mut buf) {
+            Ok(0) => return End::Gone,
+            Ok(n) => n,
+            Err(nix::errno::Errno::EAGAIN | nix::errno::Errno::EINTR) => continue,
+            Err(_) => return End::Gone,
+        };
+        if let Some(r) = dinput::parse(&buf[..n])
+            && let Some(s) = lim.take(report_sample(&r, motion), Instant::now())
+            && !emit(&s, now_ms())
+        {
+            break;
+        }
+    }
+    End::Stopped
 }
 
 /// `EVIOCGBIT(EV_ABS)`: which absolute axes the node has.
@@ -370,26 +439,38 @@ fn open_gamepad(hidraw: &Path) -> Option<(File, Axes)> {
 
 pub fn sample_event(device: &str, s: &Sample, ms: u64) -> Value {
     let buttons: Vec<&str> =
-        KEYS.iter().enumerate().filter(|(i, _)| s.buttons & (1 << i) != 0).map(|(_, (n, _))| *n).collect();
-    json!({"event": "input", "device": device, "connected": true,
-        "left": s.left, "right": s.right, "lt": s.lt, "rt": s.rt, "buttons": buttons, "ms": ms})
+        button_names().enumerate().filter(|(i, _)| s.buttons & (1 << i) != 0).map(|(_, n)| n).collect();
+    let mut v = json!({"event": "input", "device": device, "connected": true,
+        "left": s.left, "right": s.right, "lt": s.lt, "rt": s.rt, "buttons": buttons, "ms": ms});
+    if let Some(m) = &s.motion {
+        v["motion"] = json!({"gyro": m.gyro, "accel": m.accel});
+    }
+    v
 }
 
-/// Streams device `id` to `send` until `stop` is set or `send` fails. Survives unplug and
+/// Streams device `id` (with `motion`, if its mode has that) to `send` until `stop` is set or `send` fails. Survives unplug and
 /// replug: `{"connected":false}` once while the gamepad node is missing, then samples again.
-pub fn watch(hub: &Hub, id: &str, stop: &AtomicBool, send: &mut dyn FnMut(&Value) -> bool) {
+pub fn watch(hub: &Hub, id: &str, motion: bool, stop: &AtomicBool, send: &mut dyn FnMut(&Value) -> bool) {
     let mut connected = None;
     while !stop.load(Ordering::Relaxed) {
         let (seq, state) = hub.get();
-        let node = state.devices.iter().find(|d| d.id == id).map(|d| PathBuf::from(&d.hidraw));
-        if let Some((f, mut axes)) = node.as_deref().and_then(open_gamepad) {
-            connected = Some(true);
-            let end = stream(&f, &mut axes, stop, &mut |s, ms| send(&sample_event(id, s, ms)), &mut |a| {
-                let _ = read_state(&f, a);
-            });
-            if end == End::Stopped {
-                return;
-            }
+        let device = state.devices.iter().find(|d| d.id == id);
+        let node = device.map(|d| PathBuf::from(&d.hidraw));
+        let mut emit = |s: &Sample, ms| send(&sample_event(id, s, ms));
+        let end = if device.is_some_and(|d| d.mode == Mode::Dinput) {
+            let open = |n: &Path| OpenOptions::new().read(true).custom_flags(nix::libc::O_NONBLOCK).open(n).ok();
+            node.as_deref().and_then(open).map(|f| stream_reports(&f, motion, stop, &mut emit))
+        } else {
+            node.as_deref().and_then(open_gamepad).map(|(f, mut axes)| {
+                stream(&f, &mut axes, stop, &mut emit, &mut |a| {
+                    let _ = read_state(&f, a);
+                })
+            })
+        };
+        match end {
+            Some(End::Stopped) => return,
+            Some(End::Gone) => connected = Some(true),
+            None => {}
         }
         if connected != Some(false) {
             connected = Some(false);
@@ -407,7 +488,7 @@ pub fn watch(hub: &Hub, id: &str, stop: &AtomicBool, send: &mut dyn FnMut(&Value
 mod tests {
     use super::*;
     use std::io::Write;
-    use std::os::unix::net::UnixStream;
+    use std::os::unix::net::{UnixDatagram, UnixStream};
     use std::sync::mpsc::channel;
 
     const XPAD_STICK: Range = Range { min: -32768, max: 32767 };
@@ -459,7 +540,7 @@ mod tests {
     }
 
     fn at(x: f64) -> Sample {
-        Sample { left: [x, 0.0], right: [0.0, 0.0], lt: 0.0, rt: 0.0, buttons: 0 }
+        Sample { left: [x, 0.0], right: [0.0, 0.0], lt: 0.0, rt: 0.0, buttons: 0, motion: None }
     }
 
     /// A drifting stick changes every few milliseconds; the socket must not carry more than ~30
@@ -511,8 +592,8 @@ mod tests {
         feeder.join().unwrap();
         assert_eq!(end, End::Gone);
         let got: Vec<Sample> = rx.try_iter().collect();
-        assert_eq!(got.first(), Some(&Sample { left: [0.0, 0.0], right: [0.0, 0.0], lt: 0.0, rt: 0.0, buttons: 0 }));
-        assert_eq!(got.last(), Some(&Sample { left: [1.0, 0.0], right: [0.0, 0.0], lt: 1.0, rt: 0.0, buttons: 0 }));
+        assert_eq!(got.first(), Some(&at(0.0)));
+        assert_eq!(got.last(), Some(&Sample { lt: 1.0, ..at(1.0) }));
     }
 
     /// A client that hung up or unsubscribed must not keep a reader running.
@@ -587,5 +668,69 @@ mod tests {
             a.values[4] = 255;
         });
         assert_eq!(resyncs, 1);
+    }
+
+    fn recorded(name: &str) -> Vec<u8> {
+        let lines = include_str!("../../proto/tests/fixtures/dinput-reports.txt").lines();
+        let hex = lines.filter_map(|l| l.split_once('\t')).find(|(n, _)| *n == name).expect(name).1;
+        (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect()
+    }
+
+    /// The events for these reports, each read on its own as from hidraw, and how the stream ended.
+    fn events(names: &[&str], motion: bool) -> (Vec<Value>, End) {
+        let (node, kernel) = UnixDatagram::pair().unwrap();
+        node.set_nonblocking(true).unwrap();
+        names.iter().for_each(|n| _ = kernel.send(&recorded(n)).unwrap());
+        kernel.send(&[]).unwrap(); // reads as the end
+        let mut got = Vec::new();
+        let end = stream_reports(&node, motion, &AtomicBool::new(false), &mut |s, ms| {
+            got.push(sample_event("X", s, ms));
+            true
+        });
+        (got, end)
+    }
+
+    /// Only D-input mode has the four extra buttons under names of their own; a client must not see them as
+    /// others, and a tap must not get lost between two samples.
+    #[test]
+    fn dinput_reports_arrive_as_samples_with_the_extra_buttons() {
+        let names = ["rest", "P1", "rest", "P2", "L4", "R4", "Up+Right", "LB"];
+        let (got, end) = events(&names, false);
+        let buttons: Vec<&Value> = got.iter().map(|e| &e["buttons"]).collect();
+        let want = [json!([]), json!(["P1"]), json!([]), json!(["P2"]), json!(["L4"]), json!(["R4"])];
+        assert_eq!(buttons[..6], want.each_ref()[..]);
+        assert_eq!(buttons[6..], [&json!(["Up", "Right"]), &json!(["LB"])]);
+        assert_eq!(end, End::Gone);
+        assert_eq!((&got[0]["left"], &got[0]["lt"]), (&json!([0.0, 0.0]), &json!(0.0)));
+        assert!(got[0]["ms"].as_u64().unwrap() > 0);
+        assert!(got.iter().all(|e| e.get("motion").is_none()), "not asked for");
+        assert_eq!(events(&["RT"], false).0[0]["rt"], 1.0);
+        assert_eq!(events(&["right stick right"], false).0[0]["right"], json!([1.0, 0.078]));
+    }
+
+    /// Noise changes the motion in every report: it goes out with ~30 samples per second, not 1000.
+    #[test]
+    fn motion_comes_on_request_and_is_rate_limited() {
+        let (got, _) = events(&["rest", "turned right", "top edge down"], true);
+        assert_eq!(got.len(), 1);
+        let up = got[0]["motion"]["accel"][1].as_f64().unwrap();
+        assert!((up - 1.0).abs() < 0.05, "{}", got[0]);
+        assert_eq!(got[0]["motion"]["gyro"].as_array().unwrap().len(), 3);
+    }
+
+    /// The node must be closed as soon as nobody looks: 1000 reports per second flow while it is open.
+    #[test]
+    fn a_dinput_stream_stops_with_its_client() {
+        let (node, kernel) = UnixDatagram::pair().unwrap();
+        for n in ["A", "B"] {
+            kernel.send(&recorded(n)).unwrap();
+        }
+        let mut sent = 0;
+        let end = stream_reports(&node, false, &AtomicBool::new(false), &mut |_, _| {
+            sent += 1;
+            false
+        });
+        assert_eq!((end, sent), (End::Stopped, 1));
+        assert_eq!(stream_reports(&node, false, &AtomicBool::new(true), &mut |_, _| true), End::Stopped);
     }
 }

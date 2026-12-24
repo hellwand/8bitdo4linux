@@ -18,7 +18,7 @@ use crate::access::Access;
 use crate::hub::Hub;
 use crate::input;
 use crate::ops;
-use crate::state::PROTOCOL;
+use crate::state::{Mode, PROTOCOL};
 use crate::worker::{Handle, Job, OpJob};
 
 const MAX_LINE: u64 = 64 * 1024;
@@ -154,9 +154,9 @@ fn connection(stream: UnixStream, ctx: &Arc<Ctx>) -> io::Result<()> {
                             old.store(true, Ordering::Relaxed);
                         }
                         match target {
-                            Some(id) => {
+                            Some((id, motion)) => {
                                 let v = json!({"subscribed": true, "device": id});
-                                start_input = Some(id);
+                                start_input = Some((id, motion));
                                 v
                             }
                             None => json!({"unsubscribed": true}),
@@ -186,8 +186,8 @@ fn connection(stream: UnixStream, ctx: &Arc<Ctx>) -> io::Result<()> {
         if start_watch {
             spawn_watcher(ctx.clone(), writer.clone(), subs.closed.clone());
         }
-        if let Some(id) = start_input {
-            subs.input = Some(spawn_input(ctx.clone(), writer.clone(), id));
+        if let Some((id, motion)) = start_input {
+            subs.input = Some(spawn_input(ctx.clone(), writer.clone(), id, motion));
         }
     }
     Ok(())
@@ -218,31 +218,37 @@ fn spawn_watcher(ctx: Arc<Ctx>, w: Arc<Writer>, closed: Arc<AtomicBool>) {
 }
 
 /// Streams live positions of controller `id` until the returned flag is set.
-fn spawn_input(ctx: Arc<Ctx>, w: Arc<Writer>, id: String) -> Arc<AtomicBool> {
+fn spawn_input(ctx: Arc<Ctx>, w: Arc<Writer>, id: String, motion: bool) -> Arc<AtomicBool> {
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
-    std::thread::spawn(move || input::watch(&ctx.hub, &id, &flag, &mut |v| w.line(v).is_ok()));
+    std::thread::spawn(move || input::watch(&ctx.hub, &id, motion, &flag, &mut |v| w.line(v).is_ok()));
     stop
 }
 
 type Failure = (&'static str, String);
 
-/// `input watch [--device <id>]`: the controller to stream (`Some`), `input unwatch`: `None`.
-fn input_target(args: &[String], hub: &Hub) -> Result<Option<String>, Failure> {
+/// `input watch [--motion] [--device <id>]`: the controller to stream and whether with motion (`Some`),
+/// `input unwatch`: `None`.
+fn input_target(args: &[String], hub: &Hub) -> Result<Option<(String, bool)>, Failure> {
     let (args, device) = split_device(args);
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        ["input", "watch"] => {
-            let devices = hub.get().1.devices;
-            match (device, devices.len()) {
-                (Some(id), _) if devices.iter().any(|d| d.id == id) => Ok(Some(id)),
-                (Some(id), _) => Err(("no_device", format!("no controller {id}"))),
-                (None, 1) => Ok(Some(devices[0].id.clone())),
-                (None, 0) => Err(("no_device", "no controller connected".into())),
-                (None, _) => Err(("bad_args", "several controllers connected; add --device <id>".into())),
+        ["input", "watch", rest @ ..] if matches!(rest, [] | ["--motion"]) => {
+            let (devices, motion) = (hub.get().1.devices, !rest.is_empty());
+            let d = match (device, devices.as_slice()) {
+                (Some(id), all) => {
+                    all.iter().find(|d| d.id == id).ok_or_else(|| ("no_device", format!("no controller {id}")))?
+                }
+                (None, [d]) => d,
+                (None, []) => return Err(("no_device", "no controller connected".into())),
+                (None, _) => return Err(("bad_args", "several controllers connected; add --device <id>".into())),
+            };
+            if motion && d.mode != Mode::Dinput {
+                return Err(("bad_args", "motion data is only available in D-input mode".into()));
             }
+            Ok(Some((d.id.clone(), motion)))
         }
         ["input", "unwatch"] => Ok(None),
-        _ => Err(("bad_args", "usage: input watch [--device <id>] | input unwatch".into())),
+        _ => Err(("bad_args", "usage: input watch [--motion] [--device <id>] | input unwatch".into())),
     }
 }
 
@@ -409,6 +415,7 @@ mod tests {
                 id: id.to_string(),
                 model: "ultimate2",
                 name: "8BitDo Ultimate 2 Wireless",
+                mode: Mode::Xinput,
                 connection: Connection::Dongle,
                 battery_percent: None,
                 charging: None,
@@ -430,13 +437,27 @@ mod tests {
     fn input_watch_selects_one_controller() {
         let a = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         let one = hub_with(&["A"]);
-        assert_eq!(input_target(&a(&["input", "watch"]), &one), Ok(Some("A".into())));
+        assert_eq!(input_target(&a(&["input", "watch"]), &one), Ok(Some(("A".into(), false))));
         assert_eq!(input_target(&a(&["input", "unwatch"]), &one), Ok(None));
         assert_eq!(input_target(&a(&["input", "watch", "--device", "B"]), &one).unwrap_err().0, "no_device");
         let two = hub_with(&["A", "B"]);
         assert_eq!(input_target(&a(&["input", "watch"]), &two).unwrap_err().0, "bad_args");
-        assert_eq!(input_target(&a(&["input", "watch", "--device", "B"]), &two), Ok(Some("B".into())));
+        assert_eq!(input_target(&a(&["input", "watch", "--device", "B"]), &two), Ok(Some(("B".into(), false))));
         assert_eq!(input_target(&a(&["input", "watch"]), &hub_with(&[])).unwrap_err().0, "no_device");
         assert_eq!(input_target(&a(&["input", "start"]), &one).unwrap_err().0, "bad_args");
+    }
+
+    /// Motion is in no X-input report: waiting for it there would show nothing and say nothing.
+    #[test]
+    fn motion_is_refused_in_xinput_mode() {
+        let args = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let watch = args(&["input", "watch", "--motion", "--device", "A"]);
+        let hub = hub_with(&["A"]);
+        let (code, msg) = input_target(&watch, &hub).unwrap_err();
+        assert!(code == "bad_args" && msg.contains("D-input"), "{msg}");
+        let mut state = hub.get().1;
+        state.devices[0].mode = Mode::Dinput;
+        hub.set(state);
+        assert_eq!(input_target(&watch, &hub), Ok(Some(("A".into(), true))));
     }
 }
