@@ -86,6 +86,8 @@ enum Cmd {
     /// Stick and trigger calibration (via the daemon)
     #[command(subcommand)]
     Calibrate(cli::CalibrateCmd),
+    /// Firmware versions of controller and dongle (via the daemon)
+    Firmware(cli::FirmwareArgs),
     /// Reset all profiles, macros, motion and lighting (not the stick calibration)
     Reset(cli::ResetArgs),
     /// Save all profiles with their macros, the active profile and the LED effect to one file
@@ -113,6 +115,7 @@ fn main() -> ExitCode {
         Cmd::Macro(c) => cli::macros(&cli.socket, c),
         Cmd::Rumble(c) => cli::rumble(&cli.socket, c),
         Cmd::Calibrate(c) => cli::calibrate(&cli.socket, c),
+        Cmd::Firmware(a) => cli::firmware(&cli.socket, a),
         Cmd::Reset(a) => cli::reset(&cli.socket, a),
         Cmd::Backup(a) => backup::backup(&cli.socket, a),
         Cmd::Restore(a) => backup::restore(&cli.socket, a),

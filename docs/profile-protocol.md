@@ -2,7 +2,7 @@
 
 Pure protocol layer in `crates/proto`: `profile` (typed model), `commands` (report builders and
 reply parsers), `plan` (transaction plans), `macros` (macro steps, `.ini` format, upload plan).
-No I/O; the daemon sends the reports. `kept` and `backup` are on top of the socket commands: profiles with the steps
+No I/O; the daemon sends the reports. `firmware` reads the running firmware ("Reading the firmware"). `kept` and `backup` are on top of the socket commands: profiles with the steps
 of their macros, and the backup file ([backup-file.md](backup-file.md)). Source of all facts: the reverse-engineering notes
 (`protocol-from-code.md`, `protocol-observed.md`). Labels: **[V]** verified in code and/or
 captures, **[H]** hypothesis, **[?]** unknown.
@@ -76,7 +76,7 @@ Mappings, combinations and macros of the active profile act in D-input mode too 
 | `write_range` / `write_object` | `01 00`, len <= 45, total 0x638, offset | ack, `[6..7]` = bytes accepted |
 | `commit(bank)` | `14 00 <bank>`, then `06 00 23 01` | ack `06`; slow (flash), 4 s timeout [H] |
 | `led_effect_set` / `led_effect_get` | `40 00 <n>` / `41 00` | effect in data byte 18: 2 dynamic, 3 hotwheel, 4 custom, 6 off. 5 is off too on a normal controller, but a Dynamic theme of the Wuchang edition [V code]; the star button and we write 6 [V], the vendor app 5 there. Over the cable about one in ten `41 00` gets no answer, the next one always does [V] |
-| `device_info` | `00 01` | firmware, beta, PID (0x6012 cable, 0x6013 dongle) [V] |
+| `device_info` | `00 01` | firmware, beta, PID (0x6012 cable, 0x6013 dongle) of the attached device [V] |
 | `input_mode` | `05 01` | byte 18 = transport switch position: 1 = 2.4 GHz/USB, 0 = Bluetooth. Not the output mode (X-input/D-input/Switch), which is picked by a button held at power-on (hold B, press Home = D-input; Home alone = X-input [V]) and cannot be read or set by a command; it shows as the dongle's USB id (310b X-input, 6012 D-input, 057e:2009 Switch). Decides the profile bank at the next restart; not used for commits, see "Two profile stores". [V read, V meaning] |
 | `attached_pid` | ch5 `08` | PID in `[18..19]` [V] |
 | `colour_version` | ch5 `00 21 01` | `02 22 <fw> .. <colour at [6]>` [V] |
@@ -90,6 +90,36 @@ Every builder returns `Request { report: [u8; 64], ack: Ack, timeout_ms }`. The 
 report, reads until `ack.matches(reply)` or the timeout, then sends the next. Send each write once;
 the app's 2-3 resends are a DLL retry loop the device does not need. Bytes behind the payload are
 zero (the app sends uninitialised 0xCC). Read-request CRCs are computed over the zeros we send.
+
+## Reading the firmware (`firmware`)
+
+For `firmware compare`. The commands for updates are on channel 5 (the attached device) and 6 (the controller behind
+the dongle). They can also erase and write, so this module has builders for two commands only, which read, and only
+for the running image; the address is checked in the builder. None of this was tried on a controller yet; the update
+of the vendor app was captured with `c3` on both channels, for the bank that it writes to.
+
+| function | wire | reply (`02 05 <status u16> <cmd> 00`, then bytes 6..17 of the request; data from byte 18) |
+|---|---|---|
+| `read` | `<5\|6> 05`, len <= 46, offset = flash address | the bytes [V code] |
+| `checksum` | `<5\|6> c3`, len 12, data: u32 offset, u32 length, 4 x 0 | u16 CRC-16/MODBUS, u32 byte sum of that range [V] |
+
+- The offset of `c3` counts from the bank for updates (controller 0x32000, dongle 0x13000), with a wrap at 32 bits and
+  no check. The running image is at 0x5000, so its offsets are 0xFFFD3000 and 0xFFFF2000 [V code]. The offset of `05`
+  is the address itself.
+- `c3` counts in steps of 0x80 and looks at 15 bits of the length only: the builder allows multiples of 0x80 up to
+  0x7F80 [V code].
+- Allowed addresses: controller 0x5000-0x28FFF, dongle 0x5000-0xEDFF (the end of its image). The controller's image ends
+  at 0x287FF; the rest of that block is 0xFF in the original, and modified firmware is said to use it [H].
+- The tables have CRC and byte sum per 0x1000 bytes for controller 1.09 and 1.10 and dongle 1.04 and 1.06, computed from
+  8BitDo's files. 1.09 and 1.10 differ in 33 of 36 blocks, the two dongle versions in all 10.
+- Version and product id come from `00 01` (attached device) and `21 01` (controller behind the dongle). Before the
+  blocks, the product id in the image itself is read (address 0x501C), so that no device is compared with the values of
+  the other.
+- A reply repeats length, CRC and offset of its request. All of it is compared, so a late reply does not count for the
+  next block. A request without an answer is sent once more; then the comparison ends as `failed`.
+- On channel 6 `c3` makes the dongle keep its USB mode until about 20 s after the last packet [V code]. We use it there
+  all the same: 37 requests take about 1 s (29 ms each in the capture). `05` does not have that effect, but would need
+  3206 requests, about 45 s at the 14 ms that a packet took in the capture.
 
 ## Transaction plans (`plan`)
 

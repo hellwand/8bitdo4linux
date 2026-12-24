@@ -6,6 +6,13 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- Command line: `8bitdo4linux firmware` shows the firmware versions of the controller and the dongle, and
+  `firmware --compare` tells whether they run 8BitDo's original firmware (controller 1.09 and 1.10, dongle 1.04 and
+  1.06). It only reads. A match is no proof, and the controller's second chip is not covered. Not tried on a controller
+  yet (#19).
+
 ## [0.3.0] - 2026-12-24
 
 ### Added

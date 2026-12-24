@@ -42,6 +42,9 @@ pub enum Ack {
     CalibrateSaved,
     /// Channel-5 reply `02 05 .. .. <cmd>` (dongle-local).
     Dongle { cmd: u8 },
+    /// Reply `02 05 <status u16>` with the header of the request in it (firmware channels). A late reply to
+    /// another request has another header.
+    Flash { header: [u8; 14] },
     /// The odd answer to `81 05 00 21 01`: `02 22 <fw> ..`.
     ColourVersion,
 }
@@ -66,6 +69,7 @@ impl Ack {
                         || (reply[2] == 0x04 && matches!(reply[4], 0x04 | 0x05)))
             }
             Ack::Dongle { cmd } => reply.len() >= 5 && reply[0] == IN_ID && reply[1] == CH_DONGLE && reply[4] == cmd,
+            Ack::Flash { header } => reply.len() >= 18 && reply[..2] == [IN_ID, CH_DONGLE] && reply[4..18] == header,
             Ack::ColourVersion => reply.len() >= 2 && reply[0] == IN_ID && reply[1] == 0x22,
         }
     }
@@ -80,7 +84,7 @@ pub struct Request {
 }
 
 impl Request {
-    fn new(report: [u8; REPORT_LEN], ack: Ack) -> Request {
+    pub(crate) fn new(report: [u8; REPORT_LEN], ack: Ack) -> Request {
         Request { report, ack, timeout_ms: TIMEOUT_MS }
     }
     fn slow(mut self) -> Request {
@@ -404,6 +408,12 @@ pub struct DeviceInfo {
     pub beta: bool,
     /// 0x6012 = controller on cable, 0x6013 = dongle. [V]
     pub pid: u16,
+}
+
+impl DeviceInfo {
+    pub fn firmware_string(&self) -> String {
+        crate::ultimate2::firmware_string(self.firmware)
+    }
 }
 
 /// `00 01`: info of the directly attached device. [V]

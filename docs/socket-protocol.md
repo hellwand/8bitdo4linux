@@ -83,6 +83,32 @@ again. A failed `start` (no ack) opens no session, but the controller may alread
 mode. The same calibration can be started on the controller with LB+RB+View+Menu held for more than
 7 s. `progress` events with a `stage` instead of `phase`/`done`/`total` are stage notices without a count.
 
+### Firmware
+
+Both commands only read. They change nothing on the controller, its unsaved settings included, and their replies have
+no `rev`. Daemons up to 0.3.0 answer `unknown_command`.
+
+| args | result |
+|---|---|
+| `["firmware"]` | `{"controller":{"version":"1.10","beta":false},"dongle":{"version":"1.06"}}`. `dongle` is `null` over the cable. A `version` that could not be read is `null` (`beta` is `false` then). The controller's comes from the last battery query; the other is asked for once per connection (`00 01`) |
+| `["firmware","compare"]` | `{"controller":{"version":"1.10","result":"original"},"dongle":{"version":"1.06","result":"original"}}`. `dongle` is `null` over the cable. Compares checksums of the running firmware with those of 8BitDo's firmware of the same version; takes about 1 to 2 s, without `progress` events |
+
+`result`:
+
+- `original`: every block equals 8BitDo's firmware of that version. This is a match, not a proof: modified firmware can
+  give false answers. The controller's second chip (sticks, triggers, lights) is not covered; what runs on it cannot
+  be read.
+- `modified`: everything was read, and at least one block differs. The daemon logs which.
+- `unknown`: there are no values for this version (known: controller 1.09 and 1.10, dongle 1.04 and 1.06), or it is a
+  beta. Nothing was read.
+- `failed`: reading broke off. `version` is `null` if not even that could be read.
+
+`device_error` if the attached device does not answer at all, `read_only_mode` in D-input mode, `device_busy` during a
+calibration. Other operations are waited for. After a comparison over the dongle, a controller that is switched off
+within about 20 s is seen as connected until these are over, because the dongle does not change its USB mode
+meanwhile [V code]. How the data is read: [profile-protocol.md](profile-protocol.md), "Reading the firmware". Not tried
+on a controller yet.
+
 ### Settings without a commit
 
 A normal write changes the controller's working copy and then commits all of it to flash, which only
@@ -153,7 +179,8 @@ Rules for every device command:
   reads only the header and the records named in the patch, before and after, if the daemon has read
   the whole object earlier and those records are still the same; else the whole object.
 - One request at a time, each waits for its ack (1 s, 4 s for commit/erase). A missing ack stops the
-  operation with `device_error`; nothing is retried, the dongle may be stuck.
+  operation with `device_error`; nothing is retried, the dongle may be stuck. (Exceptions, which only read: the
+  LED effect and the firmware commands ask once more.)
 - The first moments after a controller links are left alone (see README). A request in that time
   waits for its end when that is at most 3 s away; otherwise it gets `device_busy` (try again
   shortly). The settle time grows only when a link drops within a minute of coming up, right after

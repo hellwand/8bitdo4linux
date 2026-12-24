@@ -24,14 +24,21 @@ pub struct Status {
     pub battery_percent: u8,
     /// Controller firmware, e.g. 110 for V1.10.
     pub firmware: u16,
+    /// Byte 21; `false` in all captures. [V code, vendor app]
+    pub beta: bool,
     /// Colour variant (byte 23).
     pub colour: u8,
 }
 
 impl Status {
     pub fn firmware_string(&self) -> String {
-        format!("{}.{:02}", self.firmware / 100, self.firmware % 100)
+        firmware_string(self.firmware)
     }
+}
+
+/// 110 is "1.10".
+pub fn firmware_string(version: u16) -> String {
+    format!("{}.{:02}", version / 100, version % 100)
 }
 
 /// Parses a `21 01` reply; `None` if `report` is some other packet.
@@ -42,6 +49,7 @@ pub fn parse_status(report: &[u8]) -> Option<Status> {
     Some(Status {
         battery_percent: report[18],
         firmware: u16::from_le_bytes([report[19], report[20]]),
+        beta: report[21] != 0,
         colour: report[23],
     })
 }

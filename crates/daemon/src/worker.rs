@@ -35,8 +35,9 @@ use crate::ops::{self, HidrawTransport, Op, OpError, Outcome, Reached, Traced, T
 use crate::smooth::median;
 use crate::state::{CalibrationState, Connection, DeviceState, Mode, PROTOCOL, ProfilesSummary, State};
 use crate::uhid::UhidBattery;
-use eightbitdo_proto::commands::{CalTarget, rumble_report};
+use eightbitdo_proto::commands::{CalTarget, DeviceInfo, rumble_report};
 use eightbitdo_proto::dinput;
+use eightbitdo_proto::firmware::Target;
 use eightbitdo_proto::profile::{Config, GamepadMode, Rumble};
 
 /// Reads per sample, spacing between them, and spacing between samples.
@@ -192,6 +193,8 @@ struct Dev {
     samples: u32,
     battery: Option<u8>,
     last: Option<Reading>,
+    /// What the dongle, or the controller on the cable, says about itself; asked for once.
+    attached: Option<DeviceInfo>,
     uhid: Option<UhidBattery>,
     uhid_failed: bool,
     /// A device operation is running: no sampling.
@@ -263,6 +266,7 @@ impl Dev {
             samples: 0,
             battery: None,
             last: None,
+            attached: None,
             uhid: None,
             uhid_failed: false,
             busy: false,
@@ -668,6 +672,39 @@ impl Dev {
         self.run_op(&Op::SettingsCommit, t, &mut |_, _, _| {}).map(|_| ())
     }
 
+    /// The versions, each `null` if it could not be read. `dongle` is `null` without one.
+    fn firmware(&mut self, t: &mut dyn Transport) -> serde_json::Value {
+        if self.attached.is_none() {
+            match self.exec(|_| ops::firmware::attached(t)) {
+                Ok(i) => self.attached = Some(i),
+                Err(e) => eprintln!("8bitdo4linux: {}: reading the firmware version failed: {}", self.id, e.msg),
+            }
+        }
+        let cable = self.attached.map_or(self.connection == Connection::Cable, |i| i.pid != Target::Dongle.pid());
+        let on_cable = self.attached.filter(|_| cable).map(|i| (i.firmware_string(), i.beta));
+        let (version, beta) = self
+            .last
+            .as_ref()
+            .map(|r| (r.firmware.clone(), r.beta))
+            .or(on_cable)
+            .map_or((None, false), |(v, b)| (Some(v), b));
+        let dongle = serde_json::json!({"version": self.attached.map(|i| i.firmware_string())});
+        serde_json::json!({
+            "controller": {"version": version, "beta": beta},
+            "dongle": if cable { serde_json::Value::Null } else { dongle },
+        })
+    }
+
+    /// Neither a query that repeats by itself nor a write: it has no part in the settle backoff, the unsaved
+    /// settings or the profile revision.
+    fn compare_firmware(&mut self, t: &mut dyn Transport) -> Result<serde_json::Value, OpError> {
+        self.stop_rumble(t)?; // it takes longer than a hold lasts
+        let last_query = self.last_query;
+        let r = self.exec(|_| ops::run(&Op::FirmwareCompare, None, t, &mut |_, _, _| {}));
+        self.last_query = last_query;
+        r.map(|o| o.result)
+    }
+
     /// During a calibration session only `save` and `abort` are allowed, in D-input mode nothing at all.
     fn gate(&self, op: &Op) -> Result<(), OpError> {
         if self.mode == Mode::Dinput {
@@ -950,6 +987,11 @@ impl Worker {
             OpError::device(format!("open {}: {e}", d.node.display()))
         })?;
         let mut t = HidrawTransport(file);
+        match job.op {
+            Op::Firmware => return Ok(d.firmware(&mut t)),
+            Op::FirmwareCompare => return d.compare_firmware(&mut t),
+            _ => {}
+        }
         let mut op = job.op.clone();
         if let Op::CalibrateSave(target) = &mut op {
             let c =
@@ -2257,6 +2299,65 @@ mod tests {
         assert!(d.calibration.is_some());
         assert!(d.expire_calibration(now + CALIBRATION_TIMEOUT + Duration::from_secs(1)));
         assert!(d.calibration.is_none() && d.gate(&Op::ProfileList).is_ok());
+    }
+
+    use crate::ops::firmware::tests::Fake as FirmwareFake;
+
+    /// The page asks whenever it is opened: the controller must not be bothered each time.
+    #[test]
+    fn the_dongle_version_is_asked_for_once_per_connection() {
+        let mut d = test_dev();
+        let mut f = FirmwareFake::new(0x6013);
+        f.silent_from = 0;
+        let nothing = serde_json::json!({"controller": {"version": null, "beta": false}, "dongle": {"version": null}});
+        assert_eq!(d.firmware(&mut f), nothing, "no answer is no error, and no guess");
+        d.last = Some(Reading { percent: 60, firmware: "1.10".into(), beta: false, colour: 1 });
+        f = FirmwareFake::new(0x6013);
+        let want = serde_json::json!({
+            "controller": {"version": "1.10", "beta": false}, "dongle": {"version": "1.06"},
+        });
+        assert_eq!((d.firmware(&mut f), d.firmware(&mut f)), (want.clone(), want));
+        assert_eq!(f.sent.len(), 1);
+    }
+
+    /// There the attached device is the controller itself, and the battery may have had no answer yet.
+    #[test]
+    fn over_the_cable_there_is_no_dongle_version() {
+        let mut d = test_dev();
+        let want = serde_json::json!({"controller": {"version": "1.10", "beta": false}, "dongle": null});
+        assert_eq!(d.firmware(&mut FirmwareFake::new(0x6012)), want);
+        let mut d = test_dev();
+        d.connection = Connection::Cable;
+        let mut f = FirmwareFake::new(0x6012);
+        f.silent_from = 0;
+        assert_eq!(d.firmware(&mut f)["dongle"], serde_json::Value::Null);
+    }
+
+    /// Unsaved settings stay unsaved and get their commit when it was due, the revision stays, and switching the
+    /// controller off afterwards does not count as a link that our query dropped.
+    #[test]
+    fn a_firmware_comparison_leaves_everything_else_alone() {
+        let mut d = test_dev();
+        d.note(&Outcome { config: Some(Fake::new(IMG_02).config()), ..Outcome::default() });
+        d.image = Some(Fake::new(IMG_02).config());
+        let (due, before) = (Instant::now() + COMMIT_DELAY, d.profiles.clone());
+        (d.unsaved, d.commit_at, d.flash) = (true, Some(due), d.image.clone());
+        let v = d.compare_firmware(&mut FirmwareFake::new(0x6013)).unwrap();
+        assert_eq!((&v["controller"]["result"], v.get("rev")), (&serde_json::json!("original"), None));
+        assert!(d.unsaved && !d.torn && d.commit_at == Some(due) && d.flash.is_some() && d.image.is_some());
+        assert_eq!((d.profiles.clone(), d.last_query), (before, None));
+        assert!(!d.due(Instant::now()), "but no battery query right after it");
+    }
+
+    /// The controller must not be read in D-input mode nor in the middle of a calibration.
+    #[test]
+    fn firmware_commands_are_gated_like_the_others() {
+        for op in [Op::Firmware, Op::FirmwareCompare] {
+            assert_eq!(calibrating_dev().gate(&op).unwrap_err().code, "device_busy");
+            let mut d = test_dev();
+            d.mode = Mode::Dinput;
+            assert_eq!(d.gate(&op).unwrap_err().code, "read_only_mode");
+        }
     }
 
     fn test_worker() -> Worker {

@@ -958,6 +958,15 @@ fn calibrate_abort_sends_nothing() {
 }
 
 #[test]
+fn firmware_parse_shapes() {
+    assert_eq!(parse(&args(&["firmware"])).unwrap(), Some(Op::Firmware));
+    assert_eq!(parse(&args(&["firmware", "compare"])).unwrap(), Some(Op::FirmwareCompare));
+    for bad in [vec!["firmware", "update"], vec!["firmware", "compare", "x"]] {
+        assert_eq!(parse(&args(&bad)).unwrap_err().code, "bad_args", "{bad:?}");
+    }
+}
+
+#[test]
 fn calibrate_parse_shapes() {
     assert_eq!(parse(&args(&["calibrate", "start", "sticks"])).unwrap(), Some(Op::CalibrateStart(CalTarget::Sticks)));
     assert_eq!(parse(&args(&["calibrate", "save"])).unwrap(), Some(Op::CalibrateSave(None)));

@@ -83,7 +83,7 @@ controller --2.4G--> dongle --hidraw (vendor config interface)--> daemon (root, 
   while a client subscribes and streams the positions games see, normalised and rate-limited.
 - One worker thread owns all device I/O; profile, settings, macro and rumble commands run through
   it and pause battery polling. Every write is read back and compared (`verified` in the result);
-  a missing acknowledgement stops the operation, nothing is retried.
+  a missing acknowledgement stops the operation, no write is retried.
 - Over Bluetooth the controller works through bluez as usual; the daemon does not manage it.
 
 ## Socket and access
@@ -120,6 +120,8 @@ Everyone else gets one `access_denied` error line.
 8bitdo4linux rumble test 128 128 500   # left, right (0-255), ms
 8bitdo4linux calibrate run both    # guided: start, rotate sticks + press triggers, Enter, save
 8bitdo4linux calibrate start sticks|triggers|both; ... calibrate save; ... calibrate abort
+8bitdo4linux firmware              # versions of controller and dongle
+8bitdo4linux firmware --compare    # is it 8BitDo's original firmware? (only reads; see "Firmware")
 8bitdo4linux reset [--yes]         # all profiles, macros, motion and lighting; NOT the stick calibration
 8bitdo4linux backup all.json       # all profiles with their macros, the active one and the LED effect; never replaces a file
 8bitdo4linux restore all.json      # shows what would be replaced (as does --dry-run); --confirm writes it
@@ -158,6 +160,17 @@ is the same for both. It has no pairings, no calibration, no serial numbers or a
   `~/.local/share/8bitdo4linux/backups` first, unless you add `--no-copy`; that file can be restored like any other.
 - If restoring is interrupted, a profile that is not complete is empty or shows its missing macros as incomplete. You
   are told which profiles are done. Restore the same file again to repair the others.
+
+## Firmware
+
+`firmware` shows the versions of the controller and the dongle. `firmware --compare` reads checksums of the firmware that
+runs on them and compares them with 8BitDo's own, for controller 1.09 and 1.10 and dongle 1.04 and 1.06. It changes nothing
+and takes a second or two.
+
+"matches the original 1.10" means that every part of it is the same. It is no proof: a modified firmware could give
+false answers. The controller has a second chip for sticks, triggers and lights, and what runs on that cannot be
+compared. If you switch the controller off within about 20 seconds after a comparison over the dongle, the computer
+notices it only when these are over. The comparison was not tried on a controller yet, only against a simulated one.
 
 ## Desktop app
 

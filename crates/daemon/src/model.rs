@@ -11,6 +11,7 @@ pub struct Reading {
     /// Raw (unsmoothed) percent.
     pub percent: u8,
     pub firmware: String,
+    pub beta: bool,
     pub colour: u8,
 }
 
@@ -65,7 +66,7 @@ impl Model for Ultimate2 {
     }
     fn parse_battery(&self, report: &[u8]) -> Option<Reading> {
         let s = ultimate2::parse_status(report)?;
-        Some(Reading { percent: s.battery_percent, firmware: s.firmware_string(), colour: s.colour })
+        Some(Reading { percent: s.battery_percent, firmware: s.firmware_string(), beta: s.beta, colour: s.colour })
     }
     fn virtual_product_id(&self) -> u16 {
         0xbd01

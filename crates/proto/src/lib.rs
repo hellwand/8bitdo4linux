@@ -7,6 +7,7 @@ pub mod backup;
 pub mod commands;
 mod crc;
 pub mod dinput;
+pub mod firmware;
 pub mod frame;
 pub mod kept;
 pub mod macros;

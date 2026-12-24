@@ -244,6 +244,10 @@ pub enum Op {
     CalibrateSave(Option<CalTarget>),
     /// Ends the session in the daemon; sends nothing to the controller (handled by the worker).
     CalibrateAbort,
+    /// The versions of controller and dongle; the worker knows most of it (see `worker::Dev::firmware`).
+    Firmware,
+    /// Compares the running firmware with the vendor's (see [`firmware::compare`]).
+    FirmwareCompare,
     /// Clears all slots, motion and lighting (never touches calibration).
     Reset,
 }
@@ -261,6 +265,8 @@ impl Op {
                 | Op::RumbleTest { .. }
                 | Op::RumbleHold { .. }
                 | Op::SettingsCommit
+                | Op::Firmware
+                | Op::FirmwareCompare
         )
     }
 
@@ -415,6 +421,9 @@ pub fn parse(args: &[String]) -> Result<Option<Op>, OpError> {
             arity(2)?;
             Op::CalibrateAbort
         }
+        ["firmware"] => Op::Firmware,
+        ["firmware", "compare"] => Op::FirmwareCompare,
+        ["firmware", ..] => return Err(OpError::bad_args("usage: firmware [compare]")),
         ["reset", ..] => {
             if a != ["reset", "--confirm"] {
                 return Err(OpError::bad_args("reset needs exactly the argument --confirm"));
@@ -953,7 +962,8 @@ pub fn run(op: &Op, known: Option<&Config>, t: &mut dyn Transport, sink: &mut Si
         }
         Op::CalibrateSave(Some(target)) => calibrate::save(t, *target, sink),
         Op::CalibrateSave(None) => Err(OpError { code: "internal", msg: "calibrate save without a target".into() }),
-        Op::CalibrateAbort => Ok(Outcome::default()),
+        Op::CalibrateAbort | Op::Firmware => Ok(Outcome::default()),
+        Op::FirmwareCompare => Ok(Outcome { result: firmware::compare(t)?, ..Outcome::default() }),
         Op::Reset => reset(t, sink),
     }
 }
@@ -1134,5 +1144,6 @@ fn read_macro_records(t: &mut dyn Transport, base: &Config, slot: u8, sink: &mut
 }
 
 mod calibrate;
+pub mod firmware;
 #[cfg(test)]
 pub mod tests;

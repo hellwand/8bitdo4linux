@@ -1,4 +1,4 @@
-//! CLI side of the profile / settings / macro / rumble commands: they mirror the socket
+//! CLI side of the profile / settings / macro / rumble / firmware commands: they mirror the socket
 //! commands one to one (`profile get 0` is `["profile","get","0"]`); human-readable output by
 //! default, the daemon's JSON result with `--json`.
 
@@ -149,6 +149,15 @@ pub enum CalibrateCmd {
 }
 
 #[derive(Args)]
+pub struct FirmwareArgs {
+    /// Compare the running firmware with 8BitDo's of the same version (only reads, 1-2 seconds)
+    #[arg(long)]
+    compare: bool,
+    #[command(flatten)]
+    common: Common,
+}
+
+#[derive(Args)]
 pub struct ResetArgs {
     /// Do not ask
     #[arg(long)]
@@ -278,6 +287,36 @@ pub fn calibrate(socket: &Path, cmd: CalibrateCmd) -> Result<(), String> {
 
 fn render_saved(v: &Value) {
     println!("calibration saved ({})", t(&v["target"]));
+}
+
+pub fn firmware(socket: &Path, a: FirmwareArgs) -> Result<(), String> {
+    let mut args = vec![s("firmware")];
+    if a.compare {
+        args.push(s("compare"));
+    }
+    run(socket, args, &a.common, |v| {
+        println!("controller: {}", firmware_text(&v["controller"]));
+        println!("dongle:     {}", firmware_text(&v["dongle"]));
+        if a.compare {
+            println!("(a match is no proof, and the controller's second chip cannot be compared)");
+        }
+    })
+}
+
+/// One device of the `firmware` and `firmware compare` results.
+fn firmware_text(v: &Value) -> String {
+    if v.is_null() {
+        return s("not in use (cable)");
+    }
+    let version = v["version"].as_str().unwrap_or("unknown version");
+    match v["result"].as_str() {
+        None if v["beta"] == true => format!("{version} (beta)"),
+        None => s(version),
+        Some("original") => format!("matches the original {version}"),
+        Some("modified") => format!("differs from the original {version}"),
+        Some("unknown") => format!("{version}, no original known here to compare with"),
+        Some(_) => format!("{version}, not compared: reading it failed"),
+    }
 }
 
 pub fn reset(socket: &Path, a: ResetArgs) -> Result<(), String> {
@@ -477,6 +516,21 @@ mod tests {
     fn the_button_map_names_combinations() {
         let shown = [json!("Lb"), json!({"Other": 0x3000}), json!({"Other": 0x8000_2000_u32}), json!("NewName")];
         assert_eq!(shown.map(|v| output(&v)), ["Lb", "A+B", "A+0x80000000", "NewName"]);
+    }
+
+    /// Why: only a complete comparison may sound like one, and a match is not called more than that.
+    #[test]
+    fn the_firmware_results_say_what_is_known() {
+        let device = |result| firmware_text(&json!({"version": "1.10", "result": result}));
+        assert_eq!(device("original"), "matches the original 1.10");
+        assert_eq!(device("modified"), "differs from the original 1.10");
+        for (result, says) in [("unknown", "no original known"), ("failed", "reading it failed")] {
+            let text = device(result);
+            assert!(text.contains(says) && !text.contains("the original"), "{text}");
+        }
+        assert_eq!(firmware_text(&json!({"version": "1.10", "beta": true})), "1.10 (beta)");
+        assert_eq!(firmware_text(&json!({"version": null})), "unknown version");
+        assert_eq!(firmware_text(&Value::Null), "not in use (cable)");
     }
 
     #[test]
