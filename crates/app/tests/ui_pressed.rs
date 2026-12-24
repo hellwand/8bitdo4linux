@@ -102,11 +102,13 @@ fn pressed_buttons_light_up_while_the_page_is_visible() {
     hold(0.0, [0.0, 0.0], &["A"]);
     assert_eq!(art.view(), View::Front);
     // A stick is never quite still: it must not take the user off the view that he chose.
+    // Moved on purpose, it counts like a button.
     toggles[2].set_active(true);
-    for x in [0.04, 0.055, 0.04, 1.0] {
+    for (x, view) in [(0.04, View::Top), (0.055, View::Top), (0.3, View::Top), (1.0, View::Front)] {
         hold(0.0, [x, 0.0], &[]);
-        assert_eq!((art.pressed().sticks[0].is_some(), art.view()), (x > 0.05, View::Top), "stick at {x}");
+        assert_eq!((art.pressed().sticks[0].is_some(), art.view()), (x > 0.05, view), "stick at {x}");
     }
+    hold(0.0, [0.0, 0.0], &[]);
     toggles[0].set_active(true);
     art.select(Button::X);
     hold(0.4, [0.0, 0.0], &[]);

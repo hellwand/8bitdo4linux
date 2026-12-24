@@ -191,11 +191,17 @@ pub struct Pressed {
     pub sticks: [Option<[f64; 2]>; 2],
 }
 
-/// The button to turn the picture to: one that was pressed just now, if `view` shows none of those. Not
-/// for a stick: it is never quite still and would take the user off the view that he chose.
+/// How far a stick is moved on purpose. It is never quite still, and less than this must not take the user
+/// off the view that they chose.
+const STICK_USED: f64 = 0.5;
+
+/// The button to turn the picture to: one that was pressed just now, or the stick that was moved, if `view`
+/// shows none of those.
 fn turn_to(before: &Pressed, now: &Pressed, view: &ViewArt) -> Option<Button> {
     let held = |b: &Button| before.buttons.iter().any(|(was, _)| was == b);
-    let new: Vec<_> = now.buttons.iter().map(|(b, _)| *b).filter(|b| !held(b)).collect();
+    let used = |p: &Pressed, i: usize| p.sticks[i].is_some_and(|[x, y]| x.hypot(y) >= STICK_USED);
+    let moved = [Button::L3, Button::R3].into_iter().enumerate().filter(|(i, _)| used(now, *i) && !used(before, *i));
+    let new: Vec<_> = now.buttons.iter().map(|(b, _)| *b).filter(|b| !held(b)).chain(moved.map(|(_, b)| b)).collect();
     if new.iter().any(|b| view.spot(*b).is_some()) { None } else { new.first().copied() }
 }
 
@@ -942,8 +948,11 @@ mod tests {
         assert_eq!(turn_to(&held(&[Button::A]), &held(&[Button::A, Button::Lt]), front), Some(Button::Lt));
         assert_eq!(turn_to(&held(&[Button::Lt]), &held(&[Button::Lt]), front), None, "the user turned it back");
         assert_eq!(turn_to(&held(&[Button::Lt]), &none, front), None);
-        let stick = Pressed { sticks: [None, Some([1.0, 0.0])], ..Default::default() };
-        assert_eq!(turn_to(&none, &stick, &art_for("ultimate2").back), None, "it moves without being used");
+        let (stick, back) =
+            (|x| Pressed { sticks: [None, Some([x, 0.0])], ..Default::default() }, &art_for("ultimate2").back);
+        assert_eq!(turn_to(&none, &stick(0.2), back), None, "it moves without being used");
+        assert_eq!(turn_to(&stick(0.2), &stick(-0.9), back), Some(Button::R3));
+        assert_eq!(turn_to(&stick(0.9), &stick(1.0), back), None, "the user turned it back");
     }
 
     /// Arrow keys step through the picture; only Enter or Space hands the focus to the list, and
