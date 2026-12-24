@@ -95,18 +95,18 @@ impl Case {
     /// firmwares, and what the user was told is true. `says`: the state, or the code of an error.
     fn check(&self, says: &str, what: &str) {
         let mut d = self.device.borrow_mut();
-        let (ran_old, ran_new) = (d.runs(&self.old), d.runs(&self.new));
+        let (ran_old, ran_new, waits) = (d.runs(&self.old), d.runs(&self.new), d.update_waits());
         assert!(d.others_are_untouched(), "{what}: other data was written");
         let recorded = d.got.iter().any(|&(_, cmd)| cmd == 0xC4);
         d.power_on();
         let (old, new) = (d.runs(&self.old), d.runs(&self.new));
         assert!(old || new, "{what}: the device does not start any more ({says})");
         match says {
-            "installed" | "installed_incomplete" => assert!(ran_new && new, "{what}: not installed"),
+            "installed" | "installed_incomplete" => assert!(ran_new && new && !waits, "{what}: not installed"),
             // Not running any more only if its power was lost.
             "cancelled" | "stopped" | "update_refused" => assert!(!ran_new && old, "{what}: it is not the old one"),
             "not_installed" => assert!(ran_old && old, "{what}: it is not the old one"),
-            "waiting" => assert!(ran_old && new, "{what}: the next restart does not install it"),
+            "waiting" => assert!(ran_old && new && waits, "{what}: the next restart does not install it"),
             "unclear" | "unknown" => assert!(recorded, "{what}: nothing was installed, and that is known"),
             other => panic!("{what}: {other}"),
         }
@@ -397,6 +397,38 @@ fn what_the_device_does_after_the_restart_is_told() {
     assert!(state == "not_installed" && text.contains("old firmware"), "{text}");
     let (state, text) = end(|d| d.ignores_restart = true);
     assert!(state == "waiting" && text.contains("next restart"), "{text}");
+}
+
+/// A controller has a battery: with the cable pulled and put in again it is back without a restart. Installing the same
+/// version again then looks as if it had worked, though the next restart will still do it.
+#[test]
+fn a_controller_that_is_plugged_in_again_is_not_taken_for_updated() {
+    for from in [109, 110] {
+        let make = || {
+            let c = Case::between(CABLE, from, 110).nearly_staged();
+            // The checksums of what is really there: a made-up image equals its own file, but not the real original.
+            c.device.borrow_mut().original = None;
+            c.device.borrow_mut().is_plugged_in_again = true;
+            c
+        };
+        let want = Install { allow_same_or_older: true, allow_modified: true, ..WANT };
+        let mut c = make();
+        c.install(&want).unwrap();
+        let (install, all) = {
+            let got = &c.device.borrow().got;
+            (got.iter().position(|g| g.1 == 0xC4).unwrap(), got.len())
+        };
+        for (n, done) in (install..all).flat_map(|n| [(n, false), (n, true)]) {
+            let mut c = make();
+            c.device.borrow_mut().fails_at(n, Fault::Unplugged { done });
+            let says = says(&c.install(&want));
+            let what = format!("{from}, pulled at packet {n} of {all} (install at {install}), done: {done}");
+            if (n, done) == (install, true) {
+                assert_eq!(says, "waiting", "{what}");
+            }
+            c.check(&says, &what);
+        }
+    }
 }
 
 /// The restart without a record would only be a restart, but nobody knows what a wrong record does.

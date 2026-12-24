@@ -157,8 +157,8 @@ from any connection, closing the connection that sent `install`, and stopping th
 | `installed` | the device came back, and every block that runs is the one from the file |
 | `installed_incomplete` | the same, but the controller's second chip (sticks, triggers, lights) does not answer |
 | `cancelled`, `stopped` | nothing was installed, the old firmware runs; `stopped`: something went wrong |
-| `not_installed` | the device restarted with the old firmware, and nothing is waiting any more |
-| `waiting` | the old firmware runs, the new one is to be installed at the next restart |
+| `not_installed` | the device is back with the old firmware, and nothing is waiting in it |
+| `waiting` | the update was not installed yet, the next restart does it |
 | `unclear` | the new firmware is in the device, but the daemon could not find out whether it will be installed |
 | `unknown` | the device did not come back within 60 s |
 | `bootloader` | only the controller's bootloader answers |

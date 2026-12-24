@@ -571,8 +571,7 @@ fn update(bus: &mut dyn Bus, ready: Ready, gate: &Gate, sink: &mut Sink) -> End 
 /// What a device that is back says about itself.
 struct Back {
     running: Vec<(u16, u32)>,
-    /// The record is still there; `None`: it could not be read.
-    waiting: Option<bool>,
+    waiting: bool,
     /// The second chip answers. A dongle has none.
     chip: bool,
 }
@@ -583,11 +582,7 @@ fn look_again(t: &mut dyn Transport, file: &UpdateFile, sink: &mut Sink) -> Resu
         return Err(Trouble::Refused);
     }
     let running = read_running(t, file, "compare", sink)?;
-    let waiting = match read_record(t, file.target()) {
-        Ok(r) => Some(r.is_waiting()),
-        Err(Trouble::Gone(e)) => return Err(Trouble::Gone(e)),
-        Err(_) => None,
-    };
+    let waiting = read_record(t, file.target())?.is_waiting();
     // Its answer comes from the second chip. The controller leaves out some of them (see `read_led`).
     let chip = file.target() == Target::Dongle || ask(t, &commands::led_effect_get(), TRIES).is_ok();
     Ok(Back { running, waiting, chip })
@@ -647,6 +642,17 @@ fn after(
             ),
         );
     };
+    // First: when the installed version is installed again, what runs is right before the bootloader did anything. A
+    // controller whose cable was pulled at the install command goes on with its battery.
+    if back.waiting {
+        return end(
+            "waiting",
+            format!(
+                "the {it} is back, but the update still waits in it and is installed at the next restart: {how}. Then leave \
+                 it alone for a minute"
+            ),
+        );
+    }
     // Without the rest of the last flash block, which is not in the file.
     let new: Vec<_> = file.blocks().iter().map(|b| b.sums).collect();
     if back.running.starts_with(&new) {
@@ -663,19 +669,10 @@ fn after(
         return end(state, text);
     }
     if back.running == before {
-        return if back.waiting == Some(false) {
-            end(
-                "not_installed",
-                format!(
-                    "the {it} restarted with its old firmware, and nothing is waiting any more. It can be tried again"
-                ),
-            )
-        } else {
-            end(
-                "waiting",
-                format!("the {it} still has its old firmware. The new one may be installed at the next restart: {how}"),
-            )
-        };
+        return end(
+            "not_installed",
+            format!("the {it} is back with its old firmware, and no update is waiting in it. It can be tried again"),
+        );
     }
     end(
         "damaged",

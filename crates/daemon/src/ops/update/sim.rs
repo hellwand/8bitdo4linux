@@ -78,6 +78,8 @@ pub struct Device {
     pub idle: bool,
     second_chip: bool,
     on_usb: bool,
+    /// The user puts a pulled cable back in soon.
+    pub is_plugged_in_again: bool,
     enumeration: u32,
     clock: Duration,
     back_at: Option<Duration>,
@@ -145,6 +147,7 @@ impl Device {
             idle: target == Target::Dongle,
             second_chip: true,
             on_usb: true,
+            is_plugged_in_again: false,
             enumeration: 0,
             clock: Duration::ZERO,
             back_at: None,
@@ -396,6 +399,9 @@ impl Device {
         self.clock += time;
         if self.back_at.is_some() {
             self.on_usb = false;
+        } else if !self.on_usb && self.running.is_some() && self.is_plugged_in_again {
+            self.on_usb = true;
+            self.enumeration += 1;
         }
         if self.back_at.is_some_and(|t| t <= self.clock) {
             self.power_on();
