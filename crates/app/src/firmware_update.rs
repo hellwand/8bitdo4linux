@@ -66,7 +66,7 @@ impl Plan {
         } else {
             (
                 format!(
-                    "{} with its USB cable; it is never updated over the dongle. Its battery needs 30% or more.",
+                    "{} with its USB cable; it is never updated over the dongle. Its battery needs 50% or more.",
                     if self.cable { "Leave the controller connected" } else { "Connect the controller" }
                 ),
                 "Leave the cable in, and press nothing on the controller until the result is shown.",
