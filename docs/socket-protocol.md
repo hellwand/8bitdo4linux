@@ -206,7 +206,9 @@ checksums of all its blocks, as in `firmware compare` and with the same effect o
 - Then it is erased, read, written and read back. The reply is a success if the right value was read back. Else the
   `device_error` says whether the old time or the standard counts now, or that it is not known.
 - A new time counts at once: over the dongle a controller that was not used for longer switches off, maybe before the
-  value can be read back.
+  value can be read back. Between erase and write the standard counts: over the dongle a controller that was not used for
+  more than 15 minutes switches off there, the old and the new time are lost, and the standard stays until the time is set
+  again. The `device_error` names both. A button pressed right before, or the cable, prevents it.
 
 ### Repairing a controller
 

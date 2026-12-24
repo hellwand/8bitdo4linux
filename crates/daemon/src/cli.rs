@@ -85,6 +85,9 @@ pub enum SettingsCmd {
     /// One value for the controller: all profiles, 2.4 GHz and Bluetooth. It needs 8BitDo's firmware 1.10 with the extra
     /// function (`firmware install --help`), and stays when another firmware is installed, which ignores it. A new time counts at
     /// once: a controller that was not used for longer switches off. Not tried on a controller yet.
+    ///
+    /// Over the dongle, press a button right before you set the time: 15 minutes count while it is saved, and a controller
+    /// that was not used for longer switches off then and loses the time.
     #[command(subcommand)]
     SwitchOff(SwitchOffCmd),
     /// LED effect: get | dynamic | hotwheel | custom | off
@@ -102,6 +105,9 @@ pub enum SwitchOffCmd {
     /// Set it: 1 to 109 minutes, or `never`
     ///
     /// `never` still ends with an empty battery, with Home and when the link is lost.
+    ///
+    /// Over the dongle, press a button right before: a controller that was not used for more than 15 minutes switches off
+    /// while the time is saved, and the time is lost. With the cable it stays on.
     Set {
         /// 1 to 109, or never
         time: String,

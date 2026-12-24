@@ -2,7 +2,8 @@
 //!
 //! The controller acknowledges erases and writes that it did not do, and does not check where they go. So nothing is
 //! sent unless the running firmware is recognised by all its checksums and the sector is empty or has a value of ours,
-//! and only what is read back counts. Between erase and write the controller uses its standard, 15 minutes.
+//! and only what is read back counts. Between erase and write the controller uses its standard, 15 minutes:
+//! over the dongle, one that was not used for longer switches off right then, and the write does not arrive.
 
 use eightbitdo_proto::commands;
 use eightbitdo_proto::firmware::{Target, parse_checksum, parse_read};
@@ -105,10 +106,16 @@ pub fn set(t: &mut dyn Transport, want: Option<SwitchOff>) -> Result<Value, OpEr
         Ok(Stored::Time(_)) => "The time from before still counts".to_owned(),
         Ok(_) => format!("No time is stored now: {STANDARD}. Try it again"),
         Err(_) => {
+            let new = want.1.and_then(SwitchOff::minutes).filter(|m| *m < 15);
+            let new = new.map_or(String::new(), |m| format!("{m} min, the new time, or for more than "));
             let off = if over_dongle {
-                ". If the controller switched itself off just now, it had not been used for longer than the new time"
+                format!(
+                    ". If the controller switched itself off just now, it had not been used for more than {new}15 minutes, \
+                     which count while a time is saved. Then the new time may be lost: switch the controller on, press a \
+                     button and set the time again at once, or use the cable"
+                )
             } else {
-                ""
+                String::new()
             };
             format!(
                 "It could not be read back which time is stored now; without a complete one {STANDARD}. Look with \

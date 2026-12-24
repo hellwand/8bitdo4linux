@@ -215,16 +215,37 @@ fn nothing_is_written_over_a_value_that_was_not_erased() {
     assert!(d.borrow().got.iter().all(|g| *g != (4, 0x03)) && d.borrow().limit() == 17999);
 }
 
-/// A controller that was not used for longer than the new time goes off before anybody can read it back.
+/// Over the dongle, a controller that was not used for a while goes off when the new time counts, or before that, when
+/// the old one is erased and 15 minutes count. Then the new time never arrives, so the user must hear that it may be
+/// lost, and a cause that is true: "longer than the new time" is not, for 60 minutes or never.
 #[test]
 fn a_controller_that_switches_itself_off_is_explained() {
-    for over_dongle in [false, true] {
-        let d = &controller(over_dongle, None);
-        set(&mut *open(d), minutes(1)).unwrap();
-        let write = d.borrow().got.iter().position(|g| *g == (4, 0x03)).unwrap();
-        let d = &controller(over_dongle, None);
-        d.borrow_mut().fails_at(write + 1, Fault::Silent);
-        let e = set(&mut *open(d), minutes(1)).unwrap_err();
-        assert_eq!(e.msg.contains("switched itself off"), over_dongle, "on the cable it stays on: {}", e.msg);
+    let never = Some(SwitchOff::NEVER);
+    // The old limit, the new time, for how long it was not used, and what is stored after that.
+    let cases = [
+        (Some(65535), minutes(60), 12000, 8999),
+        (Some(35999), never, 12000, 8999),
+        (Some(65535), minutes(5), 12000, 8999),
+        (Some(65535), None, 12000, 8999),
+        (None, minutes(5), 6000, 2999),
+    ];
+    for (old, want, unused, limit) in cases {
+        let d = &controller(true, old);
+        d.borrow_mut().unused = unused;
+        let msg = set(&mut *open(d), want).unwrap_err().msg;
+        assert_eq!(d.borrow().limit(), limit, "{msg}");
+        assert!(msg.contains("more than 15 minutes, which count while") && msg.contains("may be lost"), "{msg}");
+        assert_eq!(msg.contains("5 min, the new time"), want == minutes(5), "{msg}");
+        // What the message says to do.
+        d.borrow_mut().power_on();
+        set(&mut *open(d), want).unwrap();
     }
+    // On the cable it stays on.
+    let d = &controller(false, None);
+    set(&mut *open(d), minutes(1)).unwrap();
+    let write = d.borrow().got.iter().position(|g| *g == (4, 0x03)).unwrap();
+    let d = &controller(false, None);
+    d.borrow_mut().fails_at(write + 1, Fault::Silent);
+    let msg = set(&mut *open(d), minutes(1)).unwrap_err().msg;
+    assert!(msg.contains("could not be read back") && !msg.contains("switched itself off"), "{msg}");
 }

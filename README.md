@@ -227,7 +227,9 @@ minutes. With the function you choose the time: 1 to 109 minutes, or never.
 - The time is one value for the controller: for all profiles, 2.4 GHz and Bluetooth. It is set over the cable or
   the dongle, not over Bluetooth. Until you set one, and after `settings switch-off default`, it is 15 minutes.
 - A new time counts at once: if the controller was not used for longer than that, it switches off. While the time is
-  saved, 15 minutes count for a moment.
+  saved, 15 minutes count for a moment. So over the dongle, a controller that was not used for longer than 15 minutes
+  switches off just then, and the new time is lost: 15 minutes count until you set it again. Press a button right before
+  you set the time, or use the cable, with which the controller stays on.
 - "Never" still ends with an empty battery, with Home, and when the link is lost. With the cable the controller stays on
   anyway.
 - If setting it fails, the message says which time counts now; without a complete value it is 15 minutes. If there is

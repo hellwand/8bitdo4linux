@@ -83,6 +83,9 @@ pub struct Device {
     /// This is a controller, and a dongle 1.06 is at the USB port.
     pub behind_dongle: bool,
     pub controller_linked: bool,
+    /// For how many steps of 100 ms no button was pressed on the controller behind the dongle. Above [`Device::limit`] it
+    /// is off, and says nothing to the dongle.
+    pub unused: u32,
     /// A dongle without a controller, by its USB id.
     pub idle: bool,
     /// In percent: the first answer, and all later ones.
@@ -177,6 +180,7 @@ impl Device {
             functions: &[],
             behind_dongle: false,
             controller_linked: false,
+            unused: 0,
             idle: target == Target::Dongle,
             battery: [80; 2],
             second_chip: true,
@@ -305,7 +309,7 @@ impl Device {
     /// Power off and on again. The user does that, or the restart command.
     pub fn power_on(&mut self) {
         (self.running, self.on_usb, self.back_at, self.hangs) = (None, false, None, false);
-        self.fault = None;
+        (self.fault, self.unused) = (None, 0);
         self.replies.clear();
         self.late.clear();
         self.bootloader = std::mem::take(&mut self.buttons_are_pressed);
@@ -441,6 +445,10 @@ impl Device {
         }
         let boot = self.bootloader;
         self.got.push(if boot { (0, p[1]) } else { (p[1], p[2]) });
+        let for_controller = p[1] == 6 || p[1] == 4 && p[2] != 0x00;
+        if self.behind_dongle && for_controller && self.unused > self.limit() {
+            return Ok(());
+        }
         let now = |f: Fault| self.fault == Some((n, f));
         if self.fault.is_some_and(|(at, f)| f == Fault::Silent && n >= at) || now(Fault::LostRequest) {
             return Ok(());
