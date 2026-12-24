@@ -31,6 +31,11 @@ const OTHER_BANK: Start = |d| {
     DAMAGED(d);
     d.stage(&made_up(CONTROLLER, 109).0, &[]);
 };
+/// The running firmware is fine, and an incomplete update waits.
+const FINE_WAITING: Start = |d| {
+    d.stage(&made_up(CONTROLLER, 110).0, &[30]);
+    d.write_record(0x23800, 110, false);
+};
 const STARTS: [Start; 5] = [FINE, DAMAGED, BLANK, WAITING, OTHER_BANK];
 
 struct Case {
@@ -102,6 +107,7 @@ impl Case {
         let d = self.device.borrow();
         assert!(d.others_are_untouched(), "{what}: other data was written");
         let same = d.flash(0x5000..0x29000) == self.before;
+        let damaged = ![&self.old, &self.new].iter().any(|i| self.before.starts_with(image(i)));
         // The simulator panics if this side writes there; it can only be the copy of the bootloader.
         assert!(same || d.got.contains(&(0, 0x07)), "{what}: the running bank was changed");
         match says.as_str() {
@@ -110,9 +116,14 @@ impl Case {
                 assert!(same && text.contains("unchanged") && text.contains(ENTER), "{what}: {text}");
                 let warns = text.contains("An update from before may still wait");
                 assert!(warns || !d.update_waits(), "{what}: {text}");
+                assert_eq!(text.contains(NOT_BEFORE), warns || damaged, "{what}: {text}");
                 assert!(!warns || !d.got.contains(&(0, 0x03)), "{what}: written while it waits, or a false alarm");
             }
-            "unclear" => assert!(same && text.contains(ENTER) && d.got.iter().any(is_change), "{what}: {text}"),
+            "unclear" => {
+                assert!(same && text.contains(ENTER) && d.got.iter().any(is_change), "{what}: {text}");
+                // The bank is right and the record may not be there: this is when a damaged firmware is started.
+                assert_eq!(text.contains(NOT_BEFORE), damaged, "{what}: {text}");
+            }
             "bootloader" => {
                 assert!(d.bootloader && d.update_waits() && text.contains(update::RESCUE), "{what}: {text}")
             }
@@ -174,6 +185,56 @@ fn nothing_is_written_while_an_old_update_waits() {
     assert!(c.device.borrow().update_waits());
 }
 
+/// Without a file the command refuses to leave while an update waits, so it must not be offered as a way out.
+#[test]
+fn while_an_update_waits_the_old_firmware_is_not_offered() {
+    let mut c = Case::new(FINE_WAITING);
+    c.device.borrow_mut().ignores_erase = true;
+    let r = c.repair();
+    c.check(&r, "the record cannot be erased");
+    let (state, text) = says(&r);
+    assert!(state == "stopped" && !text.contains("recover --confirm"), "{text}");
+    assert_eq!(says(&c.leave()).0, "update_refused");
+}
+
+/// Somebody who only looks at a controller that works must not be told that it may not be started any more.
+#[test]
+fn a_failed_look_does_not_forbid_to_start_a_good_controller() {
+    for (file, confirm) in [(false, false), (false, true), (true, true)] {
+        let mut c = Case::new(FINE);
+        c.device.borrow_mut().fails_at(20, Fault::Silent);
+        let gate = Gate::default();
+        assert!(gate.start());
+        let text = match c.run(file, confirm, &gate) {
+            Ok(v) => v["checks"].to_string(),
+            Err(e) => e.msg,
+        };
+        assert!(text.contains("could not be read") && text.contains("Nothing was changed"), "{text}");
+        assert!(text.contains(leave_bootloader(CONTROLLER)) && !text.contains(NOT_BEFORE), "{text}");
+    }
+}
+
+/// A half-written second chip can keep the controller from starting, and the same version never writes it again: without
+/// this the user would repeat the same file for ever.
+#[test]
+fn if_the_same_version_does_not_start_the_other_one_is_named() {
+    let end = |version: u16, file: bool| {
+        let new = || Case::with(FINE, made_up(CONTROLLER, version).0, made_up(CONTROLLER, 110));
+        let run = |c: &mut Case| says(&if file { c.repair() } else { c.leave() });
+        let mut c = new();
+        run(&mut c);
+        let restart = c.device.borrow().got.iter().position(|g| *g == (0, 0x07)).unwrap();
+        let mut c = new();
+        // Stands for a controller that does not come back.
+        c.device.borrow_mut().fails_at(restart, Fault::PowerLoss { half: false });
+        let (state, text) = run(&mut c);
+        assert_eq!(state, "unknown", "{text}");
+        text.contains(OTHER_VERSION)
+    };
+    assert!(end(110, true) && end(110, false));
+    assert!(!end(109, true), "here the version changes, and the chip is written");
+}
+
 /// The default must be safe to try at any time.
 #[test]
 fn without_confirm_nothing_but_reading_happens() {
@@ -201,12 +262,8 @@ fn it_only_leaves_with_an_original_and_nothing_waiting() {
     assert!(c.device.borrow().runs(&c.old) && c.device.borrow().flash(0..0x80000) == flash);
     assert!(c.device.borrow().got.iter().all(|g| !is_change(g)));
 
-    let waiting: Start = |d| {
-        d.stage(&made_up(CONTROLLER, 110).0, &[30]);
-        d.write_record(0x23800, 110, false);
-    };
     for (start, why) in [
-        (waiting, "an update is waiting"),
+        (FINE_WAITING, "an update is waiting"),
         (WAITING, "an update is waiting"),
         (DAMAGED, "damaged or not a known original"),
         (BLANK, "damaged or not a known original"),
@@ -539,8 +596,13 @@ fn with_lb_and_rb_still_pressed_the_update_waits() {
     let mut c = Case::new(DAMAGED);
     c.device.borrow_mut().buttons_are_pressed = true;
     let r = c.repair();
-    assert_eq!(says(&r).0, "bootloader");
+    let (state, text) = says(&r);
+    assert_eq!(state, "bootloader");
     c.check(&r, "LB and RB at the restart");
-    let d = c.device.borrow();
-    assert!(d.flash(BANK_B..BANK_B + 0x23800) == image(&c.new));
+    assert!(c.device.borrow().flash(BANK_B..BANK_B + 0x23800) == image(&c.new));
+    // The simple way comes first, and it works: no restart by hand in between.
+    let simple = text.find("Let go of LB and RB, leave the cable in, and run the same command again");
+    assert!(simple.is_some() && simple < text.find("hold Home"), "{text}");
+    c.device.borrow_mut().got.clear();
+    assert_eq!(says(&c.repair()).0, "installed");
 }

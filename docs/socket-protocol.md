@@ -198,7 +198,7 @@ The states are those of `install`, with these differences:
 | `left_incomplete` | the same, but its second chip (sticks, triggers, lights) does not answer |
 | `cancelled`, `stopped` | nothing was installed, and the firmware in the controller is unchanged, which may be a damaged one |
 | `unclear` | the new firmware is in the controller, but it is not known whether it will be installed. Without a file: a controller is back, but with another firmware |
-| `bootloader` | it is in its bootloader again or still; with a file the update may wait in it |
+| `bootloader` | it is in its bootloader again or still, mostly because LB and RB are pressed; with a file the update may wait in it, and the same command can be sent again at once |
 
 After every end the same command can be sent again; if the controller is gone, it has to be brought into the bootloader
 again first. `text` says so.

@@ -14,6 +14,12 @@ use super::*;
 use eightbitdo_proto::update::{ENTER, boot};
 
 const CONTROLLER: Target = Target::ControllerOnCable;
+/// Where the running firmware may be damaged, see above.
+const NOT_BEFORE: &str = "Do not start it without LB and RB before that";
+/// The bootloader compares only the version of the second chip, so one that is half written stays so.
+const OTHER_VERSION: &str = "If it still does not start with the same version: the chip for sticks, triggers and lights is \
+                             only written if the version changes, so give this command 8BitDo's file of the other version \
+                             first, and then the one that you want";
 
 /// `firmware recover`.
 #[derive(Debug, Clone, PartialEq)]
@@ -94,11 +100,15 @@ fn look<'a>(
         Ok(Some((before, original, waiting))) => Some(Found { file, node, t, before, original, waiting }),
         Ok(None) => None,
         Err(e) => {
-            checks.add(
-                "reading",
-                false,
-                format!("the device in the bootloader could not be read: {e}. {}", again(None)),
+            let start = format!(
+                "If the controller worked before it came into its bootloader, you can also just start it: {}",
+                leave_bootloader(CONTROLLER)
             );
+            let text = format!(
+                "the device in the bootloader could not be read: {e}. Nothing was changed in it. {}. {start}",
+                again()
+            );
+            checks.add("reading", false, text);
             None
         }
     }
@@ -185,18 +195,9 @@ pub fn recover(
     })
 }
 
-/// What to do after any end before the record is complete. `original`: what is in the running bank.
-fn again(original: Option<u16>) -> String {
-    let start = original.map_or_else(
-        || "Do not start it without LB and RB before that".to_owned(),
-        |v| {
-            format!(
-                "Or let it start its old firmware {} with \"8bitdo4linux firmware recover --confirm\", without a file",
-                firmware_string(v)
-            )
-        },
-    );
-    format!("Run the same command again. If it does not find the controller: {ENTER}, and run it again. {start}")
+/// What to do after any end before the record is complete.
+fn again() -> String {
+    format!("Run the same command again. If it does not find the controller: {ENTER}, and run it again")
 }
 
 /// Erases the sector and writes all of it.
@@ -284,27 +285,55 @@ fn repair(bus: &mut dyn Bus, f: Found, (file, recovery): File, gate: &Gate, sink
         let state = if matches!(stop, Stop::Cancelled) { "cancelled" } else { "stopped" };
         let old =
             if waiting { "An update from before may still wait in it and is installed when it starts. " } else { "" };
+        // Without a file it does not leave the bootloader while an update waits.
+        let start = original.filter(|_| !waiting).map_or_else(
+            || NOT_BEFORE.to_owned(),
+            |v| {
+                format!(
+                    "Or let it start its old firmware {} with \"8bitdo4linux firmware recover --confirm\", without a file",
+                    firmware_string(v)
+                )
+            },
+        );
         let text = format!(
-            "nothing was installed: {}. The firmware that was in the controller is unchanged. {old}{}",
+            "nothing was installed: {}. The firmware that was in the controller is unchanged. {old}{}. {start}",
             why(stop),
-            again(original)
+            again()
         );
         return end(state, text);
     }
     sink("installing", 0, 0);
     if let Err(stop) = write_record(&mut *t, &recovery.record) {
-        let text = format!(
-            "the new firmware is completely in the controller, but it is not known whether it will be installed: {}. Run \
-             the same command again. If it does not find the controller: {ENTER}, and run it again",
-            why(stop)
+        let mut text = format!(
+            "the new firmware is completely in the controller, but it is not known whether it will be installed: {}. {}",
+            why(stop),
+            again()
         );
+        if original.is_none() {
+            text = format!("{text}. {NOT_BEFORE}");
+        }
         return end("unclear", text);
     }
     // Without an answer it is restarting already.
     _ = ask(&mut *t, &boot::leave(), 1);
     drop(t);
     sink("restarting", 0, 0);
-    after(bus, file, &node, (&before, original.is_some()), true, sink)
+    let e = after(bus, file, &node, (&before, original.is_some()), true, sink);
+    match e.state {
+        // Mostly because of the buttons, and then it needs no restart by hand, which nobody here has tried.
+        "bootloader" => end(
+            "bootloader",
+            format!(
+                "the controller is still in its bootloader. The new firmware is completely in it, but may not be installed \
+                 yet. Let go of LB and RB, leave the cable in, and run the same command again. If that ends like this \
+                 again: {}. {}",
+                leave_bootloader(CONTROLLER),
+                update::RESCUE
+            ),
+        ),
+        "unknown" if original == Some(file.version()) => end("unknown", format!("{} {OTHER_VERSION}", e.text)),
+        _ => e,
+    }
 }
 
 /// Only leaves. What starts then is a known original, and no update is waiting.
@@ -312,7 +341,7 @@ fn leave(bus: &mut dyn Bus, f: Found, gate: &Gate, sink: &mut Sink) -> End {
     let Found { node, mut t, before, original, .. } = f;
     let version = original.unwrap_or_default();
     if !gate.no_return() {
-        return end("cancelled", format!("cancelled; the controller is still in its bootloader. {}", again(original)));
+        return end("cancelled", format!("cancelled; the controller is still in its bootloader. {}", again()));
     }
     _ = ask(&mut *t, &boot::leave(), 1);
     drop(t);
@@ -339,7 +368,8 @@ fn leave(bus: &mut dyn Bus, f: Found, gate: &Gate, sink: &mut Sink) -> End {
         None => end(
             "unknown",
             format!(
-                "the controller did not come back within {} seconds. Nothing was changed in it. Restart it: {}. {}",
+                "the controller did not come back within {} seconds. Nothing was changed in it. Restart it: {}. {} \
+                 {OTHER_VERSION}",
                 RETURN_WAIT.as_secs(),
                 restart_how(CONTROLLER),
                 update::RESCUE

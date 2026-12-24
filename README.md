@@ -221,8 +221,10 @@ Until then do not start the controller without LB and RB: a damaged one may look
 - The battery cannot be checked in the bootloader. Charge the controller before, if you can.
 - Without a file the command looks whether the installed firmware is an original of 8BitDo and whether an update is waiting.
   With `--confirm` it then starts the controller again, but only if the firmware is an original and nothing waits.
-- If only the sticks, the triggers and the lights do not work, install the *other* version first and then the one that you
-  want. Their chip is only written if the version changes.
+- If the command says that the controller is still in its bootloader, let go of LB and RB and run the same command again.
+- If only the sticks, the triggers and the lights do not work, or if the controller still does not start with the version
+  that it had, install the *other* version first and then the one that you want. Their chip is only written if the version
+  changes.
 - A dongle has the same USB id there. The command recognizes it and changes nothing in it.
 
 ## Desktop app
