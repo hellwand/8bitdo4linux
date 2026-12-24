@@ -57,7 +57,7 @@ fn step(p: &FirmwarePart, want: &[&'static Module]) -> (Step, String) {
         let text = "Needs 8BitDo's firmware 1.10. Install that first, from the menu next to the installed version.";
         return (Step::Update, text.to_owned());
     }
-    if matches!(p.result, None | Some(Comparison::Failed)) {
+    if functions_in(p).is_none() {
         return (Step::Compare, "Compare the firmware first. That shows which functions are in it already.".to_owned());
     }
     let names: Vec<&str> = want.iter().map(|m| m.name).collect();
@@ -78,8 +78,10 @@ fn what_it_does(m: &Module) -> &'static str {
     }
 }
 
-fn functions_in(p: &FirmwarePart) -> Vec<&'static Module> {
-    p.functions.iter().filter_map(|n| modules::by_name(n)).collect()
+/// `None` if it is not known.
+fn functions_in(p: &FirmwarePart) -> Option<Vec<&'static Module>> {
+    let known = !matches!(p.result, None | Some(Comparison::Failed));
+    known.then(|| p.functions.iter().filter_map(|n| modules::by_name(n)).collect())
 }
 
 impl Extra {
@@ -110,7 +112,7 @@ impl Extra {
     /// The switches keep what the user chose as long as the firmware is the same.
     fn show(&self, p: &FirmwarePart) {
         if self.shown.replace(p.clone()) != *p {
-            let there = functions_in(p);
+            let there = functions_in(p).unwrap_or_default();
             modules::ALL.iter().zip(&self.switches).for_each(|(m, s)| s.set_active(there.contains(m)));
         }
         let (step, text) = step(p, &self.wanted());
@@ -317,8 +319,8 @@ impl FirmwarePage {
         checks.add(&check);
         let updates = group(
             "Updates",
-            "This app can install 8BitDo's own firmware, unchanged. Tried with one controller, not with a dongle \
-             yet: for that, better use 8BitDo's page web.8bitdo.com.",
+            "Without extra functions, this app installs 8BitDo's own firmware, unchanged. That was tried with one \
+             controller, not with a dongle yet: for that, better use 8BitDo's page web.8bitdo.com.",
         );
         let controller = Part::new(ctl, Target::ControllerOnCable, "Controller");
         let dongle = Part::new(ctl, Target::Dongle, "Dongle");

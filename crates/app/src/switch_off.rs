@@ -3,6 +3,7 @@
 //!
 //! It is here and not on the overview, because the question whether the function is there reads checksums of the whole
 //! firmware. That takes a second or two and keeps the dongle awake, so it must not happen at every start of the app.
+//! Where the function is, it is asked each time the page is opened: the time can be changed on the command line too.
 
 use crate::client::{self, JobMsg, RpcError};
 use crate::commands::{self, SwitchOffTime};
@@ -34,7 +35,8 @@ struct Section {
     now: Cell<Time>,
     /// The controller has the function: from now on a failure is shown.
     there: Cell<bool>,
-    asked: Cell<bool>,
+    /// The controller does not have it. Only another firmware changes that, so it is not asked again until then.
+    lacks: Cell<bool>,
     /// `row` is being filled, not used.
     filling: Cell<bool>,
 }
@@ -103,7 +105,7 @@ pub fn section(ctl: &Rc<Ctl>) -> (adw::PreferencesGroup, impl Fn() + 'static) {
         times: RefCell::default(),
         now: Cell::default(),
         there: Cell::default(),
-        asked: Cell::default(),
+        lacks: Cell::default(),
         filling: Cell::default(),
     });
     let w = Rc::downgrade(&s);
@@ -117,7 +119,7 @@ pub fn section(ctl: &Rc<Ctl>) -> (adw::PreferencesGroup, impl Fn() + 'static) {
     ctl.firmware_listeners.borrow_mut().push(Box::new(move || {
         if let Some(s) = w.upgrade() {
             s.hide();
-            s.asked.set(false);
+            s.lacks.set(false);
         }
     }));
     let w = Rc::downgrade(&s);
@@ -127,7 +129,7 @@ pub fn section(ctl: &Rc<Ctl>) -> (adw::PreferencesGroup, impl Fn() + 'static) {
         }
     });
     (g, move || {
-        if !s.asked.get() {
+        if !s.lacks.get() {
             s.ask();
         }
     })
@@ -170,7 +172,6 @@ impl Section {
     /// have.
     fn ask(self: &Rc<Self>) {
         let Some(ctl) = self.ctl.upgrade().filter(|c| c.connected.get()) else { return };
-        self.asked.set(true);
         if self.there.get() {
             self.show_problem("Reading the time", true);
         }
@@ -191,14 +192,17 @@ impl Section {
             Ok(t) => self.show(t.minutes),
             Err(e) => match e.code() {
                 // The last two: an older daemon.
-                Some("no_function" | "unknown_command" | "bad_args") => self.hide(),
+                Some("no_function" | "unknown_command" | "bad_args") => {
+                    self.lacks.set(true);
+                    self.hide();
+                }
                 Some("foreign_value") => {
                     self.there.set(true);
                     self.show_problem(&e.message(), false);
                 }
                 _ if self.there.get() => self.show_problem(&e.message(), false),
                 // Perhaps it does not have the function. Again when the page is opened the next time.
-                _ => self.asked.set(false),
+                _ => {}
             },
         }
     }

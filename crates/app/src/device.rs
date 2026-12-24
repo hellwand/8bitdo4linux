@@ -229,7 +229,9 @@ fn has_steps(cmds: &[Args]) -> bool {
     cmds.iter().any(|c| match (c[0].as_str(), c.get(1).map(String::as_str)) {
         ("macro", Some(what)) => what != "read",
         ("profile", Some(what)) => what == "set",
-        (what, sub) => what == "reset" || (what, sub) == ("firmware", Some("compare")),
+        (what, sub) => {
+            what == "reset" || matches!((what, sub), ("firmware", Some("compare")) | ("settings", Some("switch-off")))
+        }
     })
 }
 
@@ -2468,7 +2470,8 @@ mod tests {
     #[test]
     fn long_operations_are_named() {
         let set = commands::profile_set(0, &model::default_slot(0));
-        for c in [commands::reset(), commands::macro_delete(0, 1), set, commands::firmware_compare()] {
+        let time = commands::switch_off_set(None);
+        for c in [commands::reset(), commands::macro_delete(0, 1), set, commands::firmware_compare(), time] {
             assert!(has_steps(&[c]));
         }
         let read = commands::macro_read(0, 1);

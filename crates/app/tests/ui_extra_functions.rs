@@ -96,6 +96,11 @@ fn an_extra_function_goes_in_and_out_and_nothing_is_kept_quiet() {
     t.close();
     assert_eq!(t.0.request(vec!["firmware".into(), "compare".into()])["controller"]["result"], "extended");
     assert!(t.has_the_time());
+    // "Install 1.10 again" sounds as if the function stayed. Not compared, the app cannot name it, but must say it.
+    t.choose("Controller", 0);
+    assert!(t.shows("If the controller has extra functions, this takes them out"), "{:?}", t.texts());
+    t.click("Cancel");
+    pump(300);
     t.compare();
     assert!(t.0.shows("8BitDo's 1.10 with extra functions: switch-off time") && t.switch().is_active());
     assert!(!t.0.shows("Differs") && !t.0.shows("Matches the original 1.10"));

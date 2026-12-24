@@ -25,6 +25,13 @@ fn again(app: &App) {
     pump(1000);
 }
 
+/// Leaves the page and opens it again, on the same connection.
+fn reopen(app: &App) {
+    app.section("overview");
+    app.section("maintenance");
+    pump(1000);
+}
+
 /// `null` is never, 15 without a stored one too.
 fn stored(app: &App) -> Value {
     app.request(["settings", "switch-off", "get"].map(str::to_owned).into())["minutes"].clone()
@@ -45,19 +52,25 @@ fn the_switch_off_time_is_shown_and_set_only_as_it_is() {
     pump(1000);
     assert!(!app.shows(ROW) && !app.shows("Switch-off time"), "8BitDo's own firmware cannot do it");
 
-    // If it could not be asked, that is no reason to show something; the next time the page is opened it is there.
+    // Asked once per connection: it reads the whole firmware, for a function that most controllers do not have.
     mock(&app, &["firmware", "extended"]);
+    reopen(&app);
+    assert!(!app.shows(ROW));
+
+    // If it could not be asked, that is no reason to show something; the next time the page is opened it is there.
     mock(&app, &["switch-off", "fail"]);
     again(&app);
     assert!(!app.shows(ROW));
-    app.section("overview");
-    app.section("maintenance");
-    pump(1000);
+    reopen(&app);
     assert_eq!(app.chosen(ROW), "15 min (standard)");
     assert!(app.shows("not tried on a controller yet") && app.shows("A backup does not have it"));
 
-    // At once, without Apply. Nobody was idle for longer than 15 minutes, so there is nothing to warn of.
+    // At once, without Apply. Nobody was idle for longer than 15 minutes, so there is nothing to warn of. It takes
+    // seconds, and the page takes no clicks meanwhile: it says why.
+    mock(&app, &["delay", "2000"]);
     choose(&app, "30 min");
+    assert!(app.shows("Saving the switch-off time"));
+    pump(2000);
     assert!(app.dialogs().is_empty() && app.shows("Switch-off time set: 30 minutes"));
     assert_eq!(stored(&app), json!(30));
 
@@ -88,9 +101,17 @@ fn the_switch_off_time_is_shown_and_set_only_as_it_is() {
     d[0].close();
     assert_eq!((app.chosen(ROW).as_str(), stored(&app)), ("15 min (standard)", json!(15)));
 
-    // Set on the command line to something that the list does not have.
+    // Changed on the command line. With the old time in the list the standard could not be chosen, as it would be
+    // chosen already, and the warning would be missing.
+    app.request(["settings", "switch-off", "set", "never"].map(str::to_owned).into());
+    reopen(&app);
+    assert_eq!(app.chosen(ROW), "Never");
+    choose(&app, "15 min (standard)");
+    assert!(app.answer("go").contains("for 15 minutes already"));
+    assert_eq!(stored(&app), json!(15));
+    // To something that the list does not have.
     app.request(["settings", "switch-off", "set", "37"].map(str::to_owned).into());
-    again(&app);
+    reopen(&app);
     assert_eq!(app.chosen(ROW), "37 min");
 
     // With the cable the controller does not count.

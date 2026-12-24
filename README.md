@@ -344,7 +344,7 @@ there.
 yet**; read ["Extra functions"](#extra-functions) first. Press "Compare" in that group, turn on "Switch-off time" and
 press "Install". Turning it off and installing again brings back 8BitDo's original. If the controller has the function,
 the page Maintenance shows "Switch off after": 5 to 90 minutes or never, saved as soon as you choose it. Any other time from 1 to
-109 minutes can be set on the command line. Over the dongle the app asks you to press a button first if the
+109 minutes can be set on the command line; the page shows it when you open it again. Over the dongle the app asks you to press a button first if the
 controller could switch off while the time is saved.
 
 8BitDo's own page <https://web.8bitdo.com> can update on Linux too: open it in a Chromium-based browser and connect the controller with the cable. Use it for the

@@ -14,7 +14,7 @@ use crate::versions::{self, HOST, Version};
 use adw::prelude::*;
 use eightbitdo_proto::firmware::Target;
 use eightbitdo_proto::update::RESCUE;
-use eightbitdo_proto::update::modules::{Module, SWITCH_OFF, suffix};
+use eightbitdo_proto::update::modules::{Module, SWITCH_OFF, VERSION, suffix};
 use gtk::glib;
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
@@ -31,9 +31,9 @@ pub struct Plan {
     pub beta: bool,
     /// The controller is on the cable already.
     pub cable: bool,
-    /// The extra functions to put into it, and those that are in the installed one, if that is known.
+    /// The extra functions to put into it, and those that are in the installed one, `None` if it was not compared.
     pub functions: Vec<&'static Module>,
-    pub installed: Vec<&'static Module>,
+    pub installed: Option<Vec<&'static Module>>,
 }
 
 pub fn device_name(target: Target) -> &'static str {
@@ -48,8 +48,14 @@ impl Plan {
 
     /// "Version 1.10 instead of 1.09.", and what happens to the extra functions.
     fn change(&self) -> String {
-        let lost: Vec<_> = self.installed.iter().filter(|m| !self.functions.contains(m)).map(|m| m.title).collect();
         let version = self.version_change();
+        let Some(installed) = &self.installed else {
+            // Only this version can have some.
+            let can = self.target != Target::Dongle && self.from.is_none_or(|v| v == VERSION.into()) && !self.beta;
+            let lost = if can { " If the controller has extra functions, this takes them out." } else { "" };
+            return version + lost;
+        };
+        let lost: Vec<_> = installed.iter().filter(|m| !self.functions.contains(m)).map(|m| m.title).collect();
         if lost.is_empty() { version } else { format!("{version} It takes out the {}.", lost.join(", ")) }
     }
 
@@ -721,7 +727,7 @@ mod tests {
     use super::*;
 
     fn plan(from: Option<u16>, beta: bool) -> Plan {
-        let (functions, installed) = (Vec::new(), Vec::new());
+        let (functions, installed) = (Vec::new(), Some(Vec::new()));
         let from = from.map(Into::into);
         Plan { target: Target::ControllerOnCable, to: 110.into(), from, beta, cable: false, functions, installed }
     }
@@ -744,11 +750,16 @@ mod tests {
             let p = Plan { functions, installed, ..plan(Some(110), false) };
             p.rows()[0].1.clone()
         };
-        let put = file(vec![&SWITCH_OFF], vec![]);
+        let put = file(vec![&SWITCH_OFF], Some(vec![]));
         assert!(put.contains("switch-off time is put into it") && !put.contains("not changed"), "{put}");
-        let out = file(vec![], vec![&SWITCH_OFF]);
+        let out = file(vec![], Some(vec![&SWITCH_OFF]));
         assert!(out.contains("takes out the switch-off time") && out.contains("not changed"), "{out}");
-        assert!(!file(vec![], vec![]).contains("takes out"));
+        assert!(!file(vec![], Some(vec![])).contains("takes"));
+        // Not compared, as after every start: it can have some, but not with another version, or in the dongle.
+        let not_compared = |p: Plan| Plan { installed: None, ..p }.change().contains("If the controller has extra");
+        assert!(not_compared(plan(Some(110), false)) && not_compared(plan(None, false)));
+        assert!(!not_compared(plan(Some(109), false)) && !not_compared(plan(Some(110), true)));
+        assert!(!not_compared(Plan { target: Target::Dongle, ..plan(None, false) }));
     }
 
     /// Why: "Replace It" goes on without the check that failed, so it must not be offered if another one failed too.
