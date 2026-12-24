@@ -418,13 +418,15 @@ fn extra_functions_need_the_same_version_in_the_controller() {
     assert!(refused(&c, Ok(&c.file), false).contains("--allow-modified"));
 }
 
-/// The same from an empty bank: about 48 000 updates. `cargo test --release -- --ignored every_packet`
+/// The same from an empty bank: more than 100 000 updates. `cargo test --release -- --ignored every_packet`
 #[test]
 #[ignore = "slow without --release"]
 fn no_fault_at_every_packet_of_a_whole_update() {
     for target in [DONGLE, CABLE] {
         eprintln!("{target:?}: {:?}", every_fault(|| Case::new(target)));
     }
+    eprintln!("extra functions in: {:?}", every_fault(Case::adding));
+    eprintln!("extra functions out: {:?}", every_fault(Case::removing));
 }
 
 /// In time it keeps the old firmware, and later it is refused, with nothing in between.
