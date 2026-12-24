@@ -8,14 +8,14 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Added
 
-- Command line: `8bitdo4linux firmware` shows the firmware versions of the controller and the dongle, and
-  `firmware --compare` tells whether they run 8BitDo's original firmware (controller 1.09 and 1.10, dongle 1.04 and
-  1.06). It only reads. A match is no proof, and the controller's second chip is not covered. Not tried on a controller
-  yet (#19).
 - Page Firmware: the installed versions of the controller and the dongle, whether the firmware equals the original
   from 8BitDo (it is only read), and a check for a newer version with its release notes. The check asks 8BitDo's
   server, only when you press the button, and sends nothing about you or the controller. Nothing is downloaded or
-  installed. Not tried on a controller yet (#19).
+  installed (#19).
+- Command line: `8bitdo4linux firmware` shows the firmware versions of the controller and the dongle, and
+  `firmware --compare` tells whether they run 8BitDo's original firmware (controller 1.09 and 1.10, dongle 1.04 and
+  1.06). It only reads. A match is no proof, and the controller's second chip is not covered
+  (#19).
 
 ## [0.3.0] - 2026-12-24
 

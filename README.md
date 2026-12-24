@@ -170,7 +170,7 @@ and takes a second or two.
 "matches the original 1.10" means that every part of it is the same. It is no proof: a modified firmware could give
 false answers. The controller has a second chip for sticks, triggers and lights, and what runs on that cannot be
 compared. If you switch the controller off within about 20 seconds after a comparison over the dongle, the computer
-notices it only when these are over. The comparison was not tried on a controller yet, only against a simulated one.
+notices it only when these are over. Tried with controller 1.10 and dongle 1.06, over the dongle and with the cable.
 
 ## Desktop app
 
@@ -240,7 +240,7 @@ The Firmware page shows the installed versions of the controller and of the dong
 firmware and says whether it equals the one that 8BitDo published. It cannot rule out changed firmware that hides
 itself, and a second chip in the controller is not covered. "Check for a newer version" asks 8BitDo's server
 (`support.8bitdo.com`) for its public list, with the release notes, and only when you press the button; nothing about
-you or the controller is sent. This page was tried with a simulated controller and a simulated server so far.
+you or the controller is sent.
 
 The app does not download or install firmware. 8BitDo's own page <https://web.8bitdo.com> can do that
 on Linux too: open it in a Chromium-based browser and connect the controller with the cable. Use it for the

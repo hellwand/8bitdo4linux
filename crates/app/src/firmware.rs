@@ -118,14 +118,8 @@ impl FirmwarePage {
              the controller is not covered.",
             "Compare",
         );
-        let (check, check_button) = action("Check for a newer version", "", "Check");
-        let checks = group(
-            "Checks",
-            &format!(
-                "The check for a newer version asks {HOST}, a server of 8BitDo, for its public list of versions, \
-                 only when you press the button. Nothing about you or your controller is sent; like every website, it sees your internet address."
-            ),
-        );
+        let (check, check_button) = action("Check for a newer version", &check_text(""), "Check");
+        let checks = group("Checks", "");
         checks.add(&compare);
         checks.add(&check);
         let updates =
@@ -228,7 +222,7 @@ impl FirmwarePage {
 
     fn check(self: &Rc<Self>) {
         self.show_newest(None);
-        self.check.set_subtitle("Asking\u{2026}");
+        self.check.set_subtitle(&check_text("Asking\u{2026}"));
         self.check_button.set_sensitive(false);
         let page = Rc::downgrade(self);
         glib::spawn_future_local(async move {
@@ -246,11 +240,20 @@ impl FirmwarePage {
             Some(Err(e)) => ([None, None], e.text()),
             None => ([None, None], String::new()),
         };
-        self.check.set_subtitle(&problem);
+        self.check.set_subtitle(&check_text(&problem));
         for (part, new) in [&self.controller, &self.dongle].into_iter().zip(releases) {
             part.change(|_, r| *r = new);
         }
     }
+}
+
+/// The line of the check: how it stands, then always what pressing the button does.
+fn check_text(status: &str) -> String {
+    let what = format!(
+        "Asks {HOST}, a server of 8BitDo, for its public list of versions, only when you press the button. Nothing \
+         about you or your controller is sent; like every website, it sees your internet address."
+    );
+    if status.is_empty() { what } else { format!("{status}\n{what}") }
 }
 
 #[cfg(test)]

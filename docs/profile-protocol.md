@@ -95,8 +95,8 @@ zero (the app sends uninitialised 0xCC). Read-request CRCs are computed over the
 
 For `firmware compare`. The commands for updates are on channel 5 (the attached device) and 6 (the controller behind
 the dongle). They can also erase and write, so this module has builders for two commands only, which read, and only
-for the running image; the address is checked in the builder. None of this was tried on a controller yet; the update
-of the vendor app was captured with `c3` on both channels, for the bank that it writes to.
+for the running image; the address is checked in the builder. All of it was tried on a
+controller 1.10, with the cable and over the dongle, and on a dongle 1.06: every block was equal [V].
 
 | function | wire | reply (`02 05 <status u16> <cmd> 00`, then bytes 6..17 of the request; data from byte 18) |
 |---|---|---|
@@ -104,7 +104,7 @@ of the vendor app was captured with `c3` on both channels, for the bank that it 
 | `checksum` | `<5\|6> c3`, len 12, data: u32 offset, u32 length, 4 x 0 | u16 CRC-16/MODBUS, u32 byte sum of that range [V] |
 
 - The offset of `c3` counts from the bank for updates (controller 0x32000, dongle 0x13000), with a wrap at 32 bits and
-  no check. The running image is at 0x5000, so its offsets are 0xFFFD3000 and 0xFFFF2000 [V code]. The offset of `05`
+  no check. The running image is at 0x5000, so its offsets are 0xFFFD3000 and 0xFFFF2000 [V]. The offset of `05`
   is the address itself.
 - `c3` counts in steps of 0x80 and looks at 15 bits of the length only: the builder allows multiples of 0x80 up to
   0x7F80 [V code].
@@ -118,8 +118,8 @@ of the vendor app was captured with `c3` on both channels, for the bank that it 
 - A reply repeats length, CRC and offset of its request. All of it is compared, so a late reply does not count for the
   next block. A request without an answer is sent once more; then the comparison ends as `failed`.
 - On channel 6 `c3` makes the dongle keep its USB mode until about 20 s after the last packet [V code]. We use it there
-  all the same: 37 requests take about 1 s (29 ms each in the capture). `05` does not have that effect, but would need
-  3206 requests, about 45 s at the 14 ms that a packet took in the capture.
+  all the same: 37 requests take about 1.2 s (32 ms each; 19 ms with the cable). `05` does not have that effect, but would need
+  3206 requests, about 30 s at 9 ms each.
 
 ## Transaction plans (`plan`)
 

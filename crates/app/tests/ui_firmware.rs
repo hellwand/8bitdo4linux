@@ -70,7 +70,7 @@ fn the_firmware_page_tells_versions_original_and_newer_ones() {
     // Nothing is asked before the button is pressed, and the page says who will be.
     app.section("firmware");
     pump(500);
-    for text in ["Dongle", "1.10", "1.06", "Not compared yet", "Not checked yet", "asks support.8bitdo.com"] {
+    for text in ["Dongle", "1.10", "1.06", "Not compared yet", "Not checked yet", "Asks support.8bitdo.com"] {
         assert!(app.shows(text), "{text}");
     }
 

@@ -6,7 +6,8 @@
 //!
 //! The tables hold a CRC-16/MODBUS and a byte sum per 0x1000 bytes of the vendor's images, nothing of the images
 //! themselves. The second chip of the controller is part of the image, but what runs on it cannot be read.
-//! Labels: **[V code]** from the code of controller 1.09/1.10 and dongle 1.04/1.06, **[V]** also captured.
+//! Labels: **[V code]** from the code of controller 1.09/1.10 and dongle 1.04/1.06, **[V]** also captured. The whole
+//! comparison was tried on a controller 1.10 (cable and dongle) and a dongle 1.06.
 
 use crate::commands::{Ack, CH_DONGLE, Request};
 use crate::frame::{Header, REPORT_LEN, build_out};
