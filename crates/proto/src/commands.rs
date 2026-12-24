@@ -371,9 +371,14 @@ pub fn calibrate_save(target: CalTarget) -> Request {
 
 // ---- LED effect ------------------------------------------------------------------------
 
+/// What the star button sets for "off". The vendor app writes `5` on normal controllers, which is dark there;
+/// in the firmware `5` is a Dynamic theme of the Wuchang edition.
+const LED_OFF: u8 = 6;
+
 /// `40 00 <effect> 00`: set the LED effect. [V]
 pub fn led_effect_set(effect: LedEffect) -> Request {
-    simple(0x40, 0, u16::from(effect.raw()), true)
+    let raw = if effect == LedEffect::Off { LED_OFF } else { effect.raw() };
+    simple(0x40, 0, u16::from(raw), true)
 }
 
 /// `41 00`: read the LED effect. [V]
@@ -381,11 +386,10 @@ pub fn led_effect_get() -> Request {
     simple(0x41, 0, 0, true)
 }
 
-/// Effect from a `41` reply (data byte 18). [V] `6` is "off" on colour variant 2: the vendor app
-/// writes it there instead of `5`, and the controller's star button sets it (seen on hardware).
+/// Effect from a `41` reply (data byte 18). [V] Earlier versions and the vendor app leave `5` for "off".
 pub fn parse_led_effect(reply: &[u8]) -> Option<LedEffect> {
     (reply.len() > 18 && is_reply(reply, 0x41, 0)).then(|| match reply[18] {
-        6 => LedEffect::Off,
+        LED_OFF => LedEffect::Off,
         n => LedEffect::from_raw(n),
     })
 }

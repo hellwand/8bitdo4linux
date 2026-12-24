@@ -31,6 +31,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
+- Lighting: "Off" writes the value that the star button on the controller uses. The old one probably left the
+  rings of the Wuchang edition lit (#107).
 - A button that presses several others at once, set up with another program, is shown as "A + B" instead of
   "Unknown (0x3000)" in the app, and as `A+B` by `profile get` (#96).
 - Macros that repeat without end are shown as such also if they come from the vendor app; those read "repeats

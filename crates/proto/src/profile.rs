@@ -212,7 +212,7 @@ raw_enum! {
         Hotwheel = 3,
         /// Per-LED colours (`single` record).
         Custom = 4,
-        /// Off. Colour variant 2 uses 6 for "off" (read back as `Off`); both turn the lights off.
+        /// Off, as the vendor app stores it. Written as 6, see `commands::led_effect_set`; both are read as `Off`.
         Off = 5,
     }
 }

@@ -320,7 +320,7 @@ fn reply_parsers_decode_captured_replies() {
     assert_eq!(
         commands::parse_led_effect(&reply_to(&[0x81, 4, 0x41])),
         Some(LedEffect::Off),
-        "captured 6 = off (colour variant 2; the star button sets it too)"
+        "captured 6 = off, as the star button sets it"
     );
     // `20 01` is only in the firmware captures: reply over the cable, controller not linked.
     let mut linked = [0u8; 64];
@@ -782,4 +782,12 @@ fn rumble_report_puts_left_then_right_into_the_length_field() {
     let r = commands::rumble_report(0x12, 0xAB);
     assert_eq!(&r[..8], &[0x81, 0x04, 0x08, 0x00, 0, 0, 0x12, 0xAB]);
     assert!(r[8..].iter().all(|&b| b == 0));
+}
+
+/// `5` would leave the rings of the Wuchang edition lit; the star button writes `6` on every edition.
+#[test]
+fn off_is_written_as_the_star_button_does_it() {
+    let sent = |e| commands::led_effect_set(e).report;
+    assert_eq!(sent(LedEffect::Off), sent(LedEffect::Other(6)));
+    assert_ne!(sent(LedEffect::Off), sent(LedEffect::Other(5)));
 }
