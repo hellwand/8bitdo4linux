@@ -13,6 +13,8 @@ use super::*;
 const CABLE: Target = Target::ControllerOnCable;
 const DONGLE: Target = Target::Dongle;
 
+type Set<T> = fn(&mut T);
+
 struct Case {
     device: Rc<RefCell<Device>>,
     old: Arc<Vec<u8>>,
@@ -409,6 +411,49 @@ fn what_the_device_does_after_the_restart_is_told() {
     assert!(state == "not_installed" && text.contains("old firmware"), "{text}");
     let (state, text) = end(|d| d.ignores_restart = true);
     assert!(state == "waiting" && text.contains("next restart"), "{text}");
+}
+
+/// What ran before can be what a failed installation left. "Keeps its old firmware" would send the user away, and the
+/// next restart may be the last one.
+#[test]
+fn a_damaged_firmware_is_not_called_the_old_one() {
+    let want = Install { allow_same_or_older: true, allow_modified: true, ..WANT };
+    let faults: [(&str, Set<Case>); 3] = [
+        ("cancelled", |c| assert!(c.gate.cancel())),
+        ("stopped", |c| c.device.borrow_mut().ignores_install = true),
+        ("not_installed", |c| c.device.borrow_mut().refuses_to_install = true),
+    ];
+    for (state, set) in faults {
+        for (original, target) in [(Some(109), CABLE), (None, CABLE), (None, DONGLE)] {
+            let mut c = Case::new(target).nearly_staged();
+            c.device.borrow_mut().original = original;
+            assert!(c.gate.start());
+            set(&mut c);
+            let r = install(&mut Sim(c.device.clone()), Ok(&c.file), &want, false, &c.gate, &mut |_, _, _| {}).unwrap();
+            let text = r["text"].as_str().unwrap();
+            let warns = if target == DONGLE { "do not unplug it" } else { "do not switch it off" };
+            assert_eq!(r["state"], state, "{text}");
+            assert_eq!(text.contains("old firmware"), original.is_some(), "{text}");
+            assert_eq!(text.contains(warns), original.is_none(), "{text}");
+        }
+    }
+}
+
+/// The first page with the only known way back is gone when it is needed.
+#[test]
+fn a_controller_that_does_not_come_back_is_told_how_to_rescue_it() {
+    let ends: [(&str, Set<Device>); 2] =
+        [("bootloader", |d| d.buttons_are_pressed = true), ("unknown", |d| d.power_loss_in_copy = Some(3))];
+    for (state, set) in ends {
+        for target in [CABLE, DONGLE] {
+            let mut c = Case::new(target).nearly_staged();
+            set(&mut c.device.borrow_mut());
+            let r = c.install(&WANT).unwrap();
+            assert_eq!(r["state"], state);
+            let text = r["text"].as_str().unwrap();
+            assert_eq!(text.contains(update::RESCUE), target == CABLE, "{text}");
+        }
+    }
 }
 
 /// A controller has a battery: with the cable pulled and put in again it is back without a restart. Installing the same

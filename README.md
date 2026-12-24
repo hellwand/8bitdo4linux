@@ -198,6 +198,11 @@ until the result is there. The device gets a minute to come back. At the end the
 file. If something went wrong, the message says what state the device is in and what to do. If there is no message, look
 with `firmware --compare`.
 
+If the controller does not start any more after that, hold LB and RB while you plug the cable in, then install the firmware
+with 8BitDo's own software. We have not tried this. For the dongle no such way is known.
+
+If the message says that the firmware is damaged, do not switch the device off, and install the file again at once.
+
 ## Desktop app
 
 `8bitdo4linux-app` (GTK4 + libadwaita) is a client of the daemon socket. It lists the connected

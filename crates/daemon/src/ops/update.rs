@@ -191,6 +191,8 @@ fn name(target: Target) -> &'static str {
     if target == Target::Dongle { "dongle" } else { "controller" }
 }
 
+/// CRC-16 and byte sum of every block.
+type Sums = Vec<(u16, u32)>;
 type Opened = (Node, Box<dyn Transport>);
 
 /// All devices of the kind of `target`, by their own answer.
@@ -233,6 +235,8 @@ struct Ready<'a> {
     t: Box<dyn Transport>,
     /// See [`read_running`].
     before: Vec<(u16, u32)>,
+    /// What runs is a known original.
+    original: bool,
 }
 
 #[derive(Default)]
@@ -316,7 +320,7 @@ impl Checks {
         self.add("device", true, format!("one {it}, connected by USB"));
 
         match self.look(&mut *t, &node, file, want, sink) {
-            Ok(Some(before)) => Some(Ready { file, node, t, before }),
+            Ok(Some((before, original))) => Some(Ready { file, node, t, before, original }),
             Ok(None) => None,
             Err(e) => {
                 self.add("reading", false, format!("the {it} could not be read: {e}"));
@@ -325,7 +329,7 @@ impl Checks {
         }
     }
 
-    /// The checks of the device. `None`: it is not what it says.
+    /// The checks of the device, with the end of [`Ready`]. `None`: it is not what it says.
     fn look(
         &mut self,
         t: &mut dyn Transport,
@@ -333,7 +337,7 @@ impl Checks {
         file: &UpdateFile,
         want: &Install,
         sink: &mut Sink,
-    ) -> Result<Option<Vec<(u16, u32)>>, Trouble> {
+    ) -> Result<Option<(Sums, bool)>, Trouble> {
         let (target, it) = (file.target(), name(file.target()));
         if target == Target::Dongle {
             let linked = is_linked(t, node)?;
@@ -396,7 +400,7 @@ impl Checks {
             (false, false) => "; the command line installs it all the same with --allow-same-or-older",
         };
         self.add("version", newer || allowed, what + hint);
-        Ok(Some(before))
+        Ok(Some((before, original)))
     }
 }
 
@@ -417,6 +421,23 @@ fn leave_bootloader(target: Target) -> &'static str {
              without pressing LB or RB"
         }
     }
+}
+
+/// Without an installation. An earlier one can have left something that may not start again.
+fn keeps(target: Target, original: bool) -> String {
+    let it = name(target);
+    if original {
+        return format!("the {it} keeps its old firmware");
+    }
+    format!(
+        "the {it} keeps the firmware that it had, which is not a known original. If an installation has damaged it, {} and \
+         install the file again",
+        stay_on(target)
+    )
+}
+
+fn stay_on(target: Target) -> &'static str {
+    if target == Target::Dongle { "do not unplug it" } else { "do not switch it off" }
 }
 
 /// How an update ended: a word for programs and what the user has to know.
@@ -561,13 +582,13 @@ fn record(t: &mut dyn Transport, file: &UpdateFile) -> Recorded {
 }
 
 fn update(bus: &mut dyn Bus, ready: Ready, gate: &Gate, sink: &mut Sink) -> End {
-    let Ready { file, node, mut t, before } = ready;
+    let Ready { file, node, mut t, before, original } = ready;
     let (target, it) = (file.target(), name(file.target()));
-    let cancelled = || end("cancelled", format!("cancelled; the {it} keeps its old firmware"));
+    let cancelled = || end("cancelled", format!("cancelled; {}", keeps(target, original)));
     let stopped = |why: String| {
         let text = format!(
-            "nothing was installed, the {it} keeps its old firmware: {why}. Connect it again and start over; the parts \
-             that are done are skipped"
+            "nothing was installed: {why}; {}. Connect it again and start over; the parts that are done are skipped",
+            keeps(target, original)
         );
         end("stopped", text)
     };
@@ -618,7 +639,7 @@ fn update(bus: &mut dyn Bus, ready: Ready, gate: &Gate, sink: &mut Sink) -> End 
     }
     drop(t);
     sink("restarting", 0, 0);
-    after(bus, file, &node, &before, matches!(recorded, Recorded::Yes), sink)
+    after(bus, file, &node, (&before, original), matches!(recorded, Recorded::Yes), sink)
 }
 
 /// What a device that is back says about itself.
@@ -646,7 +667,7 @@ fn after(
     bus: &mut dyn Bus,
     file: &UpdateFile,
     old: &Node,
-    before: &[(u16, u32)],
+    (before, original): (&[(u16, u32)], bool),
     recorded: bool,
     sink: &mut Sink,
 ) -> End {
@@ -669,13 +690,19 @@ fn after(
     let Some(back) = back else {
         let nodes = bus.nodes();
         if nodes.iter().any(|n| n.kind == Kind::Bootloader) {
+            let last = match file.target() {
+                Target::Dongle => {
+                    "If it is in the bootloader again, it needs the original firmware from a tool that can talk to the \
+                     bootloader; this one cannot"
+                }
+                _ => update::RESCUE,
+            };
             return end(
                 "bootloader",
                 format!(
                     "the {it} stays in its bootloader and does not work at the moment. The update may still wait in it, and \
                      is installed when it leaves the bootloader. Do this: {}. Then leave it alone for a minute, and \
-                     {COMPARE}. If it is in the bootloader again, it needs the original firmware \
-                     from a tool that can talk to the bootloader; this one cannot",
+                     {COMPARE}. {last}",
                     leave_bootloader(file.target())
                 ),
             );
@@ -689,11 +716,12 @@ fn after(
                 ),
             );
         }
+        let last = if file.target() == Target::Dongle { String::new() } else { format!(". {}", update::RESCUE) };
         return end(
             "unknown",
             format!(
                 "the {it} did not come back within {} seconds. It may still be installing: leave it alone for two \
-                 minutes. Then restart it: {how}, and {COMPARE}",
+                 minutes. Then restart it: {how}, and {COMPARE}{last}",
                 RETURN_WAIT.as_secs()
             ),
         );
@@ -727,14 +755,18 @@ fn after(
     if back.running == before {
         return end(
             "not_installed",
-            format!("the {it} is back with its old firmware, and no update is waiting in it. It can be tried again"),
+            format!(
+                "the {it} is back, and nothing was installed: {}. No update is waiting in it, and it can be tried again",
+                keeps(file.target(), original)
+            ),
         );
     }
     end(
         "damaged",
         format!(
-            "the {it} runs, but its firmware is neither the old nor the new one. Do not switch it off. Install the file \
-             again now (on the command line with --allow-modified and --allow-same-or-older)"
+            "the {it} runs, but its firmware is neither the old nor the new one: {}, and install the file again now (on \
+             the command line with --allow-modified and --allow-same-or-older)",
+            stay_on(file.target())
         ),
     )
 }

@@ -157,13 +157,13 @@ from any connection, closing the connection that sent `install`, and stopping th
 | `checked` | without `--confirm`: nothing was changed; `ready` tells whether all checks passed |
 | `installed` | the device came back, and every block that runs is the one from the file |
 | `installed_incomplete` | the same, but the controller's second chip (sticks, triggers, lights) does not answer |
-| `cancelled`, `stopped` | nothing was installed, the old firmware runs; `stopped`: something went wrong |
-| `not_installed` | the device is back with the old firmware, and nothing is waiting in it |
+| `cancelled`, `stopped` | nothing was installed, the firmware from before runs (a damaged one too); `stopped`: something went wrong |
+| `not_installed` | the device is back with the firmware from before, and nothing is waiting in it |
 | `waiting` | the update was not installed yet, the next restart does it |
 | `unclear` | the new firmware is in the device, but the daemon could not find out whether it will be installed |
 | `unknown` | the device did not come back within 60 s |
 | `bootloader` | it stays in its bootloader (USB id 2dc8:3208); the update may still wait in it |
-| `damaged` | the device runs, but with neither of the two firmwares |
+| `damaged` | the device runs, but with neither of the two firmwares; it may not start again, so install at once and do not switch it off |
 
 - `update_refused` with "already waiting" follows if the device was not restarted since the install command.
 - While an update or its checks run, every device command, also a second `install`, gets `device_busy`, and no battery or

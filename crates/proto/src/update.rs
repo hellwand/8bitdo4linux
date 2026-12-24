@@ -29,6 +29,10 @@ mod synthetic;
 const TIMEOUT_MS: u32 = 3000;
 const HEADER_LEN: usize = 28;
 
+/// For the user of a controller that does not come back. Nothing like it is known for the dongle.
+pub const RESCUE: &str = "If the controller does not start any more, hold LB and RB while you plug the cable in, then \
+                          install the firmware with 8BitDo's own software. We have not tried this.";
+
 /// A file that may be installed.
 pub struct Known {
     pub target: Target,
