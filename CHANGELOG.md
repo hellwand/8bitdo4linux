@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-24
+
 ### Added
 
 - Buttons: what you press on the controller lights up in the picture, also the triggers, by how far they are
@@ -35,6 +37,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
+- Buttons: in a window about 1100 pixels wide, the right column was cut off. The page Overview was too
+  in very narrow windows.
 - Lighting: "Off" writes the value that the star button on the controller uses. The old one probably left the
   rings of the Wuchang edition lit (#107).
 - A button that presses several others at once, set up with another program, is shown as "A + B" instead of

@@ -1,6 +1,6 @@
 # Local build from the checkout: `cd packaging/arch && makepkg -f` (then pacman -U the package).
 pkgname=8bitdo4linux
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc='Tools for 8BitDo controllers on Linux (daemon, CLI and GTK4 app)'
 arch=(x86_64)
