@@ -386,7 +386,7 @@ fn art_card(ctl: &Rc<Ctl>) -> (gtk::Box, Art) {
     let art = Art::new(&ctl.model, false);
     ctl.arts.borrow_mut().push(art.clone());
     art.area.set_content_height(230);
-    art.area.set_content_width(320);
+    art.area.set_content_width(300);
     let card = gtk::Box::builder().css_classes(["card"]).valign(gtk::Align::Start).build();
     art.area.set_margin_top(10);
     art.area.set_margin_bottom(10);
@@ -523,9 +523,9 @@ fn set_combo_by_value<T: PartialEq + Copy>(row: &adw::ComboRow, list: &[(T, &str
 // ---------------------------------------------------------------------------------------------
 // Buttons
 
-/// Page widths (the page, without the sidebar: about 900 / 1100 sp of window) from which the Buttons page uses two columns / puts the picture left.
+/// Page widths (the page, without the sidebar: about 900 / 1140 sp of window) from which the Buttons page uses two columns / puts the picture left.
 const MEDIUM_SP: f64 = 620.0;
-const WIDE_SP: f64 = 820.0;
+const WIDE_SP: f64 = 860.0;
 
 struct ButtonsState {
     outputs: RefCell<[Output; BUTTON_COUNT]>,
@@ -667,6 +667,8 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
     let art = Art::new(&ctl.model, true);
     ctl.arts.borrow_mut().push(art.clone());
     art.area.set_content_width(240);
+    // Fits the ratio of the frame below, which would ask for more width otherwise.
+    art.area.set_content_height(184);
     art.area.set_hexpand(true);
     let (views, toggles) = view_toggles(&art);
     views.set_margin_top(12);

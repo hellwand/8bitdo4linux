@@ -2299,7 +2299,7 @@ fn build_overview(dev: &Device, ctl: &Rc<Ctl>) -> Overview {
     let art = Art::new(&dev.model, false);
     art.area.set_content_height(300);
     // The minimum width, not the size: two such columns must fit from `pages::COLUMNS_SP` on.
-    art.area.set_content_width(320);
+    art.area.set_content_width(300);
     let (toggles, views) = pages::view_toggles(&art);
     views[2].set_visible(dinput); // only needed for what lights up
     // Hero: picture, name, then connection and battery as chips below the picture (never over it).
