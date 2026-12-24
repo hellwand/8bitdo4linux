@@ -203,8 +203,8 @@ impl FirmwarePage {
         checks.add(&check);
         let updates = group(
             "Updates",
-            "This app can install 8BitDo's own firmware, unchanged. That was not tried on a real controller or dongle \
-             yet. Until then, better use 8BitDo's page web.8bitdo.com.",
+            "This app can install 8BitDo's own firmware, unchanged. Tried with one controller, not with a dongle \
+             yet: for that, better use 8BitDo's page web.8bitdo.com.",
         );
         let controller = Part::new(ctl, Target::ControllerOnCable, "Controller");
         let dongle = Part::new(ctl, Target::Dongle, "Dongle");

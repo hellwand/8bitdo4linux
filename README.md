@@ -123,7 +123,7 @@ Everyone else gets one `access_denied` error line.
 8bitdo4linux firmware              # versions of controller and dongle
 8bitdo4linux firmware --compare    # is it 8BitDo's original firmware? (only reads; see "Firmware")
 8bitdo4linux firmware install file.dat              # checks whether this 8BitDo firmware could be installed, changes nothing
-8bitdo4linux firmware install file.dat --confirm    # installs it; NOT tried on a device yet, see "Installing firmware"
+8bitdo4linux firmware install file.dat --confirm    # installs it, see "Installing firmware"
 8bitdo4linux reset [--yes]         # all profiles, macros, motion and lighting; NOT the stick calibration
 8bitdo4linux backup all.json       # all profiles with their macros, the active one and the LED effect; never replaces a file
 8bitdo4linux restore all.json      # shows what would be replaced (as does --dry-run); --confirm writes it
@@ -176,9 +176,9 @@ notices it only when these are over. Tried with controller 1.10 and dongle 1.06,
 
 ### Installing firmware
 
-**This was not tried on a real controller or dongle yet**, only on a simulated one. A dongle that does not start any more
-has no known way back. Until it was tried, better use 8BitDo's own page <https://web.8bitdo.com>, which works on Linux
-too.
+Tried with one controller, from 1.10 to 1.09 and back; each took about 20 seconds. **It was not tried on a real dongle
+yet**, only on a simulated one, and a dongle that does not start any more has no known way back. For the dongle, better use
+8BitDo's own page <https://web.8bitdo.com>, which works on Linux too.
 
 `firmware install <file>` takes an unmodified `.dat` file of 8BitDo: controller 1.09 or 1.10, dongle 1.04 or 1.06. Any
 other file is refused. The command does not download anything; the desktop app does (page Firmware). Without `--confirm` it only checks everything and shows the result.
@@ -275,7 +275,7 @@ itself, and a second chip in the controller is not covered. "Check for a newer v
 you or the controller is sent.
 
 The page can also install firmware: "Update" if there is a newer version that the app knows, and the menu next to the
-installed version for one that is the same or older. **This was not tried on a real controller or dongle yet**, see
+installed version for one that is the same or older. **It was not tried on a real dongle yet**, see
 ["Installing firmware"](#installing-firmware) for what it needs and what can go wrong. The app downloads the file from
 `support.8bitdo.com`, only after you press "Install", and uses it only if it is exactly the known one. Cancelling or
 closing the window keeps the old firmware until the installation begins; from then on the window stays open until the result is

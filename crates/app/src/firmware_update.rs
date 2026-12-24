@@ -286,13 +286,13 @@ pub fn open(ctl: &Rc<Ctl>, plan: Plan) {
         .margin_end(12)
         .build();
     content.append(&label(&format!("Install firmware {} on the {it}?", u.plan.to), "title-2"));
-    content.append(&label(
-        &format!(
-            "This was not tried on a real {it} yet, only on a simulated one. Until then, better use 8BitDo's own page \
-             web.8bitdo.com, which works on Linux too."
-        ),
-        "warning",
-    ));
+    if u.plan.target == Target::Dongle {
+        content.append(&label(
+            "This was not tried on a real dongle yet, only on a simulated one. Until then, better use 8BitDo's own page \
+             web.8bitdo.com, which works on Linux too.",
+            "warning",
+        ));
+    }
     content.append(&list);
     let clamp = adw::Clamp::builder().maximum_size(520).child(&content).build();
     let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&clamp).build();

@@ -171,7 +171,7 @@ fn a_firmware_is_installed_and_every_way_out_is_clear() {
     {
         assert!(t.shows(text), "{text}");
     }
-    assert!(t.shows("not tried on a real controller"), "it must not look like something proven");
+    assert!(!t.shows("not tried on a real"), "a controller was updated with it");
     assert_eq!(server.asked.lock().unwrap().len(), 2, "nothing is downloaded before Install");
 
     // The backup of the page Maintenance, over this window. An installation meanwhile would break it off and go on
@@ -365,6 +365,7 @@ fn dongle(t: &Test) {
     t.choose("Dongle", 0);
     assert!(t.shows("1.06 instead of 1.04") && t.shows("switch the controller off"));
     assert!(t.shows("No way is known to repair a dongle") && !t.shows("LB and RB"));
+    assert!(t.shows("not tried on a real dongle"), "it must not look like something proven");
     t.click("Install");
     t.wait("A controller is connected to the dongle: switch it off");
     assert_eq!(t.installs(), 0);

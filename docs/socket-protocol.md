@@ -114,7 +114,7 @@ How the data is read: [profile-protocol.md](profile-protocol.md), "Reading the f
 
 ### Installing firmware
 
-Not tried on a device yet: so far it has only run against a simulated one.
+Tried on a controller (1.10 to 1.09 and back), not on a dongle yet.
 
 | args | result |
 |---|---|

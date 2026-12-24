@@ -123,7 +123,7 @@ controller 1.10, with the cable and over the dongle, and on a dongle 1.06: every
 
 ## Installing firmware (`update`)
 
-For `firmware install`. Not tried on a device yet. The commands are those of the vendor's app, captured while it updated a
+For `firmware install`. Tried on a controller with the cable (1.10 to 1.09 and back) [V], not on a dongle yet. The commands are those of the vendor's app, captured while it updated a
 dongle and, over the dongle, a controller [V]. We use channel 5 only: the dongle, or the controller on the cable (there
 [V code]).
 

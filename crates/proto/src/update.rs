@@ -11,7 +11,7 @@
 //!
 //! Only channel 5: the dongle, or the controller on the cable, never the controller over the radio.
 //! Labels: **[V code]** from the code of controller 1.09/1.10 and dongle 1.04/1.06, **[V]** also captured from an
-//! update by the vendor's app. We have not installed anything with it yet.
+//! update by the vendor's app. We have installed 1.09 and 1.10 on a controller with it, nothing on a dongle.
 
 use sha2::{Digest, Sha256};
 

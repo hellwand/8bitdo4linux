@@ -4,7 +4,7 @@
 //! command can break off at any time and leaves the old firmware running, and the next try skips the finished
 //! blocks. The install command writes a record, and from then on any restart may install the image, whoever causes
 //! it: there is no way back and no cancel ([`Gate`]), and nothing is sent any more without knowing what the
-//! device has. What the bootloader does then was read in its code, but not tried yet.
+//! device has. What the bootloader does then was read in its code, and tried on a controller.
 //!
 //! The device does not check anything and calls writes good that it left out, so only the checksums count that are
 //! read back. The input nodes are held open all the time (see `evdev.rs`), and nothing else is sent: this runs in

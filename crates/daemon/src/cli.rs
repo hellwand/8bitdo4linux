@@ -167,7 +167,7 @@ pub enum FirmwareCmd {
     ///
     /// The controller has to be connected with the cable and charged to 50 % or more, the dongle needs the controller
     /// switched off. Ctrl-C keeps the old firmware until the installation starts; from then on nothing can stop it.
-    /// This was not tried on a device yet.
+    /// Tried on a controller, not on a dongle yet.
     Install {
         file: PathBuf,
         /// Only check, change nothing (the default)
@@ -335,7 +335,7 @@ fn install(socket: &Path, cmd: FirmwareCmd) -> Result<(), String> {
     args.extend(flags.iter().filter(|(on, _)| *on).map(|(_, flag)| s(flag)));
     if confirm && !json {
         eprintln!(
-            "This can take some minutes. Do not unplug anything and close other programs that use the controller.\n\
+            "This takes about half a minute, at most some minutes. Do not unplug anything and close other programs that use the controller.\n\
              Until \"installing\" shows up, Ctrl-C stops it and the old firmware stays. After that nothing can stop it."
         );
     }
