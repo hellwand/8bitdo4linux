@@ -139,6 +139,8 @@ fn daemon(socket: &std::path::Path, group: Option<String>, uhid: bool) -> Result
     let c = ctx.clone();
     std::thread::spawn(move || {
         let _ = stop.wait();
+        // Else the worker would go on with it until the time below is over. Too late for that, it may end anywhere.
+        c.worker.update.cancel();
         let (done, rx) = channel();
         c.worker.submit(worker::Job::Shutdown(done));
         let _ = rx.recv_timeout(SHUTDOWN_WAIT);

@@ -10,6 +10,7 @@ use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use eightbitdo_proto::update::UpdateFile;
 use nix::sys::socket::{getsockopt, sockopt::PeerCredentials};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -17,17 +18,21 @@ use serde_json::{Value, json};
 use crate::access::Access;
 use crate::hub::Hub;
 use crate::input;
-use crate::ops;
+use crate::ops::{self, Op};
 use crate::state::{Mode, PROTOCOL};
 use crate::worker::{Handle, Job, OpJob};
 
-const MAX_LINE: u64 = 64 * 1024;
+/// A firmware file as hex is the longest by far.
+const MAX_LINE: u64 = 2 * UpdateFile::MAX_LEN as u64 + 64 * 1024;
 const MAX_CONNECTIONS: usize = 64;
 /// So that one user cannot use up all connections.
 const MAX_PER_USER: usize = 32;
 const REFRESH_WAIT: Duration = Duration::from_secs(15);
 /// Longest wait for a device operation (it may queue behind others; a macro upload takes a while).
 const OP_WAIT: Duration = Duration::from_secs(300);
+/// The same for a firmware update, which ends by itself. Far more than it should need; how long it takes was not
+/// measured on a device yet.
+const UPDATE_WAIT: Duration = Duration::from_secs(3600);
 
 pub struct Ctx {
     pub hub: Arc<Hub>,
@@ -171,7 +176,7 @@ fn connection(stream: UnixStream, ctx: &Arc<Ctx>) -> io::Result<()> {
                         } else {
                             json!({"event": "progress", "id": id, "phase": phase, "done": done, "total": total})
                         };
-                        let _ = writer.line(&ev);
+                        writer.line(&ev).is_ok()
                     };
                     dispatch(&req.args, ctx, &progress)
                 };
@@ -261,8 +266,9 @@ fn split_device(args: &[String]) -> (&[String], Option<String>) {
 }
 
 /// Runs one request. `progress` is called on this thread, never on the worker's: a client that
-/// does not read would otherwise block the worker, and with it every other client.
-fn dispatch(args: &[String], ctx: &Ctx, progress: &dyn Fn(&str, usize, usize)) -> Result<Value, Failure> {
+/// does not read would otherwise block the worker, and with it every other client. It says whether the client is
+/// still there.
+fn dispatch(args: &[String], ctx: &Ctx, progress: &dyn Fn(&str, usize, usize) -> bool) -> Result<Value, Failure> {
     let cmd = args.first().map(String::as_str).ok_or(("bad_args", "empty args".to_string()))?;
     let no_extra =
         |n: usize| if args.len() > n { Err(("bad_args", format!("{cmd}: unexpected arguments"))) } else { Ok(()) };
@@ -282,11 +288,24 @@ fn dispatch(args: &[String], ctx: &Ctx, progress: &dyn Fn(&str, usize, usize)) -
             let _ = rx.recv_timeout(REFRESH_WAIT); // on timeout: return what we have
             Ok(json!(ctx.hub.get().1))
         }
+        "firmware" if args.get(1).is_some_and(|a| a == "cancel") => {
+            no_extra(2)?;
+            Ok(json!({"cancelled": ctx.worker.update.cancel()}))
+        }
         other => {
             let (args, device) = split_device(args);
             match ops::parse(args).map_err(|e| (e.code, e.msg))? {
                 None => Err(("unknown_command", format!("unknown command: {other}"))),
                 Some(op) => {
+                    let update = &ctx.worker.update;
+                    let updates = matches!(op, Op::FirmwareInstall(_));
+                    if updates && device.is_some() {
+                        // It would sound as if several could be connected.
+                        return Err(("bad_args", "firmware install takes no --device: connect only one".into()));
+                    }
+                    if if updates { !update.start() } else { update.is_busy() } {
+                        return Err(("device_busy", "a firmware update is running".into()));
+                    }
                     let (done, rx) = channel();
                     let (steps, step) = channel::<(String, usize, usize)>();
                     let sink = Box::new(move |phase: &str, done: usize, total: usize| {
@@ -295,13 +314,21 @@ fn dispatch(args: &[String], ctx: &Ctx, progress: &dyn Fn(&str, usize, usize)) -
                     let abandoned = Arc::new(AtomicBool::new(false));
                     let job = OpJob { device, op, progress: sink, done, abandoned: abandoned.clone() };
                     ctx.worker.submit(Job::Op(Box::new(job)));
-                    let deadline = Instant::now() + OP_WAIT;
+                    let deadline = Instant::now() + if updates { UPDATE_WAIT } else { OP_WAIT };
                     loop {
                         match step.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                            Ok((phase, done, total)) => progress(&phase, done, total),
+                            // Nobody is left who could see how it ends. Refused if it is too late.
+                            Ok((phase, done, total)) => {
+                                if !progress(&phase, done, total) && updates {
+                                    update.cancel();
+                                }
+                            }
                             Err(RecvTimeoutError::Disconnected) => break, // the job is over, with its result sent
                             Err(RecvTimeoutError::Timeout) => {
                                 abandoned.store(true, Ordering::Relaxed);
+                                if updates {
+                                    update.cancel();
+                                }
                                 break;
                             }
                         }
@@ -376,6 +403,51 @@ mod tests {
         let lines: Vec<Value> =
             BufReader::new(client).lines().take(2).map(|l| serde_json::from_str(&l.unwrap()).unwrap()).collect();
         assert_eq!((&lines[0]["done"], &lines[1]["result"]), (&json!(1), &json!("fine")));
+    }
+
+    fn install_line() -> Vec<u8> {
+        let file = "00".repeat(UpdateFile::MAX_LEN);
+        format!("{}\n", json!({"id": 1, "args": ["firmware", "install", file, "--confirm"]})).into_bytes()
+    }
+
+    /// Ctrl-C on the command line ends the client. Nobody would see how it ends, and in time nothing is lost.
+    #[test]
+    fn an_update_is_cancelled_when_its_client_goes_away() {
+        let (ctx, jobs) = test_ctx();
+        let update = ctx.worker.update.clone();
+        let (mut client, server) = UnixStream::pair().unwrap();
+        std::thread::spawn(move || connection(server, &ctx));
+        client.write_all(&install_line()).unwrap();
+        let Job::Op(mut job) = jobs.recv_timeout(Duration::from_secs(5)).unwrap() else { panic!("not an operation") };
+        assert!(matches!(&job.op, Op::FirmwareInstall(i) if i.confirm && i.file.len() == UpdateFile::MAX_LEN));
+        (job.progress)("transfer", 1, 100);
+        std::thread::sleep(Duration::from_millis(100));
+        drop(client);
+        let cancelled = (0..100).any(|_| {
+            (job.progress)("transfer", 2, 100);
+            std::thread::sleep(Duration::from_millis(20));
+            update.is_cancelled()
+        });
+        assert!(cancelled && update.is_busy(), "until the worker has ended it");
+    }
+
+    /// The worker is busy with the update, so a cancel must not wait for it, and nothing may queue up behind it.
+    #[test]
+    fn during_an_update_everything_but_the_cancel_is_refused() {
+        let (ctx, jobs) = test_ctx();
+        let call = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+            dispatch(&args, &ctx, &|_, _, _| true)
+        };
+        assert_eq!(call(&["firmware", "cancel"]), Ok(json!({"cancelled": false})));
+        assert_eq!(call(&["firmware", "install", "00", "--device", "A"]).unwrap_err().0, "bad_args");
+        assert!(ctx.worker.update.start(), "a refused call does not count as one");
+        for args in [&["profile", "list"][..], &["firmware", "install", "00"], &["rumble", "hold", "0", "0"]] {
+            assert_eq!(call(args).unwrap_err().0, "device_busy", "{args:?}");
+        }
+        assert!(jobs.try_recv().is_err());
+        assert_eq!(call(&["firmware", "cancel"]), Ok(json!({"cancelled": true})));
+        assert!(call(&["status"]).is_ok());
     }
 
     #[test]

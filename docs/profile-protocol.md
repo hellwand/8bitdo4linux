@@ -94,7 +94,7 @@ zero (the app sends uninitialised 0xCC). Read-request CRCs are computed over the
 ## Reading the firmware (`firmware`)
 
 For `firmware compare`. The commands for updates are on channel 5 (the attached device) and 6 (the controller behind
-the dongle). They can also erase and write, so this module has builders for two commands only, which read, and only
+the dongle). They can also erase and write ("Installing firmware"), so this module has builders for two commands only, which read, and only
 for the running image; the address is checked in the builder. All of it was tried on a
 controller 1.10, with the cable and over the dongle, and on a dongle 1.06: every block was equal [V].
 
@@ -120,6 +120,38 @@ controller 1.10, with the cable and over the dongle, and on a dongle 1.06: every
 - On channel 6 `c3` makes the dongle keep its USB mode until about 20 s after the last packet [V code]. We use it there
   all the same: 37 requests take about 1.2 s (32 ms each; 19 ms with the cable). `05` does not have that effect, but would need
   3206 requests, about 30 s at 9 ms each.
+
+## Installing firmware (`update`)
+
+For `firmware install`. Not tried on a device yet. The commands are those of the vendor's app, captured while it updated a
+dongle and, over the dongle, a controller [V]. We use channel 5 only: the dongle, or the controller on the cable (there
+[V code]).
+
+| function | wire (`81 05 <cmd>`, len at 6, CRC at 8, total at 10, offset at 14, data from 18) | |
+|---|---|---|
+| `unlock` | `c1` | lifts the write protection, as every saved profile does |
+| `UpdateBlock::checksum` | `c3`, data: u32 offset, u32 length, 4 x 0 | as in "Reading the firmware", here without the wrap |
+| `UpdateBlock::erase` | `04`, offset | erases one block of 0x1000 bytes |
+| `UpdateBlock::writes` | `03`, len = total <= 46, offset, data | writes; status 1 if the CRC is wrong |
+| `UpdateFile::install` | `c4`, data: u32 size, u32 version | writes the record "install this" |
+| `restart` | `07`, len = total = 8 | answers, then restarts |
+| `Record::read` | `05` | the record, 0x34 bytes at 0x31000 (dongle 0x12000): version at 0x0C, 0xAEB14D6C at 0x18 if an update is waiting, bank at 0x1C, size at 0x20, CRC-16 of the first 0x30 bytes at 0x30 [V code] |
+
+- Offsets count from the bank for updates, 0x32000 (dongle 0x13000), and are the same as in the image. The firmware
+  running at 0x5000 cannot be reached. Behind the bank are macros, pairings and profiles, on the dongle the factory
+  calibration, and the firmware does not protect them [V code]. So no function takes an address: the packets come out of the
+  block loop over the file, and `in_bank` makes none that leaves a block or the image.
+- The firmware does not check product, version, size or image, and answers status 0 also for writes that it leaves
+  out [V code]. Only the checksums that are read back count.
+- The file: 28 bytes (version, 0x5000, size, product id, 3 words that are not used), then the image. Checked are the
+  SHA-256, all of these fields, `KNLT`, product id and version in the image, its CRC-32 and byte sum, and the byte sum of the
+  second chip's image.
+- From `c4` on any restart may install the image, so there is no cancel any more. `07` is only sent when the record was
+  read back and is right.
+- What the bootloader does then (copy the bank, flash the second chip) is described by others only [H]: we have not read it.
+- The tests use made-up images. With `EIGHTBITDO4LINUX_FIRMWARE_DIR` set to a directory with 8BitDo's four `.dat` files they
+  also check and install those, on the simulated device; without it these tests say "skipped" and pass.
+- There are no functions for the commands that enter the bootloader or write to an absolute address.
 
 ## Transaction plans (`plan`)
 

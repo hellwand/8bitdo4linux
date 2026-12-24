@@ -961,7 +961,27 @@ fn calibrate_abort_sends_nothing() {
 fn firmware_parse_shapes() {
     assert_eq!(parse(&args(&["firmware"])).unwrap(), Some(Op::Firmware));
     assert_eq!(parse(&args(&["firmware", "compare"])).unwrap(), Some(Op::FirmwareCompare));
-    for bad in [vec!["firmware", "update"], vec!["firmware", "compare", "x"]] {
+    // Without a flag nothing is written, and every flag has to be asked for.
+    let install = |flags: &[&str]| match parse(&args(&[&["firmware", "install", "00ff"], flags].concat())) {
+        Ok(Some(Op::FirmwareInstall(i))) => {
+            assert_eq!(i.file, [0, 0xFF]);
+            (i.confirm, i.allow_same_or_older, i.allow_modified)
+        }
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(install(&[]), (false, false, false));
+    assert_eq!(install(&["--confirm"]), (true, false, false));
+    assert_eq!(install(&["--allow-modified", "--confirm"]), (true, false, true));
+    assert_eq!(install(&["--allow-same-or-older"]), (false, true, false));
+    let large = "00".repeat(UpdateFile::MAX_LEN + 1);
+    for bad in [
+        vec!["firmware", "update"],
+        vec!["firmware", "compare", "x"],
+        vec!["firmware", "install"],
+        vec!["firmware", "install", "/etc/passwd"],
+        vec!["firmware", "install", &large],
+        vec!["firmware", "install", "00", "--force"],
+    ] {
         assert_eq!(parse(&args(&bad)).unwrap_err().code, "bad_args", "{bad:?}");
     }
 }

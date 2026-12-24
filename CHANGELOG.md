@@ -16,6 +16,10 @@ All notable changes to this project are documented in this file. The format foll
   `firmware --compare` tells whether they run 8BitDo's original firmware (controller 1.09 and 1.10, dongle 1.04 and
   1.06). It only reads. A match is no proof, and the controller's second chip is not covered
   (#19).
+- Command line: `8bitdo4linux firmware install <file>` installs an unmodified firmware file of 8BitDo on the controller
+  (with the cable) or on the dongle (controller 1.09 and 1.10, dongle 1.04 and 1.06). Without `--confirm` it only checks
+  whether that is possible. **It was not tried on a real device yet**, only on a simulated one. Nothing is
+  downloaded (#20).
 
 ## [0.3.0] - 2026-12-24
 

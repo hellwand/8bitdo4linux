@@ -31,6 +31,7 @@ use nix::sys::socket::{AddressFamily, MsgFlags, NetlinkAddr, SockFlag, SockProto
 use crate::hidraw::{self, HidrawInfo};
 use crate::hub::Hub;
 use crate::model::{self, Model, Reading};
+use crate::ops::update::{self, Bus, Gate, Install};
 use crate::ops::{self, HidrawTransport, Op, OpError, Outcome, Reached, Traced, Transport};
 use crate::smooth::median;
 use crate::state::{CalibrationState, Connection, DeviceState, Mode, PROTOCOL, ProfilesSummary, State};
@@ -39,6 +40,8 @@ use eightbitdo_proto::commands::{CalTarget, DeviceInfo, rumble_report};
 use eightbitdo_proto::dinput;
 use eightbitdo_proto::firmware::Target;
 use eightbitdo_proto::profile::{Config, GamepadMode, Rumble};
+use eightbitdo_proto::ultimate2;
+use eightbitdo_proto::update::UpdateFile;
 
 /// Reads per sample, spacing between them, and spacing between samples.
 const READS_PER_SAMPLE: usize = 3;
@@ -143,6 +146,9 @@ pub struct OpJob {
 pub struct Handle {
     tx: Sender<Job>,
     wake: UnixStream,
+    /// A client starts it before it submits [`Op::FirmwareInstall`]; the worker ends it. It is here because a
+    /// cancel cannot be a job: the worker is busy with the update.
+    pub update: Arc<Gate>,
 }
 
 impl Handle {
@@ -150,7 +156,7 @@ impl Handle {
     #[cfg(test)]
     pub fn for_test() -> (Handle, Receiver<Job>) {
         let (tx, rx) = channel();
-        (Handle { tx, wake: UnixStream::pair().unwrap().1 }, rx)
+        (Handle { tx, wake: UnixStream::pair().unwrap().1, update: Arc::default() }, rx)
     }
 
     pub fn submit(&self, job: Job) {
@@ -200,6 +206,8 @@ struct Dev {
     attached: Option<DeviceInfo>,
     uhid: Option<UhidBattery>,
     uhid_failed: bool,
+    /// Its input nodes are held open (see `evdev.rs`).
+    held: bool,
     /// A device operation is running: no sampling.
     busy: bool,
     profiles: Option<ProfilesSummary>,
@@ -275,6 +283,7 @@ impl Dev {
             attached: None,
             uhid: None,
             uhid_failed: false,
+            held: false,
             busy: false,
             profiles: None,
             image: None,
@@ -788,6 +797,53 @@ impl Dev {
     }
 }
 
+/// The USB side of a firmware update.
+struct Usb {
+    /// The hid devices whose input nodes are held.
+    held: Vec<PathBuf>,
+    start: Instant,
+}
+
+/// What a node is for an update.
+fn update_kind(i: &HidrawInfo) -> Option<update::Kind> {
+    if let Some((_, mode)) = model::find(i) {
+        return (mode == Mode::Xinput).then_some(update::Kind::Config);
+    }
+    match (i.bus, i.vid, i.pid) {
+        // The only interface of a dongle without a controller; its descriptor starts with usage page 0xFFA0.
+        (3, ultimate2::VID, 0x6013) if i.rdesc_head.starts_with(&[0x06, 0xa0, 0xff]) => Some(update::Kind::Idle),
+        (3, ultimate2::VID, 0x3208) => Some(update::Kind::Bootloader),
+        _ => None,
+    }
+}
+
+impl Bus for Usb {
+    fn nodes(&mut self) -> Vec<update::Node> {
+        let node = |i: HidrawInfo| Some(update::Node { kind: update_kind(&i)?, path: i.node, sysdev: i.sysdev });
+        hidraw::scan().into_iter().filter_map(node).collect()
+    }
+    fn open(&mut self, node: &update::Node) -> Result<Box<dyn Transport>, String> {
+        if !self.held.contains(&node.sysdev) {
+            // As in `Worker::take_in`: let all its nodes appear, hold them, and leave it alone for a moment.
+            self.pause(RESCAN_DELAY);
+            match node.kind {
+                update::Kind::Config => _ = crate::evdev::hold_all(&node.sysdev)?,
+                _ => _ = crate::evdev::hold(&node.sysdev), // it has none
+            }
+            self.pause(SETTLE);
+            self.held.push(node.sysdev.clone());
+        }
+        let file = hidraw::open(&node.path, &node.sysdev).map_err(|e| format!("open {}: {e}", node.path.display()))?;
+        Ok(Box::new(HidrawTransport(file)))
+    }
+    fn pause(&mut self, time: Duration) {
+        std::thread::sleep(time);
+    }
+    fn elapsed(&self) -> Duration {
+        self.start.elapsed()
+    }
+}
+
 pub struct Worker {
     hub: Arc<Hub>,
     rx: Receiver<Job>,
@@ -806,6 +862,7 @@ pub struct Worker {
     waiting: Vec<Sender<()>>,
     /// A client was watching in the last pass.
     watched: bool,
+    update: Arc<Gate>,
 }
 
 pub fn spawn(hub: Arc<Hub>, opts: Options) -> std::io::Result<Handle> {
@@ -815,6 +872,7 @@ pub fn spawn(hub: Arc<Hub>, opts: Options) -> std::io::Result<Handle> {
     let netlink = open_uevent_socket()
         .map_err(|e| eprintln!("8bitdo4linux: no uevent socket ({e}); falling back to periodic rescans"))
         .ok();
+    let update = Arc::new(Gate::default());
     let mut w = Worker {
         hub,
         rx,
@@ -829,9 +887,10 @@ pub fn spawn(hub: Arc<Hub>, opts: Options) -> std::io::Result<Handle> {
         next_full_rescan: Instant::now() + FULL_RESCAN,
         waiting: Vec::new(),
         watched: false,
+        update: update.clone(),
     };
     std::thread::Builder::new().name("worker".into()).spawn(move || w.run())?;
-    Ok(Handle { tx, wake: wake_w })
+    Ok(Handle { tx, wake: wake_w, update })
 }
 
 /// Kernel uevents (multicast group 1): `add@/devices/...\0ACTION=add\0SUBSYSTEM=hidraw\0...`.
@@ -956,10 +1015,20 @@ impl Worker {
     }
 
     fn run_job(&mut self, mut job: OpJob) {
+        let updates = matches!(job.op, Op::FirmwareInstall(_));
         if job.abandoned.load(Ordering::Relaxed) {
+            if updates {
+                self.update.end();
+            }
             return;
         }
-        let r = self.run_job_inner(&mut job);
+        let r = if let Op::FirmwareInstall(want) = &job.op {
+            let r = self.install_firmware(want, &mut *job.progress);
+            self.update.end();
+            r
+        } else {
+            self.run_job_inner(&mut job)
+        };
         // The same as `Dev::hold_back`, for a controller that is away or in D-input mode.
         if matches!(&r, Err(e) if matches!(e.code, "no_device" | "read_only_mode")) && job.op.replaces_settings() {
             let named = |id: &String| job.device.as_ref().is_none_or(|d| d == id);
@@ -968,6 +1037,47 @@ impl Worker {
             }
         }
         let _ = job.done.send(r);
+    }
+
+    fn install_firmware(&mut self, want: &Install, sink: &mut ops::Sink) -> Result<serde_json::Value, OpError> {
+        // What is there now, with its input nodes held.
+        self.rescan_at = Some(Instant::now());
+        self.rescan_if_due();
+        let held = self.devs.values().filter(|d| d.held).map(|d| d.sysdev.clone()).collect();
+        let r = self.install_on(&mut Usb { held, start: Instant::now() }, want, sink);
+        self.rescan_at = Some(Instant::now());
+        r
+    }
+
+    /// Nothing else is sent to any controller meanwhile, as this blocks the worker. The daemon may be stopped during
+    /// it: until the install command that is the same as a cancel. After it only the restart of the device is left, and
+    /// then reading.
+    fn install_on(
+        &mut self,
+        bus: &mut dyn Bus,
+        want: &Install,
+        sink: &mut ops::Sink,
+    ) -> Result<serde_json::Value, OpError> {
+        for d in self.devs.values_mut() {
+            d.gate(&Op::FirmwareCompare)?;
+            let wait = d.ready_at.saturating_duration_since(Instant::now());
+            if wait > SETTLE_WAIT_MAX {
+                return Err(OpError::just_linked(wait));
+            }
+            std::thread::sleep(wait);
+            if d.rumble_until.is_some() {
+                d.end_rumble();
+            }
+        }
+        let file = UpdateFile::parse(&want.file);
+        update::install(bus, file.as_ref().map_err(|e| *e), want, self.unsaved(), &self.update, sink)
+    }
+
+    /// Would a restart of any controller lose settings? Also of one that is not there now: on the cable it may be the
+    /// one that was at the dongle.
+    fn unsaved(&self) -> bool {
+        self.devs.values().any(|d| d.unsaved || d.torn || d.raised.is_some())
+            || self.left.values().any(|l| l.unsaved || l.torn || l.raised.is_some())
     }
 
     fn run_job_inner(&mut self, job: &mut OpJob) -> Result<serde_json::Value, OpError> {
@@ -994,10 +1104,7 @@ impl Worker {
         }
         if !wait.is_zero() {
             d.hold_back(&job.op);
-            return Err(OpError {
-                code: "device_busy",
-                msg: format!("the controller linked just now; try again in {} s", wait.as_secs() + 1),
-            });
+            return Err(OpError::just_linked(wait));
         }
         let file = d.open().map_err(|e| {
             d.hold_back(&job.op);
@@ -1079,6 +1186,7 @@ impl Worker {
                             }
                             let settle = settle_for(&self.settle, &id);
                             let mut d = Dev::new(id.clone(), m, mode, &info, settle);
+                            d.held = held > 0;
                             d.in_step = self.scanned; // switched on, unless `left` knows better
                             self.adopt(&mut d);
                             d
@@ -2430,6 +2538,7 @@ mod tests {
             next_full_rescan: Instant::now() + FULL_RESCAN,
             waiting: Vec::new(),
             watched: false,
+            update: Arc::default(),
         }
     }
 
@@ -2451,6 +2560,80 @@ mod tests {
         let abandoned = Arc::new(AtomicBool::new(true));
         w.run_job(OpJob { device: None, op: Op::ProfileList, progress: Box::new(|_, _, _| {}), done, abandoned });
         assert!(rx.try_recv().is_err(), "it ran (and failed without a device)");
+    }
+
+    /// The restart of an update makes a controller forget what it was only trying.
+    #[test]
+    fn an_update_knows_of_unsaved_settings_of_every_controller() {
+        let marks: [fn(&mut Dev); 3] = [
+            |d| d.unsaved = true,
+            |d| d.torn = true,
+            |d| {
+                d.raised =
+                    Some(Raised { bank: GamepadMode::Windows, slot: 0, saved: Config::default().slots[0].rumble })
+            },
+        ];
+        for mark in marks {
+            let mut w = test_worker();
+            w.devs.insert("X".into(), test_dev());
+            assert!(!w.unsaved());
+            mark(w.devs.get_mut("X").unwrap());
+            assert!(w.unsaved());
+            w.forget_missing(&BTreeMap::new(), Instant::now());
+            assert!(w.devs.is_empty() && w.unsaved(), "gone, but not forgotten");
+        }
+    }
+
+    /// A bus that must not be used.
+    struct NoBus;
+    impl Bus for NoBus {
+        fn nodes(&mut self) -> Vec<update::Node> {
+            panic!("looks for devices")
+        }
+        fn open(&mut self, _: &update::Node) -> Result<Box<dyn Transport>, String> {
+            panic!("opens a device")
+        }
+        fn pause(&mut self, _: Duration) {}
+        fn elapsed(&self) -> Duration {
+            Duration::ZERO
+        }
+    }
+
+    /// No device is touched for a file that is not the vendor's, during a calibration or in D-input mode.
+    #[test]
+    fn an_update_is_refused_without_a_look_at_the_bus() {
+        let confirm = Install { file: vec![0; 40476], confirm: true, allow_same_or_older: true, allow_modified: true };
+        let install = |w: &mut Worker| w.install_on(&mut NoBus, &confirm, &mut |_, _, _| {}).unwrap_err().code;
+        let mut w = test_worker();
+        assert_eq!(install(&mut w), "update_refused");
+        w.devs.insert("X".into(), calibrating_dev());
+        assert_eq!(install(&mut w), "device_busy");
+        let mut d = test_dev();
+        d.mode = Mode::Dinput;
+        w.devs.insert("X".into(), d);
+        assert_eq!(install(&mut w), "read_only_mode");
+    }
+
+    /// Whatever is not one of these is left alone: the update writes to what it finds.
+    #[test]
+    fn only_the_known_interfaces_are_looked_at_for_an_update() {
+        let config = [0x06, 0x7a, 0xff, 0x09, 0x01, 0xa1, 0x01, 0x85];
+        let idle = [0x06, 0xa0, 0xff, 0x09, 0x01, 0xa1, 0x01, 0x85];
+        let kind = |bus, vid, pid, rdesc_head| {
+            let (node, sysdev, uniq) = (PathBuf::new(), PathBuf::new(), String::new());
+            update_kind(&HidrawInfo { node, sysdev, bus, vid, pid, uniq, rdesc_head })
+        };
+        assert_eq!(kind(3, 0x2dc8, 0x310b, config), Some(update::Kind::Config));
+        assert_eq!(kind(3, 0x2dc8, 0x6013, idle), Some(update::Kind::Idle));
+        let others = [
+            (3, 0x2dc8, 0x310b, idle),
+            (3, 0x2dc8, 0x6013, config),
+            (3, 0x2dc8, 0x6012, dinput::DESCRIPTOR_HEAD),
+            (3, 0x2dc8, 0x3109, config),
+            (5, 0x2dc8, 0x6013, idle),
+            (3, 0x057e, 0x2009, config),
+        ];
+        assert!(others.iter().all(|&(bus, vid, pid, head)| kind(bus, vid, pid, head).is_none()));
     }
 
     const NOWHERE: &str = "/nowhere/hidraw0";

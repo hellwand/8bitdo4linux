@@ -5,7 +5,8 @@ The daemon listens on a Unix stream socket, `/run/8bitdo4linux/8bitdo4linux.sock
 `8bitdo4linux` CLI, the desktop app, scripts.
 
 Framing: UTF-8 JSON, one object per line (`\n`), both directions. A connection may carry any
-number of requests; responses are matched by `id`.
+number of requests; responses are matched by `id`. The daemon hangs up on a request line longer than about 350 KB
+(up to 0.3.0: 64 KB).
 
 ## Request
 
@@ -25,7 +26,8 @@ Failure: `{"id":1,"ok":false,"error":"human readable message","code":"machine_co
 
 Error codes: `access_denied`, `bad_request` (unparseable line or missing id/args),
 `unknown_command`, `bad_args`, `no_device`, `device_busy`, `device_error`,
-`read_only_mode` (the controller is in D-input mode, see "State object"), `internal`.
+`read_only_mode` (the controller is in D-input mode, see "State object"), `update_refused` (a check before a
+firmware update failed), `internal`.
 `code` may be absent in old daemons; clients must rely on `ok` and show `error`.
 
 ## Commands
@@ -85,7 +87,7 @@ mode. The same calibration can be started on the controller with LB+RB+View+Menu
 
 ### Firmware
 
-Both commands only read. They change nothing on the controller, its unsaved settings included, and their replies have
+These two commands only read. They change nothing on the controller, its unsaved settings included, and their replies have
 no `rev`. Daemons up to 0.3.0 answer `unknown_command`.
 
 | args | result |
@@ -109,6 +111,65 @@ within about 20 s is seen as connected until these are over, because the dongle 
 meanwhile [V code]. If it is switched on again within that time, its restart does not show at all. So before the
 daemon commits unsaved settings by itself then, it reads whether the controller still has them, as after a lost link.
 How the data is read: [profile-protocol.md](profile-protocol.md), "Reading the firmware". [V] for controller 1.10 and dongle 1.06.
+
+### Installing firmware
+
+Not tried on a device yet: so far it has only run against a simulated one.
+
+| args | result |
+|---|---|
+| `["firmware","install","<file as hex>"]`, optional flags | the checks, or how the update ended (below) |
+| `["firmware","cancel"]` | `{"cancelled":true}`. `false`: nothing is running, or it is too late |
+
+`install` takes the content of 8BitDo's `.dat` file as hex digits. The daemon never opens a path that a client names. The file
+says which device it is for. Only the unmodified files of controller 1.09 and 1.10 and dongle 1.04 and 1.06 are
+accepted, by their SHA-256; a new version needs a new release of this tool. Everybody who may use the socket may do
+this ("Access"). `--device` is refused with `bad_args`.
+
+Flags:
+
+- `--confirm`: install. Without it only the checks are made, which read.
+- `--allow-same-or-older`: also if the file is not newer than the installed firmware.
+- `--allow-modified`: also if the installed firmware is not a known original.
+
+```json
+{"state":"checked","ready":false,"target":"dongle","from":"1.06","to":"1.06","text":"not possible; nothing was changed",
+ "checks":[{"check":"file","ok":true,"text":"8BitDo's original firmware 1.06 for the dongle"}]}
+```
+
+Checks, in this order: `file`, `settings` (nothing unsaved, also not of a controller that is away), `device` (exactly one is
+connected: the controller with the cable, or the dongle), `controller off` (dongle only), `product` (the id in the running
+firmware), `no other update`, `installed firmware` (is it original), `version`. A failed `file`, `device` or `product`
+ends the list; `reading` with `"ok":false` is added if the device stops answering. `target`, `from` and `to` are `null` if
+they are not known. With `--confirm` a failed check is an error, `update_refused`, with the texts of all failed ones.
+
+Then the image goes into a second bank of the device while the old firmware runs. Blocks that are there already are
+skipped, so an interrupted update goes on where it was. All of it is read back before the install command. `progress` events:
+the phases `check`, `transfer` and `verify` in percent (`total` is 100), the stage `installing`, the stage `restarting`, and
+the phase `compare`. **From `installing` on nothing can stop it.** Before that these keep the old firmware: `firmware cancel`
+from any connection, closing the connection that sent `install`, and stopping the daemon.
+
+`state` says how it ended, and `text` what that means and what the user should do. Only `installed` is a success:
+
+| state | |
+|---|---|
+| `checked` | without `--confirm`: nothing was changed; `ready` tells whether all checks passed |
+| `installed` | the device came back, and every block that runs is the one from the file |
+| `installed_incomplete` | the same, but the controller's second chip (sticks, triggers, lights) does not answer |
+| `cancelled`, `stopped` | nothing was installed, the old firmware runs; `stopped`: something went wrong |
+| `not_installed` | the device restarted with the old firmware, and nothing is waiting any more |
+| `waiting` | the old firmware runs, the new one is to be installed at the next restart |
+| `unclear` | the new firmware is in the device, but the daemon could not find out whether it will be installed |
+| `unknown` | the device did not come back within 60 s |
+| `bootloader` | only the controller's bootloader answers |
+| `damaged` | the device runs, but with neither of the two firmwares |
+
+- `update_refused` with "already waiting" follows if the device was not restarted since the install command.
+- While an update or its checks run, every device command, also a second `install`, gets `device_busy`, and no battery or
+  profile is read. `read_only_mode` if any controller is in D-input mode, `device_busy` during a calibration.
+- If the daemon is killed after the install command and before the restart, the next restart of the device installs the
+  firmware. A new daemon does not go on with an update by itself.
+- The packets: [profile-protocol.md](profile-protocol.md), "Installing firmware".
 
 ### Settings without a commit
 
@@ -180,8 +241,9 @@ Rules for every device command:
   reads only the header and the records named in the patch, before and after, if the daemon has read
   the whole object earlier and those records are still the same; else the whole object.
 - One request at a time, each waits for its ack (1 s, 4 s for commit/erase). A missing ack stops the
-  operation with `device_error`; nothing is retried, the dongle may be stuck. (Exceptions, which only read: the
-  LED effect and the firmware commands ask once more.)
+  operation with `device_error`; nothing is retried, the dongle may be stuck. (Exceptions: the
+  LED effect and the firmware commands, which only read, ask once more. `firmware install` sends a packet up to three times,
+  as twice the same does no harm there, but the restart only once.)
 - The first moments after a controller links are left alone (see README). A request in that time
   waits for its end when that is at most 3 s away; otherwise it gets `device_busy` (try again
   shortly). The settle time grows only when a link drops within a minute of coming up, right after

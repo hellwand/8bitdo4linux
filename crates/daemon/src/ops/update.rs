@@ -1,0 +1,695 @@
+//! Installs 8BitDo's firmware on the controller (cable only) or on the dongle.
+//!
+//! The device takes the new image into a second bank while the old one runs. So everything before the install
+//! command can break off at any time and leaves the old firmware running, and the next try skips the finished
+//! blocks. The install command writes a record, and from then on any restart may install the image, whoever causes
+//! it: there is no way back and no cancel ([`Gate`]), and nothing is sent any more without knowing what the
+//! device has. What the bootloader does then is known from other people's notes only.
+//!
+//! The device does not check anything and calls writes good that it left out, so only the checksums count that are
+//! read back. The input nodes are held open all the time (see `evdev.rs`), and nothing else is sent: this runs in
+//! the worker.
+
+use std::io;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::{Duration, Instant};
+
+use eightbitdo_proto::commands::{self, Ack, Request};
+use eightbitdo_proto::firmware::{self, Target};
+use eightbitdo_proto::ultimate2::firmware_string;
+use eightbitdo_proto::update::{self, FileError, Record, UpdateFile};
+use serde_json::{Value, json};
+
+use super::{OpError, Sink, Transport};
+
+/// Tries for one packet, always the same bytes: doing it twice changes nothing.
+const TRIES: usize = 3;
+/// How long the device may take to install and to come back; the vendor's app needed 8 s for a controller.
+const RETURN_WAIT: Duration = Duration::from_secs(60);
+const LOOK_EVERY: Duration = Duration::from_millis(500);
+
+/// `firmware install`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Install {
+    /// The content of the file, checked here whatever the client says about it.
+    pub file: Vec<u8>,
+    /// Without it only the checks are made, which read.
+    pub confirm: bool,
+    pub allow_same_or_older: bool,
+    pub allow_modified: bool,
+}
+
+/// One update at a time, and a cancel that is either in time or refused.
+#[derive(Debug, Default)]
+pub struct Gate(AtomicU8);
+
+impl Gate {
+    const IDLE: u8 = 0;
+    const RUNNING: u8 = 1;
+    const CANCELLED: u8 = 2;
+    const INSTALLING: u8 = 3;
+
+    fn step(&self, from: u8, to: u8) -> bool {
+        self.0.compare_exchange(from, to, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+    }
+    /// `false`: one is queued or running already.
+    pub fn start(&self) -> bool {
+        self.step(Self::IDLE, Self::RUNNING)
+    }
+    /// `false`: nothing is running, or it is too late.
+    pub fn cancel(&self) -> bool {
+        self.step(Self::RUNNING, Self::CANCELLED)
+    }
+    /// The point of no return. `false`: cancelled before.
+    fn no_return(&self) -> bool {
+        self.step(Self::RUNNING, Self::INSTALLING)
+    }
+    pub fn end(&self) {
+        self.0.store(Self::IDLE, Ordering::SeqCst);
+    }
+    pub fn is_busy(&self) -> bool {
+        self.0.load(Ordering::SeqCst) != Self::IDLE
+    }
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::SeqCst) == Self::CANCELLED
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// The config channel: the controller on the cable, or a dongle with a controller.
+    Config,
+    /// A dongle without a controller.
+    Idle,
+    /// The bootloader of the controller, as others report it.
+    Bootloader,
+}
+
+/// A hidraw node of a device that may be meant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Node {
+    pub path: PathBuf,
+    /// Every re-enumeration makes a new one.
+    pub sysdev: PathBuf,
+    pub kind: Kind,
+}
+
+/// The USB side.
+pub trait Bus {
+    fn nodes(&mut self) -> Vec<Node>;
+    /// Opens a node for commands, with the input nodes of the device held.
+    fn open(&mut self, node: &Node) -> Result<Box<dyn Transport>, String>;
+    fn pause(&mut self, time: Duration);
+    /// Since the start.
+    fn elapsed(&self) -> Duration;
+}
+
+/// Why a packet did not get through.
+#[derive(Debug)]
+enum Trouble {
+    Refused,
+    NoReply,
+    Gone(io::Error),
+}
+
+impl std::fmt::Display for Trouble {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Trouble::Refused => f.write_str("it refused a packet"),
+            Trouble::NoReply => f.write_str("it did not answer"),
+            Trouble::Gone(e) => write!(f, "the connection broke ({e})"),
+        }
+    }
+}
+
+impl From<io::Error> for Trouble {
+    fn from(e: io::Error) -> Self {
+        Trouble::Gone(e)
+    }
+}
+
+/// Sends `r` up to `tries` times, until its own reply is there. A refusal ends it at once.
+fn ask(t: &mut dyn Transport, r: &Request, tries: usize) -> Result<Vec<u8>, Trouble> {
+    for _ in 0..tries {
+        while t.recv(Duration::ZERO)?.is_some() {} // late replies
+        t.send(&r.report)?;
+        let deadline = Instant::now() + Duration::from_millis(u64::from(r.timeout_ms));
+        while let Some(reply) = t.recv(deadline.saturating_duration_since(Instant::now()))? {
+            if r.ack.matches(&reply) {
+                let refused = matches!(r.ack, Ack::Flash { .. }) && reply[2..4] != [0, 0];
+                return if refused { Err(Trouble::Refused) } else { Ok(reply) };
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+        }
+    }
+    Err(Trouble::NoReply)
+}
+
+fn sums(t: &mut dyn Transport, r: &Request) -> Result<(u16, u32), Trouble> {
+    firmware::parse_checksum(&ask(t, r, TRIES)?).ok_or(Trouble::NoReply)
+}
+
+fn read_record(t: &mut dyn Transport, target: Target) -> Result<Record, Trouble> {
+    let [a, b] = Record::read(target);
+    let (a, b) = (ask(t, &a, TRIES)?, ask(t, &b, TRIES)?);
+    let parts = firmware::parse_read(&a).zip(firmware::parse_read(&b));
+    parts.and_then(|(a, b)| Record::parse([a, b])).ok_or(Trouble::NoReply)
+}
+
+/// Version and product id in the running image.
+fn read_head(t: &mut dyn Transport, target: Target) -> Result<(u16, u16), Trouble> {
+    let reply = ask(t, &update::head(target).ok_or(Trouble::Refused)?, TRIES)?;
+    firmware::parse_read(&reply).and_then(update::parse_head).ok_or(Trouble::NoReply)
+}
+
+/// The checksums of the running image, with the rest of its last flash block.
+fn read_running(
+    t: &mut dyn Transport,
+    file: &UpdateFile,
+    phase: &str,
+    sink: &mut Sink,
+) -> Result<Vec<(u16, u32)>, Trouble> {
+    let blocks = firmware::original(file.target(), file.version()).unwrap_or_default();
+    let mut all = Vec::with_capacity(blocks.len());
+    for (i, b) in blocks.iter().enumerate() {
+        all.push(sums(t, &update::running(file.target(), b).ok_or(Trouble::Refused)?)?);
+        sink(phase, i + 1, blocks.len());
+    }
+    Ok(all)
+}
+
+fn name(target: Target) -> &'static str {
+    if target == Target::Dongle { "dongle" } else { "controller" }
+}
+
+type Opened = (Node, Box<dyn Transport>);
+
+/// All devices of the kind of `target`, by their own answer.
+fn candidates(bus: &mut dyn Bus, target: Target, not: Option<&Node>, tries: usize) -> Result<Vec<Opened>, String> {
+    let mut found = Vec::new();
+    for node in bus.nodes() {
+        let other = not.is_some_and(|n| n.sysdev == node.sysdev);
+        if other || node.kind == Kind::Bootloader || node.kind == Kind::Idle && target != Target::Dongle {
+            continue;
+        }
+        let mut t = bus.open(&node)?;
+        let reply = ask(&mut *t, &commands::attached_pid(), tries).map_err(|e| e.to_string())?;
+        if commands::parse_attached_pid(&reply) == Some(target.pid()) {
+            found.push((node, t));
+        }
+    }
+    Ok(found)
+}
+
+/// Is a controller linked to this dongle? The idle one has no controller by its USB id.
+fn is_linked(t: &mut dyn Transport, node: &Node) -> Result<bool, Trouble> {
+    if node.kind == Kind::Idle {
+        return Ok(false);
+    }
+    commands::parse_linked(&ask(t, &commands::linked(), TRIES)?).ok_or(Trouble::NoReply)
+}
+
+struct Ready<'a> {
+    file: &'a UpdateFile,
+    node: Node,
+    t: Box<dyn Transport>,
+    /// See [`read_running`].
+    before: Vec<(u16, u32)>,
+}
+
+#[derive(Default)]
+struct Checks {
+    list: Vec<Value>,
+    failed: Vec<String>,
+    target: Option<Target>,
+    from: Option<u16>,
+    to: Option<u16>,
+}
+
+impl Checks {
+    fn add(&mut self, check: &str, ok: bool, text: impl Into<String>) {
+        let text = text.into();
+        self.list.push(json!({"check": check, "ok": ok, "text": text}));
+        if !ok {
+            self.failed.push(text);
+        }
+    }
+
+    /// Everything that can be known before the first write. All of it reads only. `None` if it ended early,
+    /// with a failed check in the list.
+    fn run<'a>(
+        &mut self,
+        bus: &mut dyn Bus,
+        file: Result<&'a UpdateFile, FileError>,
+        want: &Install,
+        unsaved: bool,
+        sink: &mut Sink,
+    ) -> Option<Ready<'a>> {
+        let file = match file {
+            Ok(f) => f,
+            Err(e) => {
+                self.add("file", false, e.to_string());
+                return None;
+            }
+        };
+        let target = file.target();
+        let (it, to) = (name(target), firmware_string(file.version()));
+        (self.target, self.to) = (Some(target), Some(file.version()));
+        self.add("file", true, format!("8BitDo's original firmware {to} for the {it}"));
+
+        self.add(
+            "settings",
+            !unsaved,
+            if unsaved {
+                "there are settings that are not saved in the controller, and the update would lose them: connect it as \
+                 before and save them (8bitdo4linux settings commit)"
+            } else {
+                "nothing is waiting to be saved"
+            },
+        );
+
+        let mut found = match candidates(bus, target, None, TRIES) {
+            Ok(found) => found,
+            Err(e) => {
+                self.add("device", false, format!("a device could not be asked what it is: {e}"));
+                return None;
+            }
+        };
+        let n = if found.is_empty() { "no" } else { "more than one" };
+        let (Some((node, mut t)), true) = (found.pop(), found.is_empty()) else {
+            let how = match target {
+                Target::Dongle => "plug in exactly one, and switch the controller off",
+                _ => "connect exactly one with a USB cable; over the dongle it is never updated",
+            };
+            self.add("device", false, format!("{n} {it} found: {how}"));
+            return None;
+        };
+        self.add("device", true, format!("one {it}, connected by USB"));
+
+        match self.look(&mut *t, &node, file, want, sink) {
+            Ok(Some(before)) => Some(Ready { file, node, t, before }),
+            Ok(None) => None,
+            Err(e) => {
+                self.add("reading", false, format!("the {it} could not be read: {e}"));
+                None
+            }
+        }
+    }
+
+    /// The checks of the device. `None`: it is not what it says.
+    fn look(
+        &mut self,
+        t: &mut dyn Transport,
+        node: &Node,
+        file: &UpdateFile,
+        want: &Install,
+        sink: &mut Sink,
+    ) -> Result<Option<Vec<(u16, u32)>>, Trouble> {
+        let (target, it) = (file.target(), name(file.target()));
+        if target == Target::Dongle {
+            let linked = is_linked(t, node)?;
+            let text = if linked { "a controller is connected to the dongle: switch it off" } else { "it is off" };
+            self.add("controller off", !linked, text);
+        }
+        let (version, pid) = read_head(t, target)?;
+        let right = pid == target.pid();
+        let text = if right { "belongs to" } else { "does not belong to" };
+        self.add("product", right, format!("the running firmware {text} a {it}"));
+        if !right {
+            return Ok(None);
+        }
+        self.from = Some(version);
+        let from = firmware_string(version);
+
+        let waiting = read_record(t, target)?.is_waiting();
+        self.add(
+            "no other update",
+            !waiting,
+            if waiting {
+                format!(
+                    "an update is already waiting in the {it} and may be installed when it restarts: {}, wait a \
+                     minute, then try again",
+                    restart_how(target)
+                )
+            } else {
+                "none is waiting to be installed".into()
+            },
+        );
+
+        let before = read_running(t, file, "check", sink)?;
+        let original =
+            firmware::original(target, version).is_some_and(|o| o.iter().map(|b| b.sums).collect::<Vec<_>>() == before);
+        let text = match (original, want.allow_modified) {
+            (true, _) => format!("the installed firmware is 8BitDo's {from}"),
+            (false, true) => format!("the installed firmware ({from}) is not a known original; allowed"),
+            (false, false) => format!(
+                "the installed firmware ({from}) is not a known original of 8BitDo; to replace it add --allow-modified"
+            ),
+        };
+        self.add("installed firmware", original || want.allow_modified, text);
+
+        let to = firmware_string(file.version());
+        let (newer, allowed) = (file.version() > version, want.allow_same_or_older);
+        let what = format!("{to} is {} the installed {from}", if newer { "newer than" } else { "not newer than" });
+        let hint = match (newer, allowed) {
+            (true, _) => "",
+            (false, true) => "; allowed",
+            (false, false) => "; to install it all the same add --allow-same-or-older",
+        };
+        self.add("version", newer || allowed, what + hint);
+        Ok(Some(before))
+    }
+}
+
+fn restart_how(target: Target) -> &'static str {
+    match target {
+        Target::Dongle => "unplug it and plug it in again",
+        _ => "unplug the cable, hold Home until it is off, and connect it again",
+    }
+}
+
+/// How an update ended: a word for programs and what the user has to know.
+struct End {
+    state: &'static str,
+    text: String,
+}
+
+fn end(state: &'static str, text: impl Into<String>) -> End {
+    End { state, text: text.into() }
+}
+
+/// Checks everything, and with `confirm` installs `file`, which is `want.file` checked. `unsaved`: the daemon knows
+/// of settings that are not in the flash.
+pub fn install(
+    bus: &mut dyn Bus,
+    file: Result<&UpdateFile, FileError>,
+    want: &Install,
+    unsaved: bool,
+    gate: &Gate,
+    sink: &mut Sink,
+) -> Result<Value, OpError> {
+    // One event per percent: there are thousands of packets.
+    let mut last = (String::new(), 0);
+    let sink: &mut Sink = &mut |phase, done, total| {
+        let percent = (done * 100).checked_div(total).unwrap_or(0);
+        if total == 0 {
+            sink(phase, 0, 0);
+        } else if (last.0.as_str(), last.1) != (phase, percent) {
+            last = (phase.to_owned(), percent);
+            sink(phase, percent, 100);
+        }
+    };
+    let mut checks = Checks::default();
+    let ready = checks.run(bus, file, want, unsaved, sink);
+    let version = |v: Option<u16>| v.map(firmware_string);
+    let mut result = json!({
+        "target": checks.target.map(name),
+        "from": version(checks.from),
+        "to": version(checks.to),
+        "checks": checks.list,
+    });
+    let e = if !want.confirm {
+        let ok = checks.failed.is_empty();
+        result["ready"] = ok.into();
+        end("checked", if ok { "everything is fine; nothing was changed" } else { "not possible; nothing was changed" })
+    } else {
+        match ready.filter(|_| checks.failed.is_empty()) {
+            Some(r) => update(bus, r, gate, sink),
+            None => return Err(OpError { code: "update_refused", msg: checks.failed.join(". ") }),
+        }
+    };
+    eprintln!("8bitdo4linux: firmware install: {}: {}", e.state, e.text);
+    result["state"] = e.state.into();
+    result["text"] = e.text.into();
+    Ok(result)
+}
+
+/// Why the transfer ended early.
+enum Stop {
+    Cancelled,
+    Trouble(Trouble),
+    /// A block is not what was written, twice.
+    Differs,
+}
+
+impl From<Trouble> for Stop {
+    fn from(t: Trouble) -> Self {
+        Stop::Trouble(t)
+    }
+}
+
+/// Brings the image into the bank for updates and reads all of it back.
+fn transfer(t: &mut dyn Transport, file: &UpdateFile, gate: &Gate, sink: &mut Sink) -> Result<(), Stop> {
+    let go_on = || if gate.is_cancelled() { Err(Stop::Cancelled) } else { Ok(()) };
+    let total = file.blocks().iter().map(|b| b.writes.len()).sum();
+    let mut done = 0;
+    let write = |t: &mut dyn Transport, b: &update::UpdateBlock, on: &mut dyn FnMut()| -> Result<(), Stop> {
+        ask(t, &b.erase, TRIES)?;
+        for w in &b.writes {
+            go_on()?;
+            ask(t, w, TRIES)?;
+            on();
+        }
+        Ok(())
+    };
+    go_on()?;
+    ask(t, &update::unlock(file.target()), TRIES)?;
+    for b in file.blocks() {
+        go_on()?;
+        if sums(t, &b.checksum)? == b.sums {
+            done += b.writes.len(); // from an earlier try
+            sink("transfer", done, total);
+            continue;
+        }
+        go_on()?;
+        write(t, b, &mut || {
+            done += 1;
+            sink("transfer", done, total);
+        })?;
+    }
+    for (i, b) in file.blocks().iter().enumerate() {
+        go_on()?;
+        if sums(t, &b.checksum)? != b.sums {
+            write(t, b, &mut || {})?;
+            if sums(t, &b.checksum)? != b.sums {
+                return Err(Stop::Differs);
+            }
+        }
+        sink("verify", i + 1, file.blocks().len());
+    }
+    go_on()
+}
+
+/// What is known after the install command.
+enum Recorded {
+    Yes,
+    /// The record is not there, so nothing will happen.
+    No,
+    /// It could not be read, or it is damaged.
+    Unclear,
+    /// The device went away. If the record was written, the restart installs the image.
+    Gone,
+}
+
+/// `c4`, until the record can be read back.
+fn record(t: &mut dyn Transport, file: &UpdateFile) -> Recorded {
+    let mut waiting = false;
+    for _ in 0..TRIES {
+        // Whatever it answers, only the record counts. Sending the same again is safe.
+        if let Err(Trouble::Gone(_)) = ask(t, &file.install(), 1) {
+            return Recorded::Gone;
+        }
+        match read_record(t, file.target()) {
+            Ok(r) if r.installs(file) => return Recorded::Yes,
+            Ok(r) => waiting = r.is_waiting(),
+            Err(Trouble::Gone(_)) => return Recorded::Gone,
+            Err(_) => return Recorded::Unclear,
+        }
+    }
+    if waiting { Recorded::Unclear } else { Recorded::No }
+}
+
+fn update(bus: &mut dyn Bus, ready: Ready, gate: &Gate, sink: &mut Sink) -> End {
+    let Ready { file, node, mut t, before } = ready;
+    let (target, it) = (file.target(), name(file.target()));
+    let cancelled = || end("cancelled", format!("cancelled; the {it} keeps its old firmware"));
+    let stopped = |why: String| {
+        let text = format!(
+            "nothing was installed, the {it} keeps its old firmware: {why}. Connect it again and start over; the parts \
+             that are done are skipped"
+        );
+        end("stopped", text)
+    };
+    match transfer(&mut *t, file, gate, sink) {
+        Ok(()) => {}
+        Err(Stop::Cancelled) => return cancelled(),
+        Err(Stop::Trouble(e)) => return stopped(e.to_string()),
+        Err(Stop::Differs) => return stopped("it does not hold what was written".into()),
+    }
+    // Once more, right before there is no way back.
+    match ask(&mut *t, &commands::attached_pid(), TRIES) {
+        Ok(r) if commands::parse_attached_pid(&r) == Some(target.pid()) => {}
+        Ok(_) => return stopped("another device answers".into()),
+        Err(e) => return stopped(e.to_string()),
+    }
+    if target == Target::Dongle {
+        match is_linked(&mut *t, &node) {
+            Ok(false) => {}
+            Ok(true) => return stopped("a controller was switched on".into()),
+            Err(e) => return stopped(e.to_string()),
+        }
+    }
+    if !gate.no_return() {
+        return cancelled();
+    }
+    sink("installing", 0, 0);
+    let recorded = record(&mut *t, file);
+    match recorded {
+        Recorded::No => return stopped("it did not take the install command".into()),
+        Recorded::Unclear => {
+            let how = restart_how(target);
+            return end(
+                "unclear",
+                format!(
+                    "the new firmware is completely in the {it}, but it is not known whether it will be installed. Restart \
+                     it now: {how}. Leave it alone for a minute, then look with 8bitdo4linux firmware --compare"
+                ),
+            );
+        }
+        // Once: without an answer it may be restarting already.
+        Recorded::Yes => _ = ask(&mut *t, &update::restart(target), 1),
+        Recorded::Gone => {}
+    }
+    drop(t);
+    sink("restarting", 0, 0);
+    after(bus, file, &node, &before, matches!(recorded, Recorded::Yes), sink)
+}
+
+/// What a device that is back says about itself.
+struct Back {
+    running: Vec<(u16, u32)>,
+    /// The record is still there; `None`: it could not be read.
+    waiting: Option<bool>,
+    /// The second chip answers. A dongle has none.
+    chip: bool,
+}
+
+fn look_again(t: &mut dyn Transport, file: &UpdateFile, sink: &mut Sink) -> Result<Back, Trouble> {
+    let (_, pid) = read_head(t, file.target())?;
+    if pid != file.target().pid() {
+        return Err(Trouble::Refused);
+    }
+    let running = read_running(t, file, "compare", sink)?;
+    let waiting = match read_record(t, file.target()) {
+        Ok(r) => Some(r.is_waiting()),
+        Err(Trouble::Gone(e)) => return Err(Trouble::Gone(e)),
+        Err(_) => None,
+    };
+    // Its answer comes from the second chip. The controller leaves out some of them (see `read_led`).
+    let chip = file.target() == Target::Dongle || ask(t, &commands::led_effect_get(), TRIES).is_ok();
+    Ok(Back { running, waiting, chip })
+}
+
+/// Waits for the device and says what runs on it. It only reads.
+fn after(
+    bus: &mut dyn Bus,
+    file: &UpdateFile,
+    old: &Node,
+    before: &[(u16, u32)],
+    recorded: bool,
+    sink: &mut Sink,
+) -> End {
+    let (it, how) = (name(file.target()), restart_how(file.target()));
+    let to = firmware_string(file.version());
+    let deadline = bus.elapsed() + RETURN_WAIT;
+    let back = loop {
+        if bus.elapsed() >= deadline {
+            break None;
+        }
+        bus.pause(LOOK_EVERY);
+        // A device that is not ready yet, or restarts once more, is asked again later.
+        if let Ok(mut found) = candidates(bus, file.target(), Some(old), 1)
+            && let (Some((_, mut t)), true) = (found.pop(), found.is_empty())
+            && let Ok(back) = look_again(&mut *t, file, sink)
+        {
+            break Some(back);
+        }
+    };
+    let Some(back) = back else {
+        let nodes = bus.nodes();
+        if nodes.iter().any(|n| n.kind == Kind::Bootloader) {
+            return end(
+                "bootloader",
+                format!(
+                    "the {it} stays in its bootloader and is no controller at the moment. Do this: {how}. If that does not \
+                     help, it needs the original firmware from a tool that can talk to the bootloader; this one cannot"
+                ),
+            );
+        }
+        if recorded && nodes.iter().any(|n| n.sysdev == old.sysdev) {
+            return end(
+                "waiting",
+                format!(
+                    "firmware {to} is ready in the {it}, but it did not restart. It is installed at the next restart: \
+                     {how}. Then leave it alone for a minute"
+                ),
+            );
+        }
+        return end(
+            "unknown",
+            format!(
+                "the {it} did not come back within {} seconds. It may still be installing: leave it alone for two \
+                 minutes. Then restart it: {how}, and look with 8bitdo4linux firmware --compare",
+                RETURN_WAIT.as_secs()
+            ),
+        );
+    };
+    // Without the rest of the last flash block, which is not in the file.
+    let new: Vec<_> = file.blocks().iter().map(|b| b.sums).collect();
+    if back.running.starts_with(&new) {
+        let mut text = format!("firmware {to} is installed and was read back completely");
+        if file.target() != Target::Dongle {
+            text += if back.chip {
+                ". Try both sticks, the triggers and the lights: their chip cannot be compared"
+            } else {
+                ". But the chip for sticks, triggers and lights does not answer. Restart the controller; if that does not \
+                 help, install the other version and then this one again"
+            };
+        }
+        let state = if back.chip { "installed" } else { "installed_incomplete" };
+        return end(state, text);
+    }
+    if back.running == before {
+        return if back.waiting == Some(false) {
+            end(
+                "not_installed",
+                format!(
+                    "the {it} restarted with its old firmware, and nothing is waiting any more. It can be tried again"
+                ),
+            )
+        } else {
+            end(
+                "waiting",
+                format!("the {it} still has its old firmware. The new one may be installed at the next restart: {how}"),
+            )
+        };
+    }
+    end(
+        "damaged",
+        format!(
+            "the {it} runs, but its firmware is neither the old nor the new one. Do not switch it off. Install the file \
+             again now, with --allow-modified and --allow-same-or-older"
+        ),
+    )
+}
+
+#[cfg(test)]
+mod sim;
+#[cfg(test)]
+#[path = "../../../proto/src/update/synthetic.rs"]
+mod synthetic;
+#[cfg(test)]
+mod tests;

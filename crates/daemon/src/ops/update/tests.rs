@@ -1,0 +1,443 @@
+//! The whole update against the simulated device, and every fault at every packet.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+use eightbitdo_proto::update::Known;
+
+use super::sim::{Device, Fault, Sim, image};
+use super::*;
+
+const CABLE: Target = Target::ControllerOnCable;
+const DONGLE: Target = Target::Dongle;
+
+struct Case {
+    device: Rc<RefCell<Device>>,
+    old: Arc<Vec<u8>>,
+    new: Arc<Vec<u8>>,
+    /// `new`, checked.
+    file: Arc<UpdateFile>,
+    gate: Gate,
+    events: Vec<(String, usize, usize)>,
+}
+
+/// All that an update may end as after any fault. "damaged" is not in it.
+const STATES: [&str; 9] = [
+    "installed",
+    "installed_incomplete",
+    "cancelled",
+    "stopped",
+    "not_installed",
+    "waiting",
+    "unclear",
+    "unknown",
+    "bootloader",
+];
+
+/// A made-up file and what the check makes of it. Kept, because the check takes longer than an update here.
+fn made_up(target: Target, version: u16) -> (Arc<Vec<u8>>, Arc<UpdateFile>) {
+    type Made = (Arc<Vec<u8>>, Arc<UpdateFile>);
+    static MADE: Mutex<BTreeMap<(u16, u16), Made>> = Mutex::new(BTreeMap::new());
+    let make = || {
+        let bytes = synthetic::file(target.pid(), version, u32::from(version));
+        let known = [Known { target, version, sha256: update::sha256(&bytes).leak() }];
+        let file = UpdateFile::parse_as(&bytes, &known).unwrap();
+        (Arc::new(bytes), Arc::new(file))
+    };
+    MADE.lock().unwrap().entry((target.pid(), version)).or_insert_with(make).clone()
+}
+
+const WANT: Install = Install { file: vec![], confirm: true, allow_same_or_older: false, allow_modified: false };
+
+impl Case {
+    /// An update from the first version to the second one.
+    fn new(target: Target) -> Case {
+        let (from, to) = if target == DONGLE { (104, 106) } else { (109, 110) };
+        Case::between(target, from, to)
+    }
+
+    /// Made-up images, of which the device thinks that the old one is original.
+    fn between(target: Target, from: u16, to: u16) -> Case {
+        let c = Case::with(target, made_up(target, from).0, made_up(target, to));
+        c.device.borrow_mut().original = Some(from);
+        c
+    }
+
+    fn with(target: Target, old: Arc<Vec<u8>>, (new, file): (Arc<Vec<u8>>, Arc<UpdateFile>)) -> Case {
+        let device = Rc::new(RefCell::new(Device::new(target, &old)));
+        Case { device, old, new, file, gate: Gate::default(), events: vec![] }
+    }
+
+    /// An earlier try got everything but the first, one in the middle and the last block, so that the tests with
+    /// thousands of runs end soon.
+    fn nearly_staged(self) -> Case {
+        let last = image(&self.new).len().div_ceil(0x1000) - 1;
+        self.device.borrow_mut().stage(&self.new, &[0, 4, last]);
+        self
+    }
+
+    fn install(&mut self, want: &Install) -> Result<Value, OpError> {
+        assert!(self.gate.start());
+        let events = &mut self.events;
+        let sink: &mut Sink = &mut |phase, done, total| events.push((phase.to_owned(), done, total));
+        let r = install(&mut Sim(self.device.clone()), Ok(&self.file), want, false, &self.gate, sink);
+        self.gate.end();
+        r
+    }
+
+    fn state(&mut self) -> String {
+        self.install(&WANT).unwrap()["state"].as_str().unwrap().to_owned()
+    }
+
+    /// The rule for every end: only firmware and its bank were written, the device starts with one of the two
+    /// firmwares, and what the user was told is true. `says`: the state, or the code of an error.
+    fn check(&self, says: &str, what: &str) {
+        let mut d = self.device.borrow_mut();
+        let (ran_old, ran_new) = (d.runs(&self.old), d.runs(&self.new));
+        assert!(d.others_are_untouched(), "{what}: other data was written");
+        let recorded = d.got.iter().any(|&(_, cmd)| cmd == 0xC4);
+        d.power_on();
+        let (old, new) = (d.runs(&self.old), d.runs(&self.new));
+        assert!(old || new, "{what}: the device does not start any more ({says})");
+        match says {
+            "installed" | "installed_incomplete" => assert!(ran_new && new, "{what}: not installed"),
+            // Not running any more only if its power was lost.
+            "cancelled" | "stopped" | "update_refused" => assert!(!ran_new && old, "{what}: it is not the old one"),
+            "not_installed" => assert!(ran_old && old, "{what}: it is not the old one"),
+            "waiting" => assert!(ran_old && new, "{what}: the next restart does not install it"),
+            "unclear" | "unknown" => assert!(recorded, "{what}: nothing was installed, and that is known"),
+            other => panic!("{what}: {other}"),
+        }
+    }
+}
+
+fn says(r: &Result<Value, OpError>) -> String {
+    r.as_ref().map_or_else(|e| e.code.to_owned(), |v| v["state"].as_str().unwrap().to_owned())
+}
+
+#[test]
+fn both_devices_are_updated_and_read_back() {
+    for target in [CABLE, DONGLE] {
+        let mut c = Case::new(target);
+        let r = c.install(&WANT).unwrap();
+        let [from, to] = if target == DONGLE { ["1.04", "1.06"] } else { ["1.09", "1.10"] };
+        assert!(r["state"] == "installed" && r["from"] == from && r["to"] == to, "{r}");
+        // The user is told, in this order, when it cannot be stopped any more.
+        let mut phases: Vec<&str> = c.events.iter().map(|(p, ..)| p.as_str()).collect();
+        phases.dedup();
+        assert_eq!(phases, ["check", "transfer", "verify", "installing", "restarting", "compare"]);
+        assert!(c.events.len() < 600, "not one event per packet: {}", c.events.len());
+        {
+            let d = c.device.borrow();
+            let count = |cmd| d.got.iter().filter(|g| **g == (5, cmd)).count();
+            assert_eq!((count(0xC4), count(0x07)), (1, 1));
+            let blocks = image(&c.new).len().div_ceil(0x1000);
+            assert_eq!((count(0xC1), count(0x04)), (1, blocks), "every block is erased once");
+            assert_eq!(count(0x03), if target == DONGLE { 888 } else { 3195 }, "as many as the vendor's app sends");
+        }
+        c.check("installed", "a whole update");
+    }
+}
+
+/// The default must be safe to try with any controller at any time.
+#[test]
+fn without_confirm_nothing_but_reading_happens() {
+    for target in [CABLE, DONGLE] {
+        let mut c = Case::new(target);
+        let r = c.install(&Install { confirm: false, ..WANT }).unwrap();
+        assert_eq!((&r["state"], &r["ready"]), (&json!("checked"), &json!(true)));
+        let checks: Vec<_> = r["checks"].as_array().unwrap().iter().map(|c| c["check"].as_str().unwrap()).collect();
+        let all = ["file", "settings", "device", "controller off", "product", "no other update"];
+        let all = all.iter().chain(&["installed firmware", "version"]);
+        assert_eq!(checks, all.filter(|c| target == DONGLE || **c != "controller off").copied().collect::<Vec<_>>());
+        assert!(c.device.borrow().got.iter().all(|&(_, cmd)| matches!(cmd, 0x08 | 0x05 | 0xC3 | 0x20)));
+        c.check("cancelled", "a dry run");
+    }
+}
+
+/// Runs an update that has to be refused before the first write; what it says.
+fn refused(c: &Case, file: Result<&UpdateFile, FileError>, unsaved: bool) -> String {
+    c.device.borrow_mut().got.clear();
+    let run = |confirm| {
+        let want = Install { confirm, ..WANT };
+        install(&mut Sim(c.device.clone()), file, &want, unsaved, &c.gate, &mut |_, _, _| {})
+    };
+    let dry = run(false).unwrap();
+    assert_eq!(dry["ready"], false);
+    let e = run(true).unwrap_err();
+    assert_eq!(e.code, "update_refused");
+    assert!(c.device.borrow().got.iter().all(|&(_, cmd)| matches!(cmd, 0x08 | 0x05 | 0xC3 | 0x20)), "{}", e.msg);
+    assert!(!dry["target"].is_null() || c.device.borrow().got.is_empty(), "no device before the file is fine");
+    e.msg
+}
+
+#[test]
+fn everything_that_is_not_right_is_refused_before_the_first_write() {
+    fn says(c: &Case, file: Result<&UpdateFile, FileError>, unsaved: bool, text: &str) {
+        let msg = refused(c, file, unsaved);
+        assert!(msg.contains(text), "{msg}");
+    }
+    for target in [CABLE, DONGLE] {
+        let c = &Case::new(target);
+        says(c, Err(FileError::Unknown), false, "not one of the original firmware files");
+        says(c, Ok(&c.file), true, "settings that are not saved");
+        // A right file, but of the other product.
+        let (other, version) = if target == CABLE { (DONGLE, 106) } else { (CABLE, 110) };
+        says(c, Ok(&made_up(other, version).1), false, &format!("no {} found", name(other)));
+    }
+
+    let c = &Case::new(DONGLE);
+    (c.device.borrow_mut().idle, c.device.borrow_mut().controller_linked) = (false, true);
+    says(c, Ok(&c.file), false, "switch it off");
+
+    let c = &mut Case::new(CABLE);
+    c.device.borrow_mut().original = None;
+    says(c, Ok(&c.file), false, "--allow-modified");
+    let want = Install { allow_modified: true, ..WANT };
+    assert_eq!(super::tests::says(&c.install(&want)), "installed");
+
+    let c = &mut Case::new(CABLE);
+    c.device.borrow_mut().ignores_restart = true;
+    assert_eq!(c.state(), "waiting");
+    says(c, Ok(&c.file), false, "already waiting");
+}
+
+/// The flags for same and older: a slip must not take anybody back to an old version.
+#[test]
+fn the_same_or_an_older_version_needs_its_flag() {
+    for (from, to) in [(110, 109), (110, 110)] {
+        let c = &mut Case::between(CABLE, from, to);
+        assert!(refused(c, Ok(&c.file), false).contains("--allow-same-or-older"));
+        let want = Install { allow_same_or_older: true, ..WANT };
+        assert_eq!(says(&c.install(&want)), "installed");
+        c.check("installed", "an older or the same version");
+    }
+}
+
+/// Two dongles, or two controllers on cables: nobody would know which one it takes.
+#[test]
+fn two_devices_are_refused() {
+    struct Two(Sim, Sim);
+    impl Bus for Two {
+        fn nodes(&mut self) -> Vec<Node> {
+            let mut all = [self.0.nodes(), self.1.nodes()].concat();
+            all[1].sysdev = "b".into();
+            all
+        }
+        fn open(&mut self, n: &Node) -> Result<Box<dyn Transport>, String> {
+            if n.sysdev == *"b" { self.1.open(n) } else { self.0.open(n) }
+        }
+        fn pause(&mut self, time: Duration) {
+            self.0.pause(time);
+        }
+        fn elapsed(&self) -> Duration {
+            self.0.elapsed()
+        }
+    }
+    let run = |a: &Case, b: &Case, want: &Install| {
+        let bus = &mut Two(Sim(a.device.clone()), Sim(b.device.clone()));
+        install(bus, Ok(&a.file), want, false, &Gate::default(), &mut |_, _, _| {})
+    };
+    let (a, b) = (Case::new(CABLE), Case::new(CABLE));
+    let e = run(&a, &b, &Install { confirm: true, ..WANT }).unwrap_err();
+    assert!(e.msg.contains("more than one controller"), "{}", e.msg);
+    // The dongle may stay plugged in while the controller is updated.
+    let dongle = Case::new(DONGLE);
+    let r = run(&a, &dongle, &Install { confirm: false, ..WANT }).unwrap();
+    assert_eq!(r["ready"], true, "{r}");
+    assert!(dongle.device.borrow().got.is_empty());
+}
+
+/// How many packets an update has, without the reading after the restart and with it.
+fn packets(make: impl Fn() -> Case) -> (usize, usize) {
+    let mut c = make();
+    assert_eq!(c.state(), "installed");
+    let got = &c.device.borrow().got;
+    (got.iter().position(|g| g.1 == 0xC4).unwrap(), got.len())
+}
+
+/// Every fault at every single packet. Returns how often each state was the end.
+fn every_fault(make: impl Fn() -> Case + Sync) -> BTreeMap<String, usize> {
+    let (record, all) = packets(&make);
+    let ends = Mutex::new(BTreeMap::new());
+    std::thread::scope(|s| {
+        for fault in Fault::ALL {
+            let (make, ends) = (&make, &ends);
+            s.spawn(move || {
+                for n in 0..all {
+                    let mut c = make();
+                    c.device.borrow_mut().fails_at(n, fault);
+                    let r = c.install(&WANT);
+                    let (says, what) = (says(&r), format!("{fault:?} at packet {n} of {all} (install at {record})"));
+                    assert!(says == "update_refused" || STATES.contains(&says.as_str()), "{what}: {says}");
+                    // One lost, late or badly written packet is nothing to bother anybody with, but for the restart,
+                    // which is not sent twice.
+                    let small = matches!(
+                        fault,
+                        Fault::LostReply | Fault::LostRequest | Fault::LateReply | Fault::BadWrite { always: false }
+                    );
+                    let restart = c.device.borrow().got.get(n).is_some_and(|g| g.1 == 0x07);
+                    if small && restart && fault == Fault::LostRequest {
+                        assert_eq!(says, "waiting", "{what}");
+                    } else if small {
+                        assert_eq!(says, "installed", "{what}");
+                    }
+                    if n < record && !small {
+                        let harmless = matches!(fault, Fault::BadWrite { .. }) && says == "installed";
+                        assert!(harmless || matches!(says.as_str(), "stopped" | "update_refused"), "{what}: {says}");
+                    }
+                    c.check(&says, &what);
+                    *ends.lock().unwrap().entry(says).or_default() += 1;
+                }
+            });
+        }
+    });
+    ends.into_inner().unwrap()
+}
+
+/// The point of the simulator: whatever happens whenever, the device starts, and the user is told the truth.
+#[test]
+fn no_fault_at_any_packet_leaves_a_dead_device_or_a_wrong_answer() {
+    for target in [DONGLE, CABLE] {
+        let ends = every_fault(|| Case::new(target).nearly_staged());
+        for state in ["installed", "stopped", "update_refused", "waiting", "unclear", "unknown"] {
+            assert!(ends.contains_key(state), "no fault ended as {state}: {ends:?}");
+        }
+    }
+}
+
+/// The same from an empty bank: about 48 000 updates. `cargo test --release -- --ignored every_packet`
+#[test]
+#[ignore = "slow without --release"]
+fn no_fault_at_every_packet_of_a_whole_update() {
+    for target in [DONGLE, CABLE] {
+        eprintln!("{target:?}: {:?}", every_fault(|| Case::new(target)));
+    }
+}
+
+/// In time it keeps the old firmware, and later it is refused, with nothing in between.
+#[test]
+fn a_cancel_is_in_time_or_refused_at_every_packet() {
+    let (record, all) = packets(|| Case::new(DONGLE).nearly_staged());
+    for n in 0..all {
+        let c = Case::new(DONGLE).nearly_staged();
+        let gate = Rc::new(Gate::default());
+        let accepted = Rc::new(std::cell::Cell::new(None));
+        let (g, a) = (gate.clone(), accepted.clone());
+        c.device.borrow_mut().before_packet = Some(Box::new(move |i| {
+            if i == n {
+                a.set(Some(g.cancel()));
+            }
+        }));
+        assert!(gate.start());
+        let r = install(&mut Sim(c.device.clone()), Ok(&c.file), &WANT, false, &gate, &mut |_, _, _| {});
+        let says = says(&r);
+        assert_eq!(accepted.get(), Some(n < record), "packet {n}");
+        assert_eq!(says, if n < record { "cancelled" } else { "installed" }, "packet {n}");
+        if n < record {
+            let d = c.device.borrow();
+            let writes = d.got.iter().skip(n + 1).filter(|g| !matches!(g.1, 0x08 | 0x05 | 0xC3));
+            assert_eq!(writes.count(), 0, "it still writes after the cancel at {n}");
+        }
+        c.check(&says, &format!("cancel at {n}"));
+    }
+}
+
+/// After a break anywhere the next try does the rest, and does not write again what is there.
+#[test]
+fn an_interrupted_transfer_is_continued() {
+    let (record, _) = packets(|| Case::new(DONGLE));
+    for n in (20..record).step_by(97) {
+        let mut c = Case::new(DONGLE);
+        c.device.borrow_mut().fails_at(n, Fault::Unplugged { done: true });
+        assert_eq!(c.state(), "stopped");
+        c.device.borrow_mut().power_on();
+        c.device.borrow_mut().got.clear();
+        assert_eq!(c.state(), "installed", "after a break at {n}");
+        let writes = c.device.borrow().got.iter().filter(|g| g.1 == 0x03).count();
+        assert!(writes <= 888 + 90 - n.saturating_sub(40) * 88 / 100, "{writes} writes after a break at {n}");
+    }
+}
+
+/// The bootloader loses its power while it copies: the user hears nothing good, and the next start repairs it.
+/// This is how others describe the bootloader; we have not seen it.
+#[test]
+fn a_power_loss_while_it_copies_is_not_called_installed() {
+    for (target, sectors) in [(DONGLE, 10), (CABLE, 36)] {
+        for n in 0..sectors {
+            let mut c = Case::new(target).nearly_staged();
+            c.device.borrow_mut().power_loss_in_copy = Some(n);
+            assert_eq!(c.state(), "unknown");
+            let mut d = c.device.borrow_mut();
+            d.power_on();
+            assert!(d.runs(&c.new) && d.others_are_untouched());
+        }
+    }
+}
+
+#[test]
+fn what_the_device_does_after_the_restart_is_told() {
+    let end = |set: fn(&mut Device)| {
+        let mut c = Case::new(CABLE).nearly_staged();
+        set(&mut c.device.borrow_mut());
+        let r = c.install(&WANT).unwrap();
+        (r["state"].as_str().unwrap().to_owned(), r["text"].as_str().unwrap().to_owned())
+    };
+    let (state, text) = end(|d| d.second_chip_dies = true);
+    assert!(state == "installed_incomplete" && text.contains("sticks"), "{text}");
+    let (state, text) = end(|d| d.refuses_to_install = true);
+    assert!(state == "not_installed" && text.contains("old firmware"), "{text}");
+    let (state, text) = end(|d| d.ignores_restart = true);
+    assert!(state == "waiting" && text.contains("next restart"), "{text}");
+}
+
+/// The restart without a record would only be a restart, but nobody knows what a wrong record does.
+#[test]
+fn there_is_no_restart_without_the_record() {
+    let mut c = Case::new(CABLE).nearly_staged();
+    c.device.borrow_mut().ignores_install = true;
+    assert_eq!(c.state(), "stopped");
+    let count = |cmd| c.device.borrow().got.iter().filter(|g| g.1 == cmd).count();
+    assert_eq!((count(0xC4), count(0x07)), (3, 0));
+    c.check("stopped", "no record");
+}
+
+#[test]
+fn only_one_update_at_a_time() {
+    let gate = Gate::default();
+    assert!(!gate.cancel() && gate.start() && !gate.start() && gate.is_busy());
+    assert!(gate.cancel() && !gate.cancel() && !gate.no_return());
+    gate.end();
+    assert!(gate.start() && gate.no_return() && !gate.cancel() && !gate.start());
+}
+
+/// With the vendor's files, which are not part of this project: from the old version to the new one and back, with
+/// the real list and the real checksums.
+#[test]
+fn the_vendors_files_can_be_installed() {
+    let Some(dir) = std::env::var_os("EIGHTBITDO4LINUX_FIRMWARE_DIR") else {
+        eprintln!("skipped: EIGHTBITDO4LINUX_FIRMWARE_DIR is not set");
+        return;
+    };
+    let files: Vec<Vec<u8>> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "dat"))
+        .map(|p| std::fs::read(p).unwrap())
+        .collect();
+    let get = |target, version| {
+        let mut all = files.iter().map(|f| (Arc::new(f.clone()), Arc::new(UpdateFile::parse(f).unwrap())));
+        all.find(|(_, f)| (f.target(), f.version()) == (target, version)).unwrap()
+    };
+    for (target, old, new) in [(CABLE, 109, 110), (DONGLE, 104, 106)] {
+        for (from, to, back) in [(old, new, false), (new, old, true)] {
+            let mut c = Case::with(target, get(target, from).0, get(target, to));
+            let r = c.install(&Install { allow_same_or_older: back, ..WANT }).unwrap();
+            assert_eq!((&r["state"], &r["to"]), (&json!("installed"), &json!(firmware_string(to))));
+            assert!(r["checks"].as_array().unwrap().iter().all(|c| c["ok"] == true));
+            c.check("installed", "a whole update");
+        }
+    }
+}

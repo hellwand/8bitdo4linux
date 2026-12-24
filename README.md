@@ -122,6 +122,8 @@ Everyone else gets one `access_denied` error line.
 8bitdo4linux calibrate start sticks|triggers|both; ... calibrate save; ... calibrate abort
 8bitdo4linux firmware              # versions of controller and dongle
 8bitdo4linux firmware --compare    # is it 8BitDo's original firmware? (only reads; see "Firmware")
+8bitdo4linux firmware install file.dat              # checks whether this 8BitDo firmware could be installed, changes nothing
+8bitdo4linux firmware install file.dat --confirm    # installs it; NOT tried on a device yet, see "Installing firmware"
 8bitdo4linux reset [--yes]         # all profiles, macros, motion and lighting; NOT the stick calibration
 8bitdo4linux backup all.json       # all profiles with their macros, the active one and the LED effect; never replaces a file
 8bitdo4linux restore all.json      # shows what would be replaced (as does --dry-run); --confirm writes it
@@ -171,6 +173,28 @@ and takes a second or two.
 false answers. The controller has a second chip for sticks, triggers and lights, and what runs on that cannot be
 compared. If you switch the controller off within about 20 seconds after a comparison over the dongle, the computer
 notices it only when these are over. Tried with controller 1.10 and dongle 1.06, over the dongle and with the cable.
+
+### Installing firmware
+
+**This was not tried on a real controller or dongle yet**, only on a simulated one. A dongle that does not start any more
+has no known way back. Until it was tried, better use 8BitDo's own page <https://web.8bitdo.com>, which works on Linux
+too.
+
+`firmware install <file>` takes an unmodified `.dat` file of 8BitDo: controller 1.09 or 1.10, dongle 1.04 or 1.06. Any
+other file is refused. It does not download anything. Without `--confirm` it only checks everything and shows the result.
+
+- Controller: connect it with the USB cable. It is never updated over the dongle.
+- Dongle: plug it in and leave the controller switched off.
+- Make a backup of your profiles, save settings that you are only trying, and close other programs that talk to the controller,
+  like Steam or 8BitDo's page. The computer must not go to sleep.
+- The same or an older version needs `--allow-same-or-older`. If the installed firmware is not a known original,
+  `--allow-modified` is needed.
+
+The new firmware goes into a free part of the memory while the old one runs, and is read back completely. Until then
+Ctrl-C, a pulled cable or a crash leave the old firmware as it is, and the next try goes on from there. When
+"installing" shows up, nothing can stop it any more: leave everything connected until the result is there. The
+device gets a minute to come back. At the end the firmware that runs is compared with the file. If something went wrong, the message says
+what state the device is in and what to do. If there is no message, look with `firmware --compare`.
 
 ## Desktop app
 

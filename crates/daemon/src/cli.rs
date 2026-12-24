@@ -2,12 +2,13 @@
 //! commands one to one (`profile get 0` is `["profile","get","0"]`); human-readable output by
 //! default, the daemon's JSON result with `--json`.
 
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
 use eightbitdo_proto::macros::{MacroFile, MacroUpload};
 use eightbitdo_proto::profile::{Output, is_endless};
+use eightbitdo_proto::update::UpdateFile;
 use serde_json::Value;
 
 use crate::client::Client;
@@ -149,12 +150,42 @@ pub enum CalibrateCmd {
 }
 
 #[derive(Args)]
+#[command(args_conflicts_with_subcommands = true)]
 pub struct FirmwareArgs {
+    #[command(subcommand)]
+    install: Option<FirmwareCmd>,
     /// Compare the running firmware with 8BitDo's of the same version (only reads, 1-2 seconds)
     #[arg(long)]
     compare: bool,
     #[command(flatten)]
     common: Common,
+}
+
+#[derive(Subcommand)]
+pub enum FirmwareCmd {
+    /// Install an original 8BitDo firmware file (.dat). Without --confirm it only checks everything
+    ///
+    /// The controller has to be connected with the cable, the dongle needs the controller switched off. Ctrl-C keeps
+    /// the old firmware until the installation starts; from then on nothing can stop it. This was not tried on a
+    /// device yet.
+    Install {
+        file: PathBuf,
+        /// Only check, change nothing (the default)
+        #[arg(long, conflicts_with = "confirm")]
+        dry_run: bool,
+        /// Install it
+        #[arg(long)]
+        confirm: bool,
+        /// Also if the file has the installed version or an older one
+        #[arg(long)]
+        allow_same_or_older: bool,
+        /// Also if the installed firmware is not a known original of 8BitDo
+        #[arg(long)]
+        allow_modified: bool,
+        /// Print the daemon's JSON result unchanged
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Args)]
@@ -289,7 +320,60 @@ fn render_saved(v: &Value) {
     println!("calibration saved ({})", t(&v["target"]));
 }
 
+fn install(socket: &Path, cmd: FirmwareCmd) -> Result<(), String> {
+    let FirmwareCmd::Install { file, confirm, allow_same_or_older, allow_modified, json, .. } = cmd;
+    let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", file.display());
+    // Not a file of any size: it goes to the daemon in one line.
+    let mut bytes = Vec::new();
+    let opened = std::fs::File::open(&file).map_err(|e| failed(&e))?;
+    opened.take(UpdateFile::MAX_LEN as u64 + 1).read_to_end(&mut bytes).map_err(|e| failed(&e))?;
+    // The daemon checks it again.
+    UpdateFile::parse(&bytes).map_err(|e| failed(&e))?;
+    let mut args = vec![s("firmware"), s("install"), hex::encode(bytes)];
+    let flags =
+        [(confirm, "--confirm"), (allow_same_or_older, "--allow-same-or-older"), (allow_modified, "--allow-modified")];
+    args.extend(flags.iter().filter(|(on, _)| *on).map(|(_, flag)| s(flag)));
+    if confirm && !json {
+        eprintln!(
+            "This can take some minutes. Do not unplug anything and close other programs that use the controller.\n\
+             Until \"installing\" shows up, Ctrl-C stops it and the old firmware stays. After that nothing can stop it."
+        );
+    }
+    let v = request(socket, args, None, !json)?;
+    if json {
+        println!("{v}");
+    } else {
+        print!("{}", install_text(&v));
+    }
+    match v["state"].as_str() {
+        Some("installed") => Ok(()),
+        Some("checked") if v["ready"] == true => Ok(()),
+        Some("checked") => Err("not ready for the update".into()),
+        _ => Err("the update was not completed".into()),
+    }
+}
+
+/// The checks of a dry run, or how an update ended.
+fn install_text(v: &Value) -> String {
+    let text = t(&v["text"]);
+    if v["state"] != "checked" {
+        return format!("{text}\n");
+    }
+    let mut out = String::new();
+    for c in v["checks"].as_array().into_iter().flatten() {
+        out += &format!("{:<8}{}: {}\n", if c["ok"] == true { "ok" } else { "PROBLEM" }, t(&c["check"]), t(&c["text"]));
+    }
+    out += &format!("{text}\n");
+    if v["ready"] == true {
+        out += "Add --confirm to install it. Make a backup of your profiles before: 8bitdo4linux backup <file>\n";
+    }
+    out
+}
+
 pub fn firmware(socket: &Path, a: FirmwareArgs) -> Result<(), String> {
+    if let Some(cmd) = a.install {
+        return install(socket, cmd);
+    }
     let mut args = vec![s("firmware")];
     if a.compare {
         args.push(s("compare"));
@@ -373,6 +457,7 @@ pub fn request(socket: &Path, mut args: Vec<String>, device: Option<&str>, progr
                     shown = true;
                     match p["stage"].as_str() {
                         Some("centering") => eprint!("\rcentring: keep the sticks still ...  "),
+                        Some("installing") => eprint!("\ninstalling: do not unplug or switch off anything now ..."),
                         Some(st) => eprint!("\r{st} ...  "),
                         None => {
                             eprint!("\r{} {}/{}   ", p["phase"].as_str().unwrap_or("working"), p["done"], p["total"])
@@ -531,6 +616,20 @@ mod tests {
         assert_eq!(firmware_text(&json!({"version": "1.10", "beta": true})), "1.10 (beta)");
         assert_eq!(firmware_text(&json!({"version": null})), "unknown version");
         assert_eq!(firmware_text(&Value::Null), "not in use (cable)");
+    }
+
+    /// Why: a dry run has to show what is in the way, and must not sound like an update.
+    #[test]
+    fn a_dry_run_shows_every_check() {
+        let mut v = json!({"state": "checked", "ready": false, "text": "not possible; nothing was changed", "checks": [
+            {"check": "file", "ok": true, "text": "fine"}, {"check": "version", "ok": false, "text": "older"},
+        ]});
+        let text = install_text(&v);
+        assert_eq!(text, "ok      file: fine\nPROBLEM version: older\nnot possible; nothing was changed\n");
+        v["ready"] = json!(true);
+        assert!(install_text(&v).contains("--confirm"));
+        let ended = json!({"state": "stopped", "text": "nothing was installed"});
+        assert_eq!(install_text(&ended), "nothing was installed\n");
     }
 
     #[test]
