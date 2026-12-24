@@ -26,6 +26,7 @@
 //! MOCK_NO_FIRMWARE=1 does not know `firmware` (a daemon up to 0.3.0). Otherwise the comparison takes a second and
 //! finds the original.
 //! For tests only: `["mock","firmware","modified"]` is the result for the controller from then on,
+//! `["mock","version","unknown"]` has no version of the controller, except in the comparison, until `["mock","version","known"]`,
 //! `["mock","cable"]` has it on the cable, `["mock","break","n"]` lets n more macro commands through, then one fails; an upload
 //! then leaves the macro incomplete. `["mock","input","<input event JSON>"]` streams that instead of the synthetic input,
 //! `["mock","watching"]` returns how many clients get the input,
@@ -102,6 +103,8 @@ pub struct Mock {
     pub refused: u64,
     /// Set by `mock firmware`.
     pub compared: String,
+    /// Set by `mock version`.
+    pub version: Option<&'static str>,
     /// Set by `mock cable`.
     pub cable: bool,
     /// Set by `mock several`.
@@ -185,6 +188,7 @@ impl Mock {
             dinput: std::env::var_os("MOCK_DINPUT").is_some(),
             refused: 0,
             compared: "original".into(),
+            version: Some("1.10"),
             cable: false,
             several: false,
             pause: std::env::var("MOCK_SLOW_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(120),
@@ -697,7 +701,7 @@ impl Mock {
                 Ok(json!({"left": l, "right": r}))
             }
             ["firmware"] if known => Ok(json!({
-                "controller": {"version": "1.10", "beta": false},
+                "controller": {"version": self.version, "beta": false},
                 "dongle": (!self.cable).then(|| json!({"version": "1.06"}))
             })),
             ["firmware", "compare"] if known => {
@@ -709,6 +713,10 @@ impl Mock {
             }
             ["mock", "firmware", result] => {
                 self.compared = (*result).to_owned();
+                Ok(json!({}))
+            }
+            ["mock", "version", v @ ("known" | "unknown")] => {
+                self.version = (*v == "known").then_some("1.10");
                 Ok(json!({}))
             }
             ["mock", "cable"] => {
@@ -851,7 +859,7 @@ fn state(sh: &Shared) -> Value {
     let mut devices = vec![json!({
         "id": DEVICE_ID, "model": "ultimate2", "name": "8BitDo Ultimate 2 Wireless",
         "connection": if sh.mock.cable { "cable" } else { "dongle" }, "battery_percent": 100u64.saturating_sub(t / 5).max(1),
-        "charging": null, "firmware": "1.10", "colour": 1, "hidraw": "/dev/hidraw13",
+        "charging": null, "firmware": sh.mock.version, "colour": 1, "hidraw": "/dev/hidraw13",
         "profiles": sh.mock.profiles_summary(),
         "calibration": sh.mock.calibration_json(), "mock_commits": sh.mock.commits
     })];

@@ -59,7 +59,7 @@ impl Part {
         f(part, release);
         self.installed.set_subtitle(&installed_text(part));
         self.original.set_subtitle(&original_text(part));
-        self.newest.set_subtitle(&newest_text(part.version.as_deref(), release.as_ref()));
+        self.newest.set_subtitle(&newest_text(part, release.as_ref()));
         self.notes.set_visible(release.is_some());
         if let Some(r) = release {
             let date = r.date.as_ref().map(|d| format!(" ({d})")).unwrap_or_default();
@@ -85,13 +85,22 @@ fn original_text(p: &FirmwarePart) -> String {
     }
 }
 
-fn newest_text(installed: Option<&str>, newest: Option<&Release>) -> String {
+fn newest_text(installed: &FirmwarePart, newest: Option<&Release>) -> String {
     let Some(newest) = newest else { return "Not checked yet".to_owned() };
-    match installed.and_then(Version::parse) {
-        Some(v) if v >= newest.version => "Up to date".to_owned(),
+    match installed.version.as_deref().and_then(Version::parse) {
+        // A beta has the number of the version it leads to, so that version is newer.
+        Some(v) if v > newest.version || v == newest.version && !installed.beta => "Up to date".to_owned(),
         Some(_) => format!("{} available", newest.version),
         None => format!("The newest is {}", newest.version),
     }
+}
+
+/// What is known after an answer of the daemon. No answer has everything: the versions come without a result,
+/// and the comparison does not say again whether it is a beta version.
+fn merged(old: &FirmwarePart, new: FirmwarePart) -> FirmwarePart {
+    let version = new.version.or_else(|| old.version.clone());
+    let same = version == old.version;
+    FirmwarePart { version, beta: new.beta || same && old.beta, result: new.result.or(old.result.filter(|_| same)) }
 }
 
 impl FirmwarePage {
@@ -156,10 +165,14 @@ impl FirmwarePage {
         if *self.device.borrow() == now {
             return;
         }
+        let before = self.device.replace(now.clone());
+        // The state got the version only now, and the daemon's answers had it already: nothing changed.
+        if before == (now.0.clone(), None) && self.controller.data.borrow().0.version == now.1 {
+            return;
+        }
         self.dongle.group.set_visible(now.0 == Connection::Dongle);
-        self.controller.change(|p, _| *p = FirmwarePart { version: now.1.clone(), ..Default::default() });
+        self.controller.change(|p, _| *p = FirmwarePart { version: now.1, ..Default::default() });
         self.dongle.change(|p, _| *p = FirmwarePart::default());
-        *self.device.borrow_mut() = now;
         self.asked.set(false);
         if self.widget.is_mapped() {
             self.ask_versions();
@@ -192,11 +205,7 @@ impl FirmwarePage {
         let Ok(f) = commands::parse_firmware(reply) else { return false };
         self.dongle.group.set_visible(f.dongle.is_some());
         for (part, new) in [(&self.controller, f.controller), (&self.dongle, f.dongle.unwrap_or_default())] {
-            part.change(|p, _| {
-                // The reply to the comparison does not say again whether it is a beta version.
-                let beta = new.beta || p.beta && p.version == new.version;
-                *p = FirmwarePart { version: new.version.or(p.version.take()), beta, ..new };
-            });
+            part.change(|p, _| *p = merged(p, new));
         }
         true
     }
@@ -251,14 +260,31 @@ mod tests {
     #[test]
     fn a_newer_version_is_offered_by_number() {
         let newest = |v: &str| Release { version: Version::parse(v).unwrap(), date: None, notes: String::new() };
-        let text = |installed, v: &str| newest_text(installed, Some(&newest(v)));
+        let part = |v: Option<&str>| FirmwarePart { version: v.map(Into::into), ..Default::default() };
+        let text = |installed, v: &str| newest_text(&part(installed), Some(&newest(v)));
         assert_eq!(text(Some("1.09"), "1.10"), "1.10 available");
         assert_eq!(text(Some("1.10"), "1.10"), "Up to date");
         // Newer than the list, e.g. a beta version: going back is no update.
         assert_eq!(text(Some("1.11"), "1.10"), "Up to date");
         // Never "up to date" without knowing what is installed.
         assert_eq!(text(None, "1.10"), "The newest is 1.10");
-        assert_eq!(newest_text(Some("1.10"), None), "Not checked yet");
+        assert_eq!(newest_text(&part(Some("1.10")), None), "Not checked yet");
+        // A beta of 1.10 comes before 1.10.
+        let beta = FirmwarePart { beta: true, ..part(Some("1.10")) };
+        assert_eq!(newest_text(&beta, Some(&newest("1.10"))), "1.10 available");
+        assert_eq!(newest_text(&beta, Some(&newest("1.09"))), "Up to date");
+    }
+
+    #[test]
+    fn an_answer_takes_away_only_what_it_changes() {
+        let part = |v: &str, beta, result| FirmwarePart { version: Some(v.into()), beta, result };
+        let compared = part("1.10", false, Some(Comparison::Original));
+        assert_eq!(merged(&compared, part("1.10", false, None)), compared, "the versions come without a result");
+        assert_eq!(merged(&compared, part("1.11", false, None)).result, None, "the result was for 1.10");
+        let failed = part("1.10", false, Some(Comparison::Failed));
+        assert_eq!(merged(&compared, failed.clone()), failed, "the last comparison counts");
+        let unknown = part("1.10", false, Some(Comparison::Unknown));
+        assert!(merged(&part("1.10", true, None), unknown).beta, "the comparison does not say beta");
     }
 
     #[test]

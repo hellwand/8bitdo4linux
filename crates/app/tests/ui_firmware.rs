@@ -81,6 +81,13 @@ fn the_firmware_page_tells_versions_original_and_newer_ones() {
     assert!(app.shows("Differs from the original 1.10") && app.shows("Matches the original 1.06"));
     assert_eq!(asked(), 0, "nothing was asked on the internet");
 
+    // The state gets the version only after the comparison: the result stays.
+    mock(&app, &["version", "unknown"]);
+    assert!(app.shows("Unknown") && !app.shows("1.10") && !app.shows("the original 1"));
+    app.click("Compare");
+    mock(&app, &["version", "known"]);
+    assert!(app.shows("Differs from the original 1.10") && app.shows("Matches the original 1.06"));
+
     // The text of the server is text, not markup.
     app.click("Check");
     assert!(app.shows("1.11 available") && app.shows("Up to date"));
