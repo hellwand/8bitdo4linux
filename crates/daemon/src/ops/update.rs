@@ -4,7 +4,7 @@
 //! command can break off at any time and leaves the old firmware running, and the next try skips the finished
 //! blocks. The install command writes a record, and from then on any restart may install the image, whoever causes
 //! it: there is no way back and no cancel ([`Gate`]), and nothing is sent any more without knowing what the
-//! device has. What the bootloader does then is known from other people's notes only.
+//! device has. What the bootloader does then was read in its code, but not tried yet.
 //!
 //! The device does not check anything and calls writes good that it left out, so only the checksums count that are
 //! read back. The input nodes are held open all the time (see `evdev.rs`), and nothing else is sent: this runs in
@@ -82,7 +82,7 @@ pub enum Kind {
     Config,
     /// A dongle without a controller.
     Idle,
-    /// The bootloader of the controller, as others report it.
+    /// The bootloader. Controller and dongle have the same USB id there, so nobody knows which one it is.
     Bootloader,
 }
 
@@ -271,6 +271,17 @@ impl Checks {
             },
         );
 
+        // It may be the device that is meant. And after the restart it would be taken for that one.
+        if bus.nodes().iter().any(|n| n.kind == Kind::Bootloader) {
+            let text =
+                "a controller or a dongle is in its bootloader (USB id 2dc8:3208), where this tool cannot update it";
+            self.add(
+                "device",
+                false,
+                format!("{text}. If it is the {it}: {}. If not, unplug it", leave_bootloader(target)),
+            );
+            return None;
+        }
         let mut found = match candidates(bus, target, None, TRIES) {
             Ok(found) => found,
             Err(e) => {
@@ -368,6 +379,18 @@ fn restart_how(target: Target) -> &'static str {
     match target {
         Target::Dongle => "unplug it and plug it in again",
         _ => "unplug the cable, hold Home until it is off, and connect it again",
+    }
+}
+
+/// The controller's bootloader has no way out but a command, which this tool does not have, and the power. It does not
+/// look at the cable. That Home cuts the power is known from other people only.
+fn leave_bootloader(target: Target) -> &'static str {
+    match target {
+        Target::Dongle => "unplug it and plug it in again",
+        _ => {
+            "unplug the cable (that alone does not end it), hold Home for about 12 seconds, let go, and connect it again \
+             without pressing LB or RB"
+        }
     }
 }
 
@@ -619,8 +642,11 @@ fn after(
             return end(
                 "bootloader",
                 format!(
-                    "the {it} stays in its bootloader and is no controller at the moment. Do this: {how}. If that does not \
-                     help, it needs the original firmware from a tool that can talk to the bootloader; this one cannot"
+                    "the {it} stays in its bootloader and does not work at the moment. The update may still wait in it, and \
+                     is installed when it leaves the bootloader. Do this: {}. Then leave it alone for a minute, and look \
+                     with 8bitdo4linux firmware --compare. If it is in the bootloader again, it needs the original firmware \
+                     from a tool that can talk to the bootloader; this one cannot",
+                    leave_bootloader(file.target())
                 ),
             );
         }

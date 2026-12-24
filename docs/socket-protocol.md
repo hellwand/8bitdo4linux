@@ -138,7 +138,7 @@ Flags:
 ```
 
 Checks, in this order: `file`, `settings` (nothing unsaved, also not of a controller that is away), `device` (exactly one is
-connected: the controller with the cable, or the dongle), `controller off` (dongle only), `product` (the id in the running
+connected: the controller with the cable, or the dongle; and nothing is in its bootloader), `controller off` (dongle only), `product` (the id in the running
 firmware), `no other update`, `installed firmware` (is it original), `version`. A failed `file`, `device` or `product`
 ends the list; `reading` with `"ok":false` is added if the device stops answering. `target`, `from` and `to` are `null` if
 they are not known. With `--confirm` a failed check is an error, `update_refused`, with the texts of all failed ones.
@@ -161,7 +161,7 @@ from any connection, closing the connection that sent `install`, and stopping th
 | `waiting` | the update was not installed yet, the next restart does it |
 | `unclear` | the new firmware is in the device, but the daemon could not find out whether it will be installed |
 | `unknown` | the device did not come back within 60 s |
-| `bootloader` | only the controller's bootloader answers |
+| `bootloader` | it stays in its bootloader (USB id 2dc8:3208); the update may still wait in it |
 | `damaged` | the device runs, but with neither of the two firmwares |
 
 - `update_refused` with "already waiting" follows if the device was not restarted since the install command.

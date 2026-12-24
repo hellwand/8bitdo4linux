@@ -106,6 +106,7 @@ impl Case {
             // Not running any more only if its power was lost.
             "cancelled" | "stopped" | "update_refused" => assert!(!ran_new && old, "{what}: it is not the old one"),
             "not_installed" => assert!(ran_old && old, "{what}: it is not the old one"),
+            "bootloader" => assert!(!ran_old && !ran_new && new && waits, "{what}: the update is lost"),
             "waiting" => assert!(ran_old && new && waits, "{what}: the next restart does not install it"),
             "unclear" | "unknown" => assert!(recorded, "{what}: nothing was installed, and that is known"),
             other => panic!("{what}: {other}"),
@@ -248,6 +249,11 @@ fn two_devices_are_refused() {
     let r = run(&a, &dongle, &Install { confirm: false, ..WANT }).unwrap();
     assert_eq!(r["ready"], true, "{r}");
     assert!(dongle.device.borrow().got.is_empty());
+    // In the bootloader both have the same USB id: afterwards it would be taken for the one that was updated.
+    dongle.device.borrow_mut().bootloader = true;
+    let e = run(&a, &dongle, &Install { confirm: true, ..WANT }).unwrap_err();
+    assert!(e.msg.contains("in its bootloader") && e.msg.contains("unplug"), "{}", e.msg);
+    assert!(a.device.borrow().got.iter().all(|&(_, cmd)| cmd != 0xC1), "nothing was started");
 }
 
 /// How many packets an update has, without the reading after the restart and with it.
@@ -368,7 +374,6 @@ fn an_interrupted_transfer_is_continued() {
 }
 
 /// The bootloader loses its power while it copies: the user hears nothing good, and the next start repairs it.
-/// This is how others describe the bootloader; we have not seen it.
 #[test]
 fn a_power_loss_while_it_copies_is_not_called_installed() {
     for (target, sectors) in [(DONGLE, 10), (CABLE, 36)] {
@@ -429,6 +434,22 @@ fn a_controller_that_is_plugged_in_again_is_not_taken_for_updated() {
             c.check(&says, &what);
         }
     }
+}
+
+/// The bootloader does not look at the cable, so unplugging alone is no way out, and the update is not over.
+#[test]
+fn a_device_that_stays_in_the_bootloader_is_told_the_way_out() {
+    let mut c = Case::new(CABLE).nearly_staged();
+    c.device.borrow_mut().buttons_are_pressed = true;
+    let r = c.install(&WANT).unwrap();
+    let text = r["text"].as_str().unwrap();
+    assert_eq!(r["state"], "bootloader");
+    for part in
+        ["still wait", "that alone does not end it", "hold Home for about 12 seconds", "without pressing LB or RB"]
+    {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    c.check("bootloader", "LB and RB at the restart");
 }
 
 /// The restart without a record would only be a restart, but nobody knows what a wrong record does.

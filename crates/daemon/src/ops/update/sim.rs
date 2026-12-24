@@ -1,9 +1,8 @@
 //! A controller on the cable or a dongle, as far as an update needs it: flash, the commands with the behaviour that
 //! the firmware's code has (also its silent omissions), a restart, and everything that can go wrong on the way.
 //!
-//! The restart is modelled on other people's descriptions of the bootloader, which we have not read: it copies the
-//! bank if the record is valid, the first sector last, and only then clears the record. Tests that need more than
-//! "the old firmware was not touched" depend on that.
+//! The restart is modelled on the code of the two bootloaders: it copies the bank if the record is valid, the first
+//! sector last, and only then clears the record. None of it was tried on a device yet.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
@@ -87,8 +86,10 @@ pub struct Device {
     pub power_loss_in_copy: Option<usize>,
     /// The new firmware does not start the second chip.
     pub second_chip_dies: bool,
-    /// The bootloader finds nothing to start.
+    /// In the bootloader: it finds nothing to start, or was told to stay there.
     pub bootloader: bool,
+    /// LB and RB are pressed at the next restart: it stays in the bootloader and does not look at the record.
+    pub buttons_are_pressed: bool,
     pub ignores_install: bool,
     pub ignores_restart: bool,
     /// The bootloader does not install, and clears the record.
@@ -154,6 +155,7 @@ impl Device {
             power_loss_in_copy: None,
             second_chip_dies: false,
             bootloader: false,
+            buttons_are_pressed: false,
             ignores_install: false,
             ignores_restart: false,
             refuses_to_install: false,
@@ -216,6 +218,12 @@ impl Device {
         self.fault = None;
         self.replies.clear();
         self.late.clear();
+        self.bootloader = std::mem::take(&mut self.buttons_are_pressed);
+        if self.bootloader {
+            self.enumeration += 1;
+            self.on_usb = true;
+            return;
+        }
         if self.update_waits() {
             assert_eq!(self.word(self.record + 0x20) as usize, self.size);
             assert_eq!(self.word(self.record + 0x1C) as usize, self.base);
