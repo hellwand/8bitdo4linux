@@ -504,6 +504,31 @@ fn what_the_device_does_after_the_restart_is_told() {
     assert!(state == "waiting" && text.contains("next restart"), "{text}");
 }
 
+/// Only a change of the version writes the second chip, and extra functions are refused then. "This one again" alone
+/// would send the user into that refusal.
+#[test]
+fn the_way_to_repair_the_second_chip_can_be_followed_with_extra_functions() {
+    let mut c = Case::adding().nearly_staged();
+    c.device.borrow_mut().second_chip_dies = true;
+    let r = c.install(&WANT).unwrap();
+    assert_eq!(r["state"], "installed_incomplete");
+    let text = r["text"].as_str().unwrap();
+    assert!(text.ends_with("the other version and then this one again, first without extra functions, then with them"));
+
+    let device = c.device;
+    device.borrow_mut().second_chip_dies = false;
+    let want = Install { allow_same_or_older: true, allow_modified: true, ..WANT };
+    let install = |(_, file): Made| {
+        install(&mut Sim(device.clone()), Ok(&file), &want, false, &started(), &mut |_, _, _| {})
+            .map(|r| r["state"].clone())
+            .map_err(|e| e.code)
+    };
+    assert_eq!(install(made_up(CABLE, 109)), Ok(json!("installed")));
+    assert_eq!(install(extended()), Err("update_refused"));
+    assert_eq!(install(made_up(CABLE, 110)), Ok(json!("installed")));
+    assert_eq!(install(extended()), Ok(json!("installed")));
+}
+
 /// What ran before can be what a failed installation left. "Keeps its old firmware" would send the user away, and the
 /// next restart may be the last one.
 #[test]

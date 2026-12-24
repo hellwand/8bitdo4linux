@@ -793,6 +793,10 @@ fn after(
                 ". But the chip for sticks, triggers and lights does not answer. Restart the controller; if that does not \
                  help, install the other version and then this one again"
             };
+            // They need this version to be there already.
+            if !back.chip && !file.functions().is_empty() {
+                text += ", first without extra functions, then with them";
+            }
         }
         let state = if back.chip { "installed" } else { "installed_incomplete" };
         return end(state, text);
