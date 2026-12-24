@@ -288,7 +288,7 @@ impl Dev {
     /// The node for commands.
     fn open(&self) -> io::Result<File> {
         match self.mode {
-            Mode::Xinput => hidraw::open(&self.node),
+            Mode::Xinput => hidraw::open(&self.node, &self.sysdev),
             Mode::Dinput => Err(io::Error::other("nothing is sent in D-input mode")),
         }
     }
@@ -2422,6 +2422,26 @@ mod tests {
             assert!(f.sent.iter().all(|r| r[2] != 0x01) && commits(&f) == 0, "only read");
             assert_eq!(f.obj, f.flash);
         }
+    }
+
+    /// Why: until the next scan the worker takes the controller for the one in X-input mode, and the node in
+    /// D-input mode can have the same number. Without hotplug events that lasts up to [`FULL_RESCAN`].
+    #[test]
+    fn nothing_is_sent_to_a_node_that_was_reused_before_the_next_scan() {
+        let node = Node::new("reused", at_rest(62));
+        let mut d = test_dev();
+        for op in [Op::ProfileList, speed(3, false), FULL] {
+            d.run_op(&op, &mut weak(), &mut |_, _, _| {}).unwrap();
+        }
+        d.node = node.path().into();
+        assert!(d.open().is_err());
+        let mut w = test_worker();
+        w.devs.insert("X".into(), d);
+        w.hub.add_watcher();
+        let_pass(&mut w);
+        assert_eq!(ask(&mut w, Op::ProfileList).unwrap_err().code, "device_error");
+        let d = &w.devs["X"];
+        assert!(d.unsaved && d.raised.is_some() && d.commit_at.is_some(), "kept for the next scan");
     }
 
     /// Why: nothing at all is sent in this mode. The refusal has to say how to get out of it, and it must be

@@ -38,8 +38,10 @@ pub fn parse_uevent(uevent: &str) -> Option<(u16, u16, u16, String)> {
     Some((u16::try_from(bus).ok()?, u16::try_from(vid).ok()?, u16::try_from(pid).ok()?, uniq))
 }
 
+const CLASS: &str = "/sys/class/hidraw";
+
 pub fn scan() -> Vec<HidrawInfo> {
-    scan_in(Path::new("/sys/class/hidraw"))
+    scan_in(Path::new(CLASS))
 }
 
 pub fn scan_in(root: &Path) -> Vec<HidrawInfo> {
@@ -62,8 +64,20 @@ pub fn scan_in(root: &Path) -> Vec<HidrawInfo> {
     out
 }
 
-pub fn open(node: &Path) -> io::Result<File> {
-    OpenOptions::new().read(true).write(true).open(node)
+/// For commands: only if `node` still belongs to the hid device `sysdev` that a scan found there. The
+/// number of a node that is gone is used again, maybe for a device that must not get any command.
+pub fn open(node: &Path, sysdev: &Path) -> io::Result<File> {
+    open_in(Path::new(CLASS), node, sysdev)
+}
+
+fn open_in(root: &Path, node: &Path, sysdev: &Path) -> io::Result<File> {
+    let file = OpenOptions::new().read(true).write(true).open(node)?;
+    // After opening: a hid device never comes back under its old path, so the file is of this one too.
+    let now = fs::canonicalize(root.join(node.file_name().unwrap_or_default()).join("device"))?;
+    if now != sysdev {
+        return Err(io::Error::other("another device has this node now"));
+    }
+    Ok(file)
 }
 
 /// Only for reading: a write to this file fails.
@@ -117,6 +131,29 @@ mod tests {
     fn parses_real_uevent() {
         let u = "DRIVER=hid-generic\nHID_ID=0003:00002DC8:0000310B\nHID_NAME=8BitDo 8BitDo Ultimate 2 Wireless Controller for PC\nHID_PHYS=usb-0000:76:00.0-2.4.3/input2\nHID_UNIQ=A1B2C3D4E5\n";
         assert_eq!(parse_uevent(u), Some((3, 0x2dc8, 0x310b, "A1B2C3D4E5".into())));
+    }
+
+    /// Why: between two scans a node can go to another device, e.g. to the same controller in D-input mode.
+    #[test]
+    fn a_node_is_opened_for_commands_only_for_the_device_found_there() {
+        let root = std::env::temp_dir().join(format!("8bitdo4linux-reused-node-{}", std::process::id()));
+        let class = root.join("class/hidraw5");
+        for dir in ["a.1", "a.2", "class/hidraw5"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let root = fs::canonicalize(&root).unwrap();
+        let (node, old, new) = (root.join("hidraw5"), root.join("a.1"), root.join("a.2"));
+        fs::write(&node, "").unwrap();
+        let open = || open_in(&root.join("class"), &node, &old);
+        std::os::unix::fs::symlink(&old, class.join("device")).unwrap();
+        let same = open();
+        fs::remove_file(class.join("device")).unwrap();
+        let gone = open();
+        std::os::unix::fs::symlink(&new, class.join("device")).unwrap();
+        let reused = open();
+        fs::remove_dir_all(&root).unwrap();
+        assert!(same.is_ok() && gone.is_err());
+        assert_eq!(reused.unwrap_err().to_string(), "another device has this node now");
     }
 
     #[test]

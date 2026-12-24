@@ -213,7 +213,7 @@ fn direct(json: bool) -> Result<(), String> {
                 info.node.display()
             )
         })?;
-        let mut f = hidraw::open(&info.node).map_err(|e| format!("open {}: {e}", info.node.display()))?;
+        let mut f = hidraw::open(&info.node, &info.sysdev).map_err(|e| format!("open {}: {e}", info.node.display()))?;
         let r = hidraw::query(&mut f, &m.battery_request(), Duration::from_secs(2), |r| m.parse_battery(r))
             .map_err(|e| format!("read {}: {e}", info.node.display()))?;
         devices.push(serde_json::json!({
