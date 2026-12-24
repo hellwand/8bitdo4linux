@@ -129,6 +129,7 @@ fn what_is_not_ours_is_never_erased() {
             }
             let before = d.borrow().flash(TIME..TIME + 0x1000).to_vec();
             let e = set(&mut *open(d), want).unwrap_err();
+            assert_eq!(e.code, "foreign_value", "a client can tell it from a controller without the function");
             assert!(e.msg.contains("did not write") && e.msg.contains("Nothing was changed"), "{what}: {}", e.msg);
             assert!(only_read(d) && d.borrow().flash(TIME..TIME + 0x1000) == before, "{what}");
         }

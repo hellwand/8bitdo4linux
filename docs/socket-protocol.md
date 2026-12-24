@@ -27,7 +27,8 @@ Failure: `{"id":1,"ok":false,"error":"human readable message","code":"machine_co
 Error codes: `access_denied`, `bad_request` (unparseable line or missing id/args),
 `unknown_command`, `bad_args`, `no_device`, `device_busy`, `device_error`,
 `read_only_mode` (the controller is in D-input mode, see "State object"), `update_refused` (a check before a
-firmware update failed), `no_function` (the firmware in the controller lacks the extra function for this), `internal`.
+firmware update failed), `no_function` (the firmware in the controller lacks the extra function for this),
+`foreign_value` (see "Switch-off time"), `internal`.
 `code` may be absent in old daemons; clients must rely on `ok` and show `error`.
 
 ## Commands
@@ -202,7 +203,8 @@ checksums of all its blocks, as in `firmware compare` and with the same effect o
 - One value for the controller, for both positions of its switch. It is not in the profiles, so there is no `rev`,
   nothing is unsaved, `reset` leaves it, and backups do not have it.
 - `set` and `default` write only if the value is another one. Before that the place has to be empty or to have a value
-  from this command and nothing else; if not, or if it cannot be read, nothing is written (`device_error`).
+  from this command and nothing else. If not, nothing is written (`foreign_value`, also from `get`), nor if it cannot be
+  read (`device_error`).
 - Then it is erased, read, written and read back. The reply is a success if the right value was read back. Else the
   `device_error` says whether the old time or the standard counts now, or that it is not known.
 - A new time counts at once: over the dongle a controller that was not used for longer switches off, maybe before the

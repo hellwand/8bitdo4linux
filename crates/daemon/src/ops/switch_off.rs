@@ -45,11 +45,13 @@ fn stored(t: &mut dyn Transport, over_dongle: bool) -> Result<Stored, OpError> {
 }
 
 fn not_ours() -> OpError {
-    OpError::device(
-        "the place for the switch-off time in the controller holds something that this tool did not write, or a write of \
-         it that was cut off. Nothing was changed. Most likely the controller switches off after its standard time, 15 \
-         minutes",
-    )
+    OpError {
+        code: "foreign_value",
+        msg: "the place for the switch-off time in the controller holds something that this tool did not write, or a write \
+              of it that was cut off. Nothing was changed. Most likely the controller switches off after its standard time, \
+              15 minutes"
+            .into(),
+    }
 }
 
 /// `minutes` is `null` for never. `stored` is `false` if it is only the standard.
