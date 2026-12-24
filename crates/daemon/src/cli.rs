@@ -165,9 +165,9 @@ pub struct FirmwareArgs {
 pub enum FirmwareCmd {
     /// Install an original 8BitDo firmware file (.dat). Without --confirm it only checks everything
     ///
-    /// The controller has to be connected with the cable, the dongle needs the controller switched off. Ctrl-C keeps
-    /// the old firmware until the installation starts; from then on nothing can stop it. This was not tried on a
-    /// device yet.
+    /// The controller has to be connected with the cable and charged to 30 % or more, the dongle needs the controller
+    /// switched off. Ctrl-C keeps the old firmware until the installation starts; from then on nothing can stop it.
+    /// This was not tried on a device yet.
     Install {
         file: PathBuf,
         /// Only check, change nothing (the default)
@@ -457,7 +457,9 @@ pub fn request(socket: &Path, mut args: Vec<String>, device: Option<&str>, progr
                     shown = true;
                     match p["stage"].as_str() {
                         Some("centering") => eprint!("\rcentring: keep the sticks still ...  "),
-                        Some("installing") => eprint!("\ninstalling: do not unplug or switch off anything now ..."),
+                        Some("installing") => {
+                            eprint!("\ninstalling: do not unplug or switch off anything now, and press no button ...")
+                        }
                         Some(st) => eprint!("\r{st} ...  "),
                         None => {
                             eprint!("\r{} {}/{}   ", p["phase"].as_str().unwrap_or("working"), p["done"], p["total"])

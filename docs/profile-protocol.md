@@ -148,9 +148,10 @@ dongle and, over the dongle, a controller [V]. We use channel 5 only: the dongle
   second chip's image.
 - From `c4` on any restart may install the image, so there is no cancel any more. `07` is only sent when the record was
   read back and is right.
-- What the bootloader does then: it takes the record only with the mark, the right CRC and a size of 1 to 0x3EFFF, copies the bank, clears
-  the record, and flashes the controller's second chip if its version differs [V code]. It stays in the bootloader (USB id 2dc8:3208
-  for both devices) if no image is right, the controller also with LB and RB pressed at the start.
+- What the bootloader does then: it takes the record only with the mark, the right CRC and a size of 1 to 0x3EFFF,
+  copies the bank, clears the record, and flashes the controller's second chip if its version differs [V code]. It stays
+  in the bootloader (USB id 2dc8:3208 for both devices) if no image is right, the controller also with LB and RB pressed
+  at the start.
 - The tests use made-up images. With `EIGHTBITDO4LINUX_FIRMWARE_DIR` set to a directory with 8BitDo's four `.dat` files they
   also check and install those, on the simulated device; without it these tests say "skipped" and pass.
 - There are no functions for the commands that enter the bootloader or write to an absolute address.

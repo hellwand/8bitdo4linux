@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use eightbitdo_proto::commands::{self, Ack, Request};
 use eightbitdo_proto::firmware::{self, Target};
-use eightbitdo_proto::ultimate2::firmware_string;
+use eightbitdo_proto::ultimate2::{firmware_string, parse_status};
 use eightbitdo_proto::update::{self, FileError, Record, UpdateFile};
 use serde_json::{Value, json};
 
@@ -27,6 +27,9 @@ use super::{OpError, Sink, Transport};
 const TRIES: usize = 3;
 /// How long the device may take to install and to come back; the vendor's app needed 8 s for a controller.
 const RETURN_WAIT: Duration = Duration::from_secs(60);
+/// In percent, also with the cable: if that slips while the second chip is written, only the battery carries it to the
+/// end, and nothing repairs a chip that is half written. The bootloader does not check it. The number is our judgement.
+const BATTERY_MIN: u8 = 30;
 const LOOK_EVERY: Duration = Duration::from_millis(500);
 
 /// `firmware install`.
@@ -212,6 +215,15 @@ fn is_linked(t: &mut dyn Transport, node: &Node) -> Result<bool, Trouble> {
     commands::parse_linked(&ask(t, &commands::linked(), TRIES)?).ok_or(Trouble::NoReply)
 }
 
+/// `None`: enough for an update, or a dongle, which has none.
+fn low_battery(t: &mut dyn Transport, target: Target) -> Result<Option<u8>, Trouble> {
+    if target == Target::Dongle {
+        return Ok(None);
+    }
+    let status = parse_status(&ask(t, &commands::status(), TRIES)?).ok_or(Trouble::NoReply)?;
+    Ok(Some(status.battery_percent).filter(|p| *p < BATTERY_MIN))
+}
+
 struct Ready<'a> {
     file: &'a UpdateFile,
     node: Node,
@@ -324,6 +336,16 @@ impl Checks {
             let linked = is_linked(t, node)?;
             let text = if linked { "a controller is connected to the dongle: switch it off" } else { "it is off" };
             self.add("controller off", !linked, text);
+        } else {
+            let low = low_battery(t, target)?;
+            let text = match low {
+                None => format!("charged to {BATTERY_MIN} % or more"),
+                Some(p) => format!(
+                    "the battery is at {p} %: charge it to {BATTERY_MIN} % or more first, for it has to finish the update if \
+                     the cable slips"
+                ),
+            };
+            self.add("battery", low.is_none(), text);
         }
         let (version, pid) = read_head(t, target)?;
         let right = pid == target.pid();
@@ -556,6 +578,11 @@ fn update(bus: &mut dyn Bus, ready: Ready, gate: &Gate, sink: &mut Sink) -> End 
     match ask(&mut *t, &commands::attached_pid(), TRIES) {
         Ok(r) if commands::parse_attached_pid(&r) == Some(target.pid()) => {}
         Ok(_) => return stopped("another device answers".into()),
+        Err(e) => return stopped(e.to_string()),
+    }
+    match low_battery(&mut *t, target) {
+        Ok(None) => {}
+        Ok(Some(p)) => return stopped(format!("the battery is at {p} %, and it needs {BATTERY_MIN} %")),
         Err(e) => return stopped(e.to_string()),
     }
     if target == Target::Dongle {

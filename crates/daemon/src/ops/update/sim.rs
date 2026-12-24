@@ -75,6 +75,8 @@ pub struct Device {
     pub controller_linked: bool,
     /// A dongle without a controller, by its USB id.
     pub idle: bool,
+    /// In percent: the first answer, and all later ones.
+    pub battery: [u8; 2],
     second_chip: bool,
     on_usb: bool,
     /// The user puts a pulled cable back in soon.
@@ -146,6 +148,7 @@ impl Device {
             original: None,
             controller_linked: false,
             idle: target == Target::Dongle,
+            battery: [80; 2],
             second_chip: true,
             on_usb: true,
             is_plugged_in_again: false,
@@ -339,10 +342,14 @@ impl Device {
             a[..6].copy_from_slice(&[2, 4, 4, 0, p[2], p[3]]);
             match (p[2], p[3], self.target) {
                 (0x41, 0, Target::ControllerOnCable) => a[18] = 3,
+                (0x21, 1, Target::ControllerOnCable) => {
+                    a[18] = self.battery[0];
+                    self.battery[0] = self.battery[1];
+                }
                 (0x20, 1, Target::Dongle) => a[18] = u8::from(self.controller_linked),
                 other => panic!("not a command for this: {other:x?}"),
             }
-            if refused || !self.second_chip {
+            if refused || p[2] == 0x41 && !self.second_chip {
                 a[4] = 0xFF; // no answer to this
             }
             return a;

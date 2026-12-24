@@ -150,10 +150,10 @@ fn without_confirm_nothing_but_reading_happens() {
         let r = c.install(&Install { confirm: false, ..WANT }).unwrap();
         assert_eq!((&r["state"], &r["ready"]), (&json!("checked"), &json!(true)));
         let checks: Vec<_> = r["checks"].as_array().unwrap().iter().map(|c| c["check"].as_str().unwrap()).collect();
-        let all = ["file", "settings", "device", "controller off", "product", "no other update"];
-        let all = all.iter().chain(&["installed firmware", "version"]);
-        assert_eq!(checks, all.filter(|c| target == DONGLE || **c != "controller off").copied().collect::<Vec<_>>());
-        assert!(c.device.borrow().got.iter().all(|&(_, cmd)| matches!(cmd, 0x08 | 0x05 | 0xC3 | 0x20)));
+        let own = if target == DONGLE { "controller off" } else { "battery" };
+        let all = ["file", "settings", "device", own, "product", "no other update", "installed firmware", "version"];
+        assert_eq!(checks, all);
+        assert!(c.device.borrow().got.iter().all(|&(_, cmd)| matches!(cmd, 0x08 | 0x05 | 0xC3 | 0x20 | 0x21)));
         c.check("cancelled", "a dry run");
     }
 }
@@ -169,7 +169,7 @@ fn refused(c: &Case, file: Result<&UpdateFile, FileError>, unsaved: bool) -> Str
     assert_eq!(dry["ready"], false);
     let e = run(true).unwrap_err();
     assert_eq!(e.code, "update_refused");
-    assert!(c.device.borrow().got.iter().all(|&(_, cmd)| matches!(cmd, 0x08 | 0x05 | 0xC3 | 0x20)), "{}", e.msg);
+    assert!(c.device.borrow().got.iter().all(|&(_, cmd)| matches!(cmd, 0x08 | 0x05 | 0xC3 | 0x20 | 0x21)), "{}", e.msg);
     assert!(!dry["target"].is_null() || c.device.borrow().got.is_empty(), "no device before the file is fine");
     e.msg
 }
@@ -192,6 +192,10 @@ fn everything_that_is_not_right_is_refused_before_the_first_write() {
     let c = &Case::new(DONGLE);
     (c.device.borrow_mut().idle, c.device.borrow_mut().controller_linked) = (false, true);
     says(c, Ok(&c.file), false, "switch it off");
+
+    let c = &Case::new(CABLE);
+    c.device.borrow_mut().battery = [29; 2];
+    says(c, Ok(&c.file), false, "the battery is at 29 %");
 
     let c = &mut Case::new(CABLE);
     c.device.borrow_mut().original = None;
@@ -291,7 +295,10 @@ fn every_fault(make: impl Fn() -> Case + Sync) -> BTreeMap<String, usize> {
                         assert_eq!(says, "installed", "{what}");
                     }
                     if n < record && !small {
-                        let harmless = matches!(fault, Fault::BadWrite { .. }) && says == "installed";
+                        // Channel 4 (the battery) knows no refusal: that is only one more reply that is missing.
+                        let no_refusal = fault == Fault::Refused && c.device.borrow().got[n].0 == 4;
+                        let harmless = no_refusal || matches!(fault, Fault::BadWrite { .. });
+                        let harmless = harmless && says == "installed";
                         assert!(harmless || matches!(says.as_str(), "stopped" | "update_refused"), "{what}: {says}");
                     }
                     c.check(&says, &what);
@@ -450,6 +457,17 @@ fn a_device_that_stays_in_the_bootloader_is_told_the_way_out() {
         assert!(text.contains(part), "{part}: {text}");
     }
     c.check("bootloader", "LB and RB at the restart");
+}
+
+/// If the cable slips while the second chip is written, only the battery is left, and nothing repairs that chip.
+#[test]
+fn the_battery_is_looked_at_again_before_there_is_no_way_back() {
+    let mut c = Case::new(CABLE).nearly_staged();
+    c.device.borrow_mut().battery = [30, 29];
+    assert_eq!(c.state(), "stopped");
+    assert!(c.device.borrow().got.iter().all(|g| g.1 != 0xC4));
+    c.device.borrow_mut().battery = [30; 2];
+    assert_eq!(c.state(), "installed");
 }
 
 /// The restart without a record would only be a restart, but nobody knows what a wrong record does.

@@ -183,7 +183,8 @@ too.
 `firmware install <file>` takes an unmodified `.dat` file of 8BitDo: controller 1.09 or 1.10, dongle 1.04 or 1.06. Any
 other file is refused. It does not download anything. Without `--confirm` it only checks everything and shows the result.
 
-- Controller: connect it with the USB cable. It is never updated over the dongle.
+- Controller: connect it with the USB cable. It is never updated over the dongle. Its battery needs 30 % or more: if the
+  cable slips while the chip for sticks, triggers and lights is written, only the battery can finish that.
 - Dongle: plug it in and leave the controller switched off.
 - Make a backup of your profiles, save settings that you are only trying, and close other programs that talk to the controller,
   like Steam or 8BitDo's page. The computer must not go to sleep.
@@ -192,9 +193,10 @@ other file is refused. It does not download anything. Without `--confirm` it onl
 
 The new firmware goes into a free part of the memory while the old one runs, and is read back completely. Until then
 Ctrl-C, a pulled cable or a crash leave the old firmware as it is, and the next try goes on from there. When
-"installing" shows up, nothing can stop it any more: leave everything connected until the result is there. The
-device gets a minute to come back. At the end the firmware that runs is compared with the file. If something went wrong, the message says
-what state the device is in and what to do. If there is no message, look with `firmware --compare`.
+"installing" shows up, nothing can stop it any more: leave everything connected and press nothing on the controller
+until the result is there. The device gets a minute to come back. At the end the firmware that runs is compared with the
+file. If something went wrong, the message says what state the device is in and what to do. If there is no message, look
+with `firmware --compare`.
 
 ## Desktop app
 

@@ -137,9 +137,10 @@ Flags:
  "checks":[{"check":"file","ok":true,"text":"8BitDo's original firmware 1.06 for the dongle"}]}
 ```
 
-Checks, in this order: `file`, `settings` (nothing unsaved, also not of a controller that is away), `device` (exactly one is
-connected: the controller with the cable, or the dongle; and nothing is in its bootloader), `controller off` (dongle only), `product` (the id in the running
-firmware), `no other update`, `installed firmware` (is it original), `version`. A failed `file`, `device` or `product`
+Checks, in this order: `file`, `settings` (nothing unsaved, also not of a controller that is away), `device` (exactly
+one is connected: the controller with the cable, or the dongle; and nothing is in its bootloader), `controller off`
+(dongle only) or `battery` (controller only: at least 30 %), `product` (the id in the running firmware), `no other
+update`, `installed firmware` (is it original), `version`. A failed `file`, `device` or `product`
 ends the list; `reading` with `"ok":false` is added if the device stops answering. `target`, `from` and `to` are `null` if
 they are not known. With `--confirm` a failed check is an error, `update_refused`, with the texts of all failed ones.
 
