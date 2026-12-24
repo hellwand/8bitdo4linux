@@ -23,7 +23,7 @@ Configure 8BitDo controllers on Linux, without the vendor's Windows software. Fi
 
 Unofficial: 8BitDo is a trademark of its owner; this project is not affiliated with it. The protocol
 comes from our own reverse engineering; writes are read back and verified, and the firmware's factory
-and bootloader commands are never sent.
+commands and the one that starts the bootloader are never sent.
 
 ![The Buttons page in a dark theme: the controller picture and the list of buttons, each with its own dropdown](docs/screenshots/buttons-dark.png)
 
@@ -124,6 +124,7 @@ Everyone else gets one `access_denied` error line.
 8bitdo4linux firmware --compare    # is it 8BitDo's original firmware? (only reads; see "Firmware")
 8bitdo4linux firmware install file.dat              # checks whether this 8BitDo firmware could be installed, changes nothing
 8bitdo4linux firmware install file.dat --confirm    # installs it, see "Installing firmware"
+8bitdo4linux firmware recover [file.dat] [--confirm]   # for a controller that does not start any more, see "Repairing a controller"
 8bitdo4linux reset [--yes]         # all profiles, macros, motion and lighting; NOT the stick calibration
 8bitdo4linux backup all.json       # all profiles with their macros, the active one and the LED effect; never replaces a file
 8bitdo4linux restore all.json      # shows what would be replaced (as does --dry-run); --confirm writes it
@@ -198,11 +199,31 @@ until the result is there. The device gets a minute to come back. At the end the
 file. If something went wrong, the message says what state the device is in and what to do. If there is no message, look
 with `firmware --compare`.
 
-If the controller does not start any more after that: unplug the cable and the dongle, hold Home for about 12 seconds, then hold
-LB and RB while you plug the cable in. It shows up as "8BitDo Boot", and 8BitDo's own software can install the firmware. We
-tried LB and RB with a working controller, but not the rest. For the dongle no such way is known.
+If the controller does not start any more after that, see the next part. For the dongle no such way is known.
 
 If the message says that the firmware is damaged, do not switch the device off, and install the file again at once.
+
+### Repairing a controller
+
+**`firmware recover` was not tried on a device yet**, only on a simulated one. We tried how to get a controller into its
+bootloader and out of it, but we have not written anything there. 8BitDo's own software can install the firmware too.
+
+1. Unplug the cable and the dongle, and hold Home for about 12 seconds, so that the controller is really off.
+2. Hold LB and RB while you plug the cable in, then let go. The controller shows up as "8BitDo Boot" (USB id 2dc8:3208).
+3. `8bitdo4linux firmware recover file.dat` looks at it and changes nothing. The file is the same as for `firmware install`:
+   an unmodified `.dat` file of 8BitDo for the controller.
+4. The same with `--confirm` installs the file. Leave the cable in and press nothing on the controller until the result is there.
+
+The new firmware goes into the free part of the memory first and is read back completely, and only then the controller is told to
+install it. What was installed before is not touched by this command. If anything goes wrong on the way, do the same steps again.
+Until then do not start the controller without LB and RB: a damaged one may look dead for hours, and only step 1 ends that.
+
+- The battery cannot be checked in the bootloader. Charge the controller before, if you can.
+- Without a file the command looks whether the installed firmware is an original of 8BitDo and whether an update is waiting.
+  With `--confirm` it then starts the controller again, but only if the firmware is an original and nothing waits.
+- If only the sticks, the triggers and the lights do not work, install the *other* version first and then the one that you
+  want. Their chip is only written if the version changes.
+- A dongle has the same USB id there. The command recognizes it and changes nothing in it.
 
 ## Desktop app
 

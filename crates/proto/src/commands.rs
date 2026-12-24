@@ -45,6 +45,8 @@ pub enum Ack {
     /// Reply `02 05 <status u16>` with the header of the request in it (firmware channels). A late reply to
     /// another request has another header.
     Flash { header: [u8; 14] },
+    /// The same from the bootloader (see [`crate::update::boot`]): `00 05 <status u16>`.
+    Boot { header: [u8; 14] },
     /// The odd answer to `81 05 00 21 01`: `02 22 <fw> ..`.
     ColourVersion,
 }
@@ -70,6 +72,7 @@ impl Ack {
             }
             Ack::Dongle { cmd } => reply.len() >= 5 && reply[0] == IN_ID && reply[1] == CH_DONGLE && reply[4] == cmd,
             Ack::Flash { header } => reply.len() >= 18 && reply[..2] == [IN_ID, CH_DONGLE] && reply[4..18] == header,
+            Ack::Boot { header } => reply.len() == REPORT_LEN && reply[..2] == [0, CH_DONGLE] && reply[4..18] == header,
             Ack::ColourVersion => reply.len() >= 2 && reply[0] == IN_ID && reply[1] == 0x22,
         }
     }

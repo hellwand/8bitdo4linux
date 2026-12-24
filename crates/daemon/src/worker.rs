@@ -32,7 +32,7 @@ use crate::hidraw::{self, HidrawInfo};
 use crate::hub::Hub;
 use crate::model::{self, Model, Reading};
 use crate::ops::update::{self, Bus, Gate, Install};
-use crate::ops::{self, HidrawTransport, Op, OpError, Outcome, Reached, Traced, Transport};
+use crate::ops::{self, BootTransport, HidrawTransport, Op, OpError, Outcome, Reached, Traced, Transport};
 use crate::smooth::median;
 use crate::state::{CalibrationState, Connection, DeviceState, Mode, PROTOCOL, ProfilesSummary, State};
 use crate::uhid::UhidBattery;
@@ -41,7 +41,7 @@ use eightbitdo_proto::dinput;
 use eightbitdo_proto::firmware::Target;
 use eightbitdo_proto::profile::{Config, GamepadMode, Rumble};
 use eightbitdo_proto::ultimate2;
-use eightbitdo_proto::update::UpdateFile;
+use eightbitdo_proto::update::{UpdateFile, boot};
 
 /// Reads per sample, spacing between them, and spacing between samples.
 const READS_PER_SAMPLE: usize = 3;
@@ -146,7 +146,7 @@ pub struct OpJob {
 pub struct Handle {
     tx: Sender<Job>,
     wake: UnixStream,
-    /// A client starts it before it submits [`Op::FirmwareInstall`]; the worker ends it. It is here because a
+    /// A client starts it before it submits an [`Op::is_update`]; the worker ends it. It is here because a
     /// cancel cannot be a job: the worker is busy with the update.
     pub update: Arc<Gate>,
 }
@@ -834,7 +834,8 @@ impl Bus for Usb {
             self.held.push(node.sysdev.clone());
         }
         let file = hidraw::open(&node.path, &node.sysdev).map_err(|e| format!("open {}: {e}", node.path.display()))?;
-        Ok(Box::new(HidrawTransport(file)))
+        let t = HidrawTransport(file);
+        Ok(if node.kind == update::Kind::Bootloader { Box::new(BootTransport(t)) } else { Box::new(t) })
     }
     fn pause(&mut self, time: Duration) {
         std::thread::sleep(time);
@@ -1015,15 +1016,15 @@ impl Worker {
     }
 
     fn run_job(&mut self, mut job: OpJob) {
-        let updates = matches!(job.op, Op::FirmwareInstall(_));
+        let updates = job.op.is_update();
         if job.abandoned.load(Ordering::Relaxed) {
             if updates {
                 self.update.end();
             }
             return;
         }
-        let r = if let Op::FirmwareInstall(want) = &job.op {
-            let r = self.install_firmware(want, &mut *job.progress);
+        let r = if updates {
+            let r = self.update_firmware(&job.op, &mut *job.progress);
             self.update.end();
             r
         } else {
@@ -1039,12 +1040,22 @@ impl Worker {
         let _ = job.done.send(r);
     }
 
-    fn install_firmware(&mut self, want: &Install, sink: &mut ops::Sink) -> Result<serde_json::Value, OpError> {
+    fn update_firmware(&mut self, op: &Op, sink: &mut ops::Sink) -> Result<serde_json::Value, OpError> {
         // What is there now, with its input nodes held.
         self.rescan_at = Some(Instant::now());
         self.rescan_if_due();
         let held = self.devs.values().filter(|d| d.held).map(|d| d.sysdev.clone()).collect();
-        let r = self.install_on(&mut Usb { held, start: Instant::now() }, want, sink);
+        let bus = &mut Usb { held, start: Instant::now() };
+        let r = match op {
+            Op::FirmwareInstall(want) => self.install_on(bus, want, sink),
+            // Nothing is sent to other devices: it is refused if there are any.
+            Op::FirmwareRecover(want) => {
+                let file = want.file.as_deref().map(UpdateFile::parse);
+                let file = file.as_ref().map(|f| f.as_ref().map_err(|e| *e));
+                update::recover(bus, file, want.confirm, &boot::originals(), &self.update, sink)
+            }
+            _ => Err(OpError::bad_args("not an update")),
+        };
         self.rescan_at = Some(Instant::now());
         r
     }
@@ -2625,6 +2636,7 @@ mod tests {
         };
         assert_eq!(kind(3, 0x2dc8, 0x310b, config), Some(update::Kind::Config));
         assert_eq!(kind(3, 0x2dc8, 0x6013, idle), Some(update::Kind::Idle));
+        assert_eq!(kind(3, 0x2dc8, 0x3208, idle), Some(update::Kind::Bootloader));
         let others = [
             (3, 0x2dc8, 0x310b, idle),
             (3, 0x2dc8, 0x6013, config),

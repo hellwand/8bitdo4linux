@@ -39,7 +39,7 @@ const STATES: [&str; 9] = [
 ];
 
 /// A made-up file and what the check makes of it. Kept, because the check takes longer than an update here.
-fn made_up(target: Target, version: u16) -> (Arc<Vec<u8>>, Arc<UpdateFile>) {
+pub(super) fn made_up(target: Target, version: u16) -> (Arc<Vec<u8>>, Arc<UpdateFile>) {
     type Made = (Arc<Vec<u8>>, Arc<UpdateFile>);
     static MADE: Mutex<BTreeMap<(u16, u16), Made>> = Mutex::new(BTreeMap::new());
     let make = || {

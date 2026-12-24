@@ -119,6 +119,7 @@ Tried on a controller (1.10 to 1.09 and back), not on a dongle yet.
 | args | result |
 |---|---|
 | `["firmware","install","<file as hex>"]`, optional flags | the checks, or how the update ended (below) |
+| `["firmware","recover"]`, then optional `"<file as hex>"`, then optional `"--confirm"` | the same for a controller in its bootloader, see "Repairing a controller" |
 | `["firmware","cancel"]` | `{"cancelled":true}`. `false`: nothing is running, or it is too late |
 
 `install` takes the content of 8BitDo's `.dat` file as hex digits. The daemon never opens a path that a client names. The file
@@ -171,6 +172,36 @@ from any connection, closing the connection that sent `install`, and stopping th
 - If the daemon is killed after the install command and before the restart, the next restart of the device installs the
   firmware. A new daemon does not go on with an update by itself.
 - The packets: [profile-protocol.md](profile-protocol.md), "Installing firmware".
+
+### Repairing a controller
+
+`firmware recover` is for a controller that is in its bootloader (USB id 2dc8:3208; hold LB and RB while the cable is plugged
+in). Not tried on a device yet. The file, the events, the cancel, `--device` and `device_busy` are as for `install`. The
+dongle has the same USB id there and is refused after one question that changes nothing.
+
+Checks, in this order: `file` (if there is one; it has to be for the controller), `device` (exactly one is in its bootloader,
+and no other controller is connected), `product`, `no other update`, `installed firmware`. The last two are always `"ok":true`
+with a file, which replaces both. A failed `file`, `device` or `product` ends the list, and so does `reading`. `from` is the
+installed version if it is a known original, else `null`. `to` is `null` without a file. With `--confirm` a failed check
+is `update_refused`.
+
+- With a file: the update from before is erased, the file goes into the bank for updates and is read back, and only then the
+  controller is told to install it. The running bank is never written by the daemon. After `installing` it cannot be cancelled.
+- Without a file and with `--confirm`: the controller leaves the bootloader. Refused if the installed firmware is not a
+  known original or an update is waiting.
+
+The states are those of `install`, with these differences:
+
+| state | |
+|---|---|
+| `left` | without a file: the controller is back with the firmware that was read before. A success, like `installed` |
+| `left_incomplete` | the same, but its second chip (sticks, triggers, lights) does not answer |
+| `cancelled`, `stopped` | nothing was installed, and the firmware in the controller is unchanged, which may be a damaged one |
+| `unclear` | the new firmware is in the controller, but it is not known whether it will be installed. Without a file: a controller is back, but with another firmware |
+| `bootloader` | it is in its bootloader again or still; with a file the update may wait in it |
+
+After every end the same command can be sent again; if the controller is gone, it has to be brought into the bootloader
+again first. `text` says so.
 
 ### Settings without a commit
 

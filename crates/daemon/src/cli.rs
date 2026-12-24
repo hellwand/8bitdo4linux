@@ -153,7 +153,7 @@ pub enum CalibrateCmd {
 #[command(args_conflicts_with_subcommands = true)]
 pub struct FirmwareArgs {
     #[command(subcommand)]
-    install: Option<FirmwareCmd>,
+    cmd: Option<FirmwareCmd>,
     /// Compare the running firmware with 8BitDo's of the same version (only reads, 1-2 seconds)
     #[arg(long)]
     compare: bool,
@@ -182,6 +182,21 @@ pub enum FirmwareCmd {
         /// Also if the installed firmware is not a known original of 8BitDo
         #[arg(long)]
         allow_modified: bool,
+        /// Print the daemon's JSON result unchanged
+        #[arg(long)]
+        json: bool,
+    },
+    /// Look at a controller that is in its bootloader ("8BitDo Boot"), and with --confirm bring it out of there
+    ///
+    /// With a file it installs that original 8BitDo firmware (.dat). Without one it only leaves the bootloader, if the
+    /// firmware in the controller is an original and no update is waiting. To get there: unplug the cable and the
+    /// dongle, hold Home for about 12 seconds, then hold LB and RB while you plug the cable in. After an interruption
+    /// do the same and run the command again. For a controller only. Not tried on a device yet.
+    Recover {
+        file: Option<PathBuf>,
+        /// Do it
+        #[arg(long)]
+        confirm: bool,
         /// Print the daemon's JSON result unchanged
         #[arg(long)]
         json: bool,
@@ -320,41 +335,64 @@ fn render_saved(v: &Value) {
     println!("calibration saved ({})", t(&v["target"]));
 }
 
-fn install(socket: &Path, cmd: FirmwareCmd) -> Result<(), String> {
-    let FirmwareCmd::Install { file, confirm, allow_same_or_older, allow_modified, json, .. } = cmd;
+/// Reads a firmware file and gives it as hex.
+fn firmware_file(file: &Path) -> Result<String, String> {
     let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", file.display());
     // Not a file of any size: it goes to the daemon in one line.
     let mut bytes = Vec::new();
-    let opened = std::fs::File::open(&file).map_err(|e| failed(&e))?;
+    let opened = std::fs::File::open(file).map_err(|e| failed(&e))?;
     opened.take(UpdateFile::MAX_LEN as u64 + 1).read_to_end(&mut bytes).map_err(|e| failed(&e))?;
     // The daemon checks it again.
     UpdateFile::parse(&bytes).map_err(|e| failed(&e))?;
-    let mut args = vec![s("firmware"), s("install"), hex::encode(bytes)];
-    let flags =
-        [(confirm, "--confirm"), (allow_same_or_older, "--allow-same-or-older"), (allow_modified, "--allow-modified")];
-    args.extend(flags.iter().filter(|(on, _)| *on).map(|(_, flag)| s(flag)));
+    Ok(hex::encode(bytes))
+}
+
+fn update(socket: &Path, cmd: FirmwareCmd) -> Result<(), String> {
+    let (args, confirm, json, note, hint) = match cmd {
+        FirmwareCmd::Install { file, confirm, allow_same_or_older, allow_modified, json, .. } => {
+            let mut args = vec![s("firmware"), s("install"), firmware_file(&file)?];
+            let flags = [
+                (confirm, "--confirm"),
+                (allow_same_or_older, "--allow-same-or-older"),
+                (allow_modified, "--allow-modified"),
+            ];
+            args.extend(flags.iter().filter(|(on, _)| *on).map(|(_, flag)| s(flag)));
+            let note = "This takes about half a minute, at most some minutes. Do not unplug anything and close other programs that use the controller.\n\
+                        Until \"installing\" shows up, Ctrl-C stops it and the old firmware stays. After that nothing can stop it.";
+            let hint = "Add --confirm to install it. Make a backup of your profiles before: 8bitdo4linux backup <file>";
+            (args, confirm, json, note, hint)
+        }
+        FirmwareCmd::Recover { file, confirm, json } => {
+            let mut args = vec![s("firmware"), s("recover")];
+            args.extend(file.as_deref().map(firmware_file).transpose()?);
+            args.extend(confirm.then(|| s("--confirm")));
+            let note = "Let go of LB and RB now. This may take some minutes. Leave the cable in and press nothing on the controller.";
+            let hint = match file {
+                Some(_) => "Add --confirm to install it",
+                None => "Add --confirm to leave the bootloader and start this firmware",
+            };
+            (args, confirm, json, note, hint)
+        }
+    };
     if confirm && !json {
-        eprintln!(
-            "This takes about half a minute, at most some minutes. Do not unplug anything and close other programs that use the controller.\n\
-             Until \"installing\" shows up, Ctrl-C stops it and the old firmware stays. After that nothing can stop it."
-        );
+        eprintln!("{note}");
     }
     let v = request(socket, args, None, !json)?;
     if json {
         println!("{v}");
     } else {
-        print!("{}", install_text(&v));
+        print!("{}", update_text(&v, hint));
     }
     match v["state"].as_str() {
-        Some("installed") => Ok(()),
+        Some("installed" | "left") => Ok(()),
         Some("checked") if v["ready"] == true => Ok(()),
-        Some("checked") => Err("not ready for the update".into()),
-        _ => Err("the update was not completed".into()),
+        Some("checked") => Err("not possible like this".into()),
+        _ => Err("it was not completed".into()),
     }
 }
 
-/// The checks of a dry run, or how an update ended.
-fn install_text(v: &Value) -> String {
+/// The checks of a dry run, with `hint` if all is fine, or how it ended.
+fn update_text(v: &Value, hint: &str) -> String {
     let text = t(&v["text"]);
     if v["state"] != "checked" {
         return format!("{text}\n");
@@ -365,14 +403,14 @@ fn install_text(v: &Value) -> String {
     }
     out += &format!("{text}\n");
     if v["ready"] == true {
-        out += "Add --confirm to install it. Make a backup of your profiles before: 8bitdo4linux backup <file>\n";
+        out += &format!("{hint}\n");
     }
     out
 }
 
 pub fn firmware(socket: &Path, a: FirmwareArgs) -> Result<(), String> {
-    if let Some(cmd) = a.install {
-        return install(socket, cmd);
+    if let Some(cmd) = a.cmd {
+        return update(socket, cmd);
     }
     let mut args = vec![s("firmware")];
     if a.compare {
@@ -626,12 +664,12 @@ mod tests {
         let mut v = json!({"state": "checked", "ready": false, "text": "not possible; nothing was changed", "checks": [
             {"check": "file", "ok": true, "text": "fine"}, {"check": "version", "ok": false, "text": "older"},
         ]});
-        let text = install_text(&v);
+        let text = update_text(&v, "Add --confirm");
         assert_eq!(text, "ok      file: fine\nPROBLEM version: older\nnot possible; nothing was changed\n");
         v["ready"] = json!(true);
-        assert!(install_text(&v).contains("--confirm"));
+        assert!(update_text(&v, "Add --confirm").contains("--confirm"));
         let ended = json!({"state": "stopped", "text": "nothing was installed"});
-        assert_eq!(install_text(&ended), "nothing was installed\n");
+        assert_eq!(update_text(&ended, "Add --confirm"), "nothing was installed\n");
     }
 
     #[test]

@@ -154,7 +154,37 @@ dongle and, over the dongle, a controller [V]. We use channel 5 only: the dongle
   at the start.
 - The tests use made-up images. With `EIGHTBITDO4LINUX_FIRMWARE_DIR` set to a directory with 8BitDo's four `.dat` files they
   also check and install those, on the simulated device; without it these tests say "skipped" and pass.
-- There are no functions for the commands that enter the bootloader or write to an absolute address.
+- There are no functions for the commands of the running firmware that enter the bootloader or write to an absolute address.
+
+## Repairing a controller from its bootloader
+
+For `firmware recover`, module `update::boot`. **Not tried on a device yet**, but for `product`, `leave` and the reading, which a
+controller answered [V]. The rest is from the code of the controller's bootloader [V code]. The dongle has the same
+USB id, 2dc8:3208, and other addresses, so `product` is asked first.
+
+HID with 64 bytes and **no report id** (hidraw wants a 0 in front). The layout is the one of `81 05`, one byte earlier. The reply is
+`00 05 <status u16> <cmd u16>`, then length, CRC, total and address of the request from byte 6 on, and the data from byte 18.
+
+| function | wire (`05 <cmd>`, len at 5, CRC at 7, total at 9, address at 13, data from 17) | |
+|---|---|---|
+| `product` | `08` | 0x6012 for the controller, 0x6013 for the dongle; len = total = 2 in the reply |
+| `read_record`, `read_running`, `Part::reads` | `05`, len <= 46, address | reads flash |
+| `Part::erase` | `04`, total = 0x1000, address | erases one sector: `total` is the number of bytes. len = total = 0 in the reply |
+| `Part::writes` | `03`, len <= 46, address, data | writes; status 1 if the CRC is wrong |
+| `leave` | `07` | restarts at once. The write often ends with EPROTO and without a reply [V] |
+
+- Addresses are absolute, and the bootloader protects only itself. So `change` is the only maker of packets that erase or write,
+  and it makes them only for the record (0x31000) and for the image in the bank for updates (0x32000 to 0x557FF). It also answers
+  status 0 to what it leaves out, so everything is read back.
+- The order: erase the record and read it back, or a waiting update could be installed over the repair. Erase the first
+  block of the bank, write the bank from its last block to the first, read all of it. Write the record that `c4` would write, read it back. `leave`. The
+  bootloader then does the same as after a normal update, and repeats its copy after a power loss.
+- Without a record a power loss is not repaired by itself. If the first sector of the running bank is empty, the bootloader reads for
+  hours and does not show up on USB. If the running image is damaged and the image in the other bank is right, it starts the
+  damaged one. LB and RB at the start come before all of that. While the bank is filled its first block is missing,
+  so it is not right.
+- The second chip is written at the next start, and only if its version differs.
+- Not used: `02`, and the special addresses for the version and the serial number.
 
 ## Transaction plans (`plan`)
 

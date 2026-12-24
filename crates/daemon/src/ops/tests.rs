@@ -973,6 +973,15 @@ fn firmware_parse_shapes() {
     assert_eq!(install(&["--confirm"]), (true, false, false));
     assert_eq!(install(&["--allow-modified", "--confirm"]), (true, false, true));
     assert_eq!(install(&["--allow-same-or-older"]), (false, true, false));
+    let recover = |rest: &[&str]| match parse(&args(&[&["firmware", "recover"], rest].concat())) {
+        Ok(Some(op @ Op::FirmwareRecover(_))) if op.is_update() => op,
+        other => panic!("{other:?}"),
+    };
+    let want = |file, confirm| Op::FirmwareRecover(update::Recover { file, confirm });
+    assert_eq!(recover(&[]), want(None, false));
+    assert_eq!(recover(&["--confirm"]), want(None, true));
+    assert_eq!(recover(&["00ff"]), want(Some(vec![0, 0xFF]), false));
+    assert_eq!(recover(&["00ff", "--confirm"]), want(Some(vec![0, 0xFF]), true));
     let large = "00".repeat(UpdateFile::MAX_LEN + 1);
     for bad in [
         vec!["firmware", "update"],
@@ -981,9 +990,25 @@ fn firmware_parse_shapes() {
         vec!["firmware", "install", "/etc/passwd"],
         vec!["firmware", "install", &large],
         vec!["firmware", "install", "00", "--force"],
+        vec!["firmware", "recover", "--force"],
+        vec!["firmware", "recover", "/etc/passwd"],
+        vec!["firmware", "recover", "--confirm", "00"],
+        vec!["firmware", "recover", "00", "00", "--confirm"],
     ] {
         assert_eq!(parse(&args(&bad)).unwrap_err().code, "bad_args", "{bad:?}");
     }
+}
+
+/// The bootloader has no report ids. Without the 0 in front the kernel would take the first byte for one.
+#[test]
+fn a_packet_for_the_bootloader_gets_a_zero_in_front() {
+    let (ours, mut theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+    let mut t = BootTransport(HidrawTransport(File::from(std::os::fd::OwnedFd::from(ours))));
+    let report = eightbitdo_proto::update::boot::leave().report;
+    t.send(&report).unwrap();
+    let mut got = [0xEE; 100];
+    let n = io::Read::read(&mut theirs, &mut got).unwrap();
+    assert!(n == 65 && got[0] == 0 && got[1..65] == report);
 }
 
 #[test]

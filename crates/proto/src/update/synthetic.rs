@@ -18,6 +18,7 @@ pub fn file(pid: u16, version: u16, seed: u32) -> Vec<u8> {
     noise(0..main, &mut image);
     image[2..4].copy_from_slice(&version.to_le_bytes());
     image[8..12].copy_from_slice(b"KNLT");
+    image[12..14].copy_from_slice(&0x504u16.to_le_bytes()); // the size of the code for the RAM, in 16 bytes
     put(0x18, main as u32, &mut image);
     image[0x1C..0x1E].copy_from_slice(&pid.to_le_bytes());
     image[0x1E..0x20].copy_from_slice(&[1, 0]);

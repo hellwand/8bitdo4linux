@@ -7,7 +7,8 @@
 //! No builder takes an address from outside. The packets that erase and write come out of the block loop in
 //! [`UpdateFile::parse`] and go through [`in_bank`], which has none for a place outside of the image: behind it are
 //! the macros, the pairings and the profiles of the controller, and the factory calibration of the dongle.
-//! The commands for the bootloader and for absolute addresses do not exist here.
+//! The commands that enter the bootloader or write to absolute addresses do not exist here. What a controller needs
+//! that is in its bootloader already is in [`boot`].
 //!
 //! Only channel 5: the dongle, or the controller on the cable, never the controller over the radio.
 //! Labels: **[V code]** from the code of controller 1.09/1.10 and dongle 1.04/1.06, **[V]** also captured from an
@@ -22,6 +23,7 @@ use crate::firmware::{
 };
 use crate::frame::Header;
 
+pub mod boot;
 #[cfg(test)]
 mod synthetic;
 
@@ -29,10 +31,20 @@ mod synthetic;
 const TIMEOUT_MS: u32 = 3000;
 const HEADER_LEN: usize = 28;
 
+macro_rules! enter {
+    () => {
+        "unplug the cable and the dongle, hold Home for about 12 seconds, then hold LB and RB while you plug the cable in"
+    };
+}
+/// How a controller gets into its bootloader.
+pub const ENTER: &str = enter!();
 /// For the user of a controller that does not come back. Nothing like it is known for the dongle.
-pub const RESCUE: &str = "If the controller does not start any more: unplug the cable and the dongle, hold Home for about \
-                          12 seconds, then hold LB and RB while you plug the cable in. It shows up as \"8BitDo Boot\", and \
-                          8BitDo's own software can install the firmware. We tried LB and RB, but not the rest.";
+pub const RESCUE: &str = concat!(
+    "If the controller does not start any more: ",
+    enter!(),
+    ". It shows up as \"8BitDo Boot\". Then the command \"8bitdo4linux firmware recover <file>\" can install 8BitDo's .dat \
+     file again, or 8BitDo's own software can. We tried LB and RB, but neither of these two."
+);
 
 /// A file that may be installed.
 pub struct Known {
@@ -106,6 +118,7 @@ pub struct UpdateBlock {
 pub struct UpdateFile {
     target: Target,
     version: u16,
+    image: Vec<u8>,
     blocks: Vec<UpdateBlock>,
 }
 
@@ -126,7 +139,7 @@ impl UpdateFile {
         let blocks = (0..).step_by(BLOCK as usize).zip(image.chunks(BLOCK as usize));
         let blocks = blocks.map(|(offset, data)| block(known.target, offset, data)).collect::<Option<_>>();
         let blocks = blocks.ok_or(FileError::Invalid("it does not fit"))?;
-        Ok(UpdateFile { target: known.target, version: known.version, blocks })
+        Ok(UpdateFile { target: known.target, version: known.version, image: image.to_vec(), blocks })
     }
 
     /// Never [`Target::ControllerOverDongle`].
@@ -296,6 +309,23 @@ impl Record {
         (bytes.len() == RECORD_LEN as usize).then_some(Record(bytes))
     }
 
+    /// What `c4` would write for `file`.
+    fn of(file: &UpdateFile) -> Record {
+        let mut r = vec![0; RECORD_LEN as usize];
+        let fields = [
+            (0x0C, u32::from(file.version)),
+            (0x18, WAITING),
+            (0x1C, file.target.checksum_base()),
+            (0x20, file.target.image_len()),
+        ];
+        for (at, v) in fields {
+            r[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        let crc = u32::from(crc16_modbus(&r[..0x30]));
+        r[0x30..].copy_from_slice(&crc.to_le_bytes());
+        Record(r)
+    }
+
     fn word(&self, at: usize) -> u32 {
         u32::from_le_bytes([self.0[at], self.0[at + 1], self.0[at + 2], self.0[at + 3]])
     }
@@ -408,7 +438,7 @@ mod tests {
             assert!(r.report[want.len()..].iter().all(|&b| b == 0), "nothing behind it");
             assert_eq!(r.timeout_ms, 3000);
         };
-        let file = UpdateFile { target: DONGLE, version: 106, blocks: vec![] };
+        let file = UpdateFile { target: DONGLE, version: 106, image: vec![], blocks: vec![] };
         starts(
             file.install(),
             &[0x81, 5, 0xC4, 0, 0, 0, 8, 0, 0x22, 0x1A, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0x9E, 0, 0, 0x6A],
@@ -536,6 +566,7 @@ mod tests {
             let parse = |r: &[u8]| Record::parse([&r[..46], &r[46..]]).unwrap();
             let right = record(target, 110);
             assert!(parse(&right).installs(&file));
+            assert_eq!(Record::of(&file), parse(&right));
             for bit in 0..right.len() * 8 {
                 let mut r = right.clone();
                 r[bit / 8] ^= 1 << (bit % 8);

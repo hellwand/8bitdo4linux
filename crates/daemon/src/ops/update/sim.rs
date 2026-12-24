@@ -1,8 +1,9 @@
 //! A controller on the cable or a dongle, as far as an update needs it: flash, the commands with the behaviour that
 //! the firmware's code has (also its silent omissions), a restart, and everything that can go wrong on the way.
 //!
-//! The restart is modelled on the code of the two bootloaders: it copies the bank if the record is valid, the first
-//! sector last, and only then clears the record. None of it was tried on a device yet.
+//! The start and the bootloader of the controller are modelled on the code of the two bootloaders: a copy with a valid
+//! record is repeated after a power loss, one without is not, an empty first sector ends in reading for hours, and a
+//! damaged image can be started. The normal way was seen on a controller, the traps were not.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
@@ -14,7 +15,6 @@ use std::time::Duration;
 use eightbitdo_proto::crc16_modbus;
 use eightbitdo_proto::firmware::{self, Target};
 
-use super::synthetic::crc32;
 use super::*;
 
 const BANK_A: usize = 0x5000;
@@ -77,7 +77,7 @@ pub struct Device {
     pub idle: bool,
     /// In percent: the first answer, and all later ones.
     pub battery: [u8; 2],
-    second_chip: bool,
+    pub second_chip: bool,
     on_usb: bool,
     /// The user puts a pulled cable back in soon.
     pub is_plugged_in_again: bool,
@@ -90,9 +90,13 @@ pub struct Device {
     pub second_chip_dies: bool,
     /// In the bootloader: it finds nothing to start, or was told to stay there.
     pub bootloader: bool,
+    /// It reads flash for hours, and only a power loss ends that.
+    pub hangs: bool,
     /// LB and RB are pressed at the next restart: it stays in the bootloader and does not look at the record.
     pub buttons_are_pressed: bool,
     pub ignores_install: bool,
+    /// The bootloader erases nothing, and says that all is well.
+    pub ignores_erase: bool,
     pub ignores_restart: bool,
     /// The bootloader does not install, and clears the record.
     pub refuses_to_install: bool,
@@ -100,7 +104,7 @@ pub struct Device {
     bad_place: Option<usize>,
     replies: VecDeque<Vec<u8>>,
     late: Vec<Vec<u8>>,
-    /// The command byte and channel of every packet.
+    /// The channel and the command byte of every packet, with 0 as the channel in the bootloader.
     pub got: Vec<(u8, u8)>,
     /// Is called before each packet with its number.
     pub before_packet: Option<Box<dyn FnMut(usize)>>,
@@ -158,8 +162,10 @@ impl Device {
             power_loss_in_copy: None,
             second_chip_dies: false,
             bootloader: false,
+            hangs: false,
             buttons_are_pressed: false,
             ignores_install: false,
+            ignores_erase: false,
             ignores_restart: false,
             refuses_to_install: false,
             fault: None,
@@ -188,6 +194,10 @@ impl Device {
         self.running.as_deref() == Some(image(file))
     }
 
+    pub fn runs_nothing(&self) -> bool {
+        self.running.is_none()
+    }
+
     /// What is neither firmware nor the bank for it: every byte has to stay.
     pub fn others_are_untouched(&self) -> bool {
         assert_eq!(self.record + SECTOR, self.base);
@@ -204,54 +214,143 @@ impl Device {
         self.word(self.record + 0x18) == 0xAEB1_4D6C && self.word(self.record + 0x30) == crc
     }
 
-    /// Would the bootloader start the image in bank A?
-    fn can_start(&self) -> bool {
-        let image = &self.flash[BANK_A..BANK_A + self.size];
-        let word = |at: usize| u32::from_le_bytes(image[at..at + 4].try_into().unwrap());
-        let len = word(0x18) as usize;
-        image[8..12] == *b"KNLT"
-            && u32::from(self.target.pid()) == word(0x1C) & 0xFFFF
-            && len < image.len()
-            && word(len - 4) == crc32(&image[..len - 4])
+    fn half(&self, at: usize) -> usize {
+        usize::from(u16::from_le_bytes([self.flash[at], self.flash[at + 1]]))
+    }
+
+    /// The byte sum of an image without its last bytes, and behind it what it should be. `None`: the length is the one of
+    /// an erased sector, and it reads for hours.
+    fn sum_is_right(&self, start: usize, len: usize, without: usize) -> Option<bool> {
+        let sum = |len: usize| self.flash[start..start + len].iter().map(|&b| u32::from(b)).sum::<u32>();
+        (len <= 0x20000).then(|| self.word(start + len) == sum(len.saturating_sub(without)))
+    }
+
+    /// The same for the main image in a bank. The length is always the one in bank A.
+    fn main_is_right(&self, bank: usize) -> Option<bool> {
+        if self.flash[BANK_A + 0x1E] == 0 {
+            return Some(true);
+        }
+        let len = self.word(BANK_A + 0x18) as usize;
+        self.sum_is_right(bank, len, 4)
+    }
+
+    /// Copies what the record says to bank A, the first sector last. `false`: the power went.
+    fn copy(&mut self, source: usize, size: usize) -> bool {
+        if self.half(source + 0x1C) != usize::from(self.target.pid()) {
+            return true; // without having done anything
+        }
+        let sectors = size.div_ceil(SECTOR);
+        self.flash[BANK_A..BANK_A + sectors * SECTOR].fill(0xFF);
+        for (done, i) in (1..sectors).chain([0]).enumerate() {
+            let from = source + i * SECTOR;
+            let lost = self.power_loss_in_copy.take_if(|n| *n == done).is_some();
+            self.flash.copy_within(from..from + if lost { SECTOR / 2 } else { SECTOR }, BANK_A + i * SECTOR);
+            if lost {
+                return false;
+            }
+        }
+        self.second_chip = !self.second_chip_dies;
+        self.original = None;
+        true
     }
 
     /// Power off and on again. The user does that, or the restart command.
     pub fn power_on(&mut self) {
-        (self.running, self.on_usb, self.back_at) = (None, false, None);
+        (self.running, self.on_usb, self.back_at, self.hangs) = (None, false, None, false);
         self.fault = None;
         self.replies.clear();
         self.late.clear();
         self.bootloader = std::mem::take(&mut self.buttons_are_pressed);
-        if self.bootloader {
+        if self.bootloader || self.start() {
             self.enumeration += 1;
             self.on_usb = true;
-            return;
         }
-        if self.update_waits() {
-            assert_eq!(self.word(self.record + 0x20) as usize, self.size);
-            assert_eq!(self.word(self.record + 0x1C) as usize, self.base);
-            if !self.refuses_to_install {
-                let sectors = self.size.div_ceil(SECTOR);
-                for (done, i) in (1..sectors).chain([0]).enumerate() {
-                    if self.power_loss_in_copy.take_if(|n| *n == done).is_some() {
-                        self.flash[BANK_A + i * SECTOR..][..SECTOR / 2].fill(0xFF);
-                        return;
-                    }
-                    let from = self.base + i * SECTOR;
-                    self.flash.copy_within(from..from + SECTOR, BANK_A + i * SECTOR);
-                }
-                self.second_chip = !self.second_chip_dies;
-                self.original = None;
+    }
+
+    /// What the bootloaders do without LB and RB, in their order and with their traps. `false`: not on USB after it.
+    fn start(&mut self) -> bool {
+        let mut record = self.flash[self.record..self.record + 0x34].to_vec();
+        if u32::from(crc16_modbus(&record[..0x30])).to_le_bytes() != record[0x30..] {
+            record.fill(0);
+        }
+        let word = |at: usize| u32::from_le_bytes(record[at..at + 4].try_into().unwrap()) as usize;
+        let (waits, source, size) = (word(0x18) == 0xAEB1_4D6C, word(0x1C), word(0x20));
+        if waits {
+            assert_eq!((source, size), (self.base, self.size), "nobody knows what such a record does");
+            if !self.refuses_to_install && !self.copy(source, size) {
+                return false;
             }
-            self.flash[self.record..self.record + SECTOR].fill(0xFF);
+            record[0x18..0x1C].fill(0);
+            let crc = u32::from(crc16_modbus(&record[..0x30]));
+            record[0x30..].copy_from_slice(&crc.to_le_bytes());
+            self.erase(self.record, false);
+            self.program(self.record, &record);
         }
-        self.enumeration += 1;
+        let Some(mut right) = self.main_is_right(BANK_A) else {
+            self.hangs = true;
+            return false;
+        };
+        if !right && self.main_is_right(self.base) == Some(true) {
+            // Without a "waiting" for the case that the power goes, and what came of it is not looked at. An empty record
+            // says 0 for all, so nothing is copied, and what is damaged is started.
+            if !self.copy(source, size) {
+                return false;
+            }
+            right = true;
+        }
+        if right && self.target != Target::Dongle {
+            let second = BANK_A + self.word(BANK_A + 0x18) as usize + 4;
+            match self.sum_is_right(second, self.word(second + 0x14) as usize, 0) {
+                Some(ok) => right = ok,
+                None => {
+                    self.hangs = true;
+                    return false;
+                }
+            }
+        }
+        let starts = right
+            && !matches!(self.word(BANK_A + 2), 0 | u32::MAX)
+            && self.half(BANK_A + 0x1C) == usize::from(self.target.pid())
+            && self.flash[BANK_A + 8..BANK_A + 12] == *b"KNLT"
+            && self.half(BANK_A + 0x0C) * 16 <= 0x7200;
+        self.bootloader = !starts;
+        self.running = starts.then(|| self.flash[BANK_A..BANK_A + self.size].to_vec());
+        true
+    }
+
+    /// As if the user pressed LB and RB while the cable is plugged in.
+    pub fn enter_bootloader(&mut self) {
+        self.buttons_are_pressed = true;
+        self.power_on();
+    }
+
+    /// The cable of a device that was not switched off.
+    pub fn plug_in(&mut self) {
+        assert!(!self.on_usb && (self.bootloader || self.running.is_some()));
+        self.fault = None;
         self.on_usb = true;
-        if self.can_start() {
-            self.running = Some(self.flash[BANK_A..BANK_A + self.size].to_vec());
-        } else {
-            self.bootloader = true;
+        self.enumeration += 1;
+    }
+
+    /// Something that happened to the flash before.
+    pub fn put(&mut self, at: usize, data: &[u8]) {
+        self.flash[at..at + data.len()].copy_from_slice(data);
+    }
+
+    pub fn flash(&self, range: std::ops::Range<usize>) -> &[u8] {
+        &self.flash[range]
+    }
+
+    /// The record that `c4` writes, or `half` of it.
+    pub fn write_record(&mut self, size: u32, version: u32, half: bool) {
+        let mut r = [0u8; 0x34];
+        for (at, v) in [(0x0C, version), (0x18, 0xAEB1_4D6C), (0x1C, self.base as u32), (0x20, size)] {
+            r[at..at + 4].copy_from_slice(&v.to_le_bytes());
         }
+        let crc = u32::from(crc16_modbus(&r[..0x30]));
+        r[0x30..].copy_from_slice(&crc.to_le_bytes());
+        self.erase(self.record, false);
+        self.program(self.record, &r[..if half { 0x1C } else { r.len() }]);
     }
 
     fn erase(&mut self, at: usize, half: bool) {
@@ -280,7 +379,7 @@ impl Device {
 
     fn power_loss(&mut self) {
         self.unplug();
-        self.running = None;
+        (self.running, self.bootloader) = (None, false);
     }
 
     fn receive(&mut self, p: &[u8; 64]) -> io::Result<()> {
@@ -292,7 +391,8 @@ impl Device {
             f(n);
             self.before_packet = Some(f);
         }
-        self.got.push((p[1], p[2]));
+        let boot = self.bootloader;
+        self.got.push(if boot { (0, p[1]) } else { (p[1], p[2]) });
         let now = |f: Fault| self.fault == Some((n, f));
         if self.fault.is_some_and(|(at, f)| f == Fault::Silent && n >= at) || now(Fault::LostRequest) {
             return Ok(());
@@ -309,9 +409,10 @@ impl Device {
         let (lost, late, refused) = (now(Fault::LostReply), now(Fault::LateReply), now(Fault::Refused));
         let (pulled, half) = (now(Fault::Unplugged { done: true }), now(Fault::PowerLoss { half: true }));
         if let Some((_, Fault::BadWrite { always })) = self.fault.filter(|(at, _)| *at == n)
-            && p[2] == 0x03
+            && p[if boot { 1 } else { 2 }] == 0x03
         {
-            self.bad_place = Some(self.base + u32::from_le_bytes(p[14..18].try_into().unwrap()) as usize);
+            let (base, at) = if boot { (0, 13) } else { (self.base, 14) };
+            self.bad_place = Some(base + u32::from_le_bytes(p[at..at + 4].try_into().unwrap()) as usize);
             let reply = self.execute(p, false, false);
             self.replies.push_back(reply);
             if !always {
@@ -320,6 +421,11 @@ impl Device {
             return Ok(());
         }
         let reply = self.execute(p, refused, half);
+        if boot && self.back_at.is_some() {
+            // It restarts before it acknowledges the packet.
+            self.on_usb = false;
+            return Err(io::Error::from_raw_os_error(nix::libc::EPROTO));
+        }
         if half {
             self.power_loss();
         } else if pulled {
@@ -334,6 +440,9 @@ impl Device {
     }
 
     fn execute(&mut self, p: &[u8; 64], refused: bool, half: bool) -> Vec<u8> {
+        if self.bootloader {
+            return self.execute_boot(p, refused, half);
+        }
         assert_eq!(p[0], 0x81);
         let u32_at = |i: usize| u32::from_le_bytes(p[i..i + 4].try_into().unwrap());
         let len = usize::from(u16::from_le_bytes([p[6], p[7]]));
@@ -390,15 +499,7 @@ impl Device {
             0x04 | 0x03 => a[2] = 1,
             0xC4 if self.ignores_install => {} // and says that all is well
             0xC4 => {
-                let mut r = [0u8; 0x34];
-                r[0x0C..0x10].copy_from_slice(&p[22..26]);
-                r[0x18..0x1C].copy_from_slice(&0xAEB1_4D6Cu32.to_le_bytes());
-                r[0x1C..0x20].copy_from_slice(&(self.base as u32).to_le_bytes());
-                r[0x20..0x24].copy_from_slice(&p[18..22]);
-                let crc = u32::from(crc16_modbus(&r[..0x30]));
-                r[0x30..].copy_from_slice(&crc.to_le_bytes());
-                self.erase(self.record, false);
-                self.program(self.record, &r[..if half { 0x1C } else { r.len() }]);
+                self.write_record(u32_at(18), u32_at(22), half);
             }
             0x07 if self.ignores_restart => {}
             0x07 => {
@@ -410,11 +511,57 @@ impl Device {
         a
     }
 
+    /// In the bootloader. The addresses are absolute, and only the first 0x5000 bytes are safe.
+    fn execute_boot(&mut self, p: &[u8; 64], refused: bool, half: bool) -> Vec<u8> {
+        assert_eq!((p[0], p[2], p[3], p[4]), (5, 0, 0, 0));
+        let u32_at = |i: usize| u32::from_le_bytes(p[i..i + 4].try_into().unwrap()) as usize;
+        let (len, address) = (usize::from(u16::from_le_bytes([p[5], p[6]])), u32_at(13));
+        let mut a = vec![0u8; 64];
+        a[..5].copy_from_slice(&[0, 5, u8::from(refused), 0, p[1]]);
+        a[6..18].copy_from_slice(&p[5..17]);
+        if p[1] != 0x05 && p[1] != 0x03 {
+            a[6..8].fill(0);
+            a[10..14].fill(0);
+        }
+        if refused {
+            return a;
+        }
+        let ours = self.target != Target::Dongle && (self.record..self.base + 0x24000).contains(&address);
+        match p[1] {
+            0x08 => {
+                (a[6], a[10]) = (2, 2);
+                a[18..20].copy_from_slice(&self.target.pid().to_le_bytes());
+            }
+            0x05 => {
+                assert!((1..=46).contains(&len));
+                a[18..18 + len].copy_from_slice(&self.flash[address..address + len]);
+            }
+            0x04 => {
+                assert!(ours && u32_at(9) == SECTOR && address.is_multiple_of(SECTOR), "erases {address:#x}");
+                if !self.ignores_erase {
+                    self.erase(address, half);
+                }
+            }
+            0x03 => {
+                assert!(ours && (1..=46).contains(&len), "writes {address:#x}");
+                if crc16_modbus(&p[17..17 + len]).to_le_bytes() == p[7..9] {
+                    self.program(address, &p[17..17 + if half { len / 2 } else { len }]);
+                } else {
+                    a[2] = 1;
+                }
+            }
+            0x07 if self.ignores_restart => {}
+            0x07 => self.back_at = Some(self.clock + Duration::from_secs(5)),
+            other => panic!("never to be sent to the bootloader: {other:x}"),
+        }
+        a
+    }
+
     fn pass(&mut self, time: Duration) {
         self.clock += time;
         if self.back_at.is_some() {
             self.on_usb = false;
-        } else if !self.on_usb && self.running.is_some() && self.is_plugged_in_again {
+        } else if !self.on_usb && (self.running.is_some() || self.bootloader) && self.is_plugged_in_again {
             self.on_usb = true;
             self.enumeration += 1;
         }

@@ -55,6 +55,18 @@ impl Transport for HidrawTransport {
     }
 }
 
+/// A hidraw node without report ids, as the bootloader has it: there the kernel wants a 0 in front.
+pub struct BootTransport(pub HidrawTransport);
+
+impl Transport for BootTransport {
+    fn send(&mut self, report: &[u8; 64]) -> io::Result<()> {
+        io::Write::write_all(&mut self.0.0, &[&[0], &report[..]].concat())
+    }
+    fn recv(&mut self, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
+        self.0.recv(timeout)
+    }
+}
+
 /// How far the writes of an operation got; it tells what a failure left behind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reached {
@@ -256,6 +268,8 @@ pub enum Op {
     FirmwareCompare,
     /// Installs a firmware file (see [`update`]); the worker does it, for it is not about one of its devices.
     FirmwareInstall(update::Install),
+    /// Looks at a controller that is in its bootloader, and brings it out of there.
+    FirmwareRecover(update::Recover),
     /// Clears all slots, motion and lighting (never touches calibration).
     Reset,
 }
@@ -276,7 +290,13 @@ impl Op {
                 | Op::Firmware
                 | Op::FirmwareCompare
                 | Op::FirmwareInstall(_)
+                | Op::FirmwareRecover(_)
         )
+    }
+
+    /// Does it need the [`update::Gate`]?
+    pub fn is_update(&self) -> bool {
+        matches!(self, Op::FirmwareInstall(_) | Op::FirmwareRecover(_))
     }
 
     /// Does it replace settings by those of a client for good? With `--live` a client goes on from what it
@@ -433,9 +453,7 @@ pub fn parse(args: &[String]) -> Result<Option<Op>, OpError> {
         ["firmware"] => Op::Firmware,
         ["firmware", "compare"] => Op::FirmwareCompare,
         ["firmware", "install", file, flags @ ..] => {
-            // The size first: nothing that large is a firmware file.
-            let file = Some(*file).filter(|f| f.len() <= 2 * UpdateFile::MAX_LEN).and_then(|f| hex::decode(f).ok());
-            let file = file.ok_or_else(|| OpError::bad_args("firmware install: expected a firmware file as hex"))?;
+            let file = firmware_file(file)?;
             let mut want = update::Install { file, confirm: false, allow_same_or_older: false, allow_modified: false };
             for flag in flags {
                 match *flag {
@@ -447,8 +465,22 @@ pub fn parse(args: &[String]) -> Result<Option<Op>, OpError> {
             }
             Op::FirmwareInstall(want)
         }
+        ["firmware", "recover", rest @ ..] => {
+            let (rest, confirm) = match rest {
+                [rest @ .., "--confirm"] => (rest, true),
+                _ => (rest, false),
+            };
+            let file = match rest {
+                [] => None,
+                [file] => Some(firmware_file(file)?),
+                _ => return Err(OpError::bad_args("usage: firmware recover [<file as hex>] [--confirm]")),
+            };
+            Op::FirmwareRecover(update::Recover { file, confirm })
+        }
         ["firmware", ..] => {
-            return Err(OpError::bad_args("usage: firmware [compare | install <file as hex> [flags] | cancel]"));
+            return Err(OpError::bad_args(
+                "usage: firmware [compare | install <file as hex> [flags] | recover [<file as hex>] [--confirm] | cancel]",
+            ));
         }
         ["reset", ..] => {
             if a != ["reset", "--confirm"] {
@@ -461,6 +493,12 @@ pub fn parse(args: &[String]) -> Result<Option<Op>, OpError> {
         }
         _ => return Ok(None),
     }))
+}
+
+/// A firmware file as hex. The size first: nothing that large is one.
+fn firmware_file(hex: &str) -> Result<Vec<u8>, OpError> {
+    let file = Some(hex).filter(|f| f.len() <= 2 * UpdateFile::MAX_LEN).and_then(|f| hex::decode(f).ok());
+    file.ok_or_else(|| OpError::bad_args("expected a firmware file as hex"))
 }
 
 // ---- execution ---------------------------------------------------------------------------
@@ -988,7 +1026,7 @@ pub fn run(op: &Op, known: Option<&Config>, t: &mut dyn Transport, sink: &mut Si
         }
         Op::CalibrateSave(Some(target)) => calibrate::save(t, *target, sink),
         Op::CalibrateSave(None) => Err(OpError { code: "internal", msg: "calibrate save without a target".into() }),
-        Op::CalibrateAbort | Op::Firmware | Op::FirmwareInstall(_) => Ok(Outcome::default()),
+        Op::CalibrateAbort | Op::Firmware | Op::FirmwareInstall(_) | Op::FirmwareRecover(_) => Ok(Outcome::default()),
         Op::FirmwareCompare => Ok(Outcome { result: firmware::compare(t)?, ..Outcome::default() }),
         Op::Reset => reset(t, sink),
     }

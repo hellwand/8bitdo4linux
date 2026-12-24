@@ -23,6 +23,10 @@ All notable changes to this project are documented in this file. The format foll
   (with the cable) or on the dongle (controller 1.09 and 1.10, dongle 1.04 and 1.06). Without `--confirm` it only checks
   whether that is possible. Tried on a controller; **not tried on a real dongle yet**. The command
   downloads nothing (#20).
+- Command line: `8bitdo4linux firmware recover <file>` installs 8BitDo's firmware on a controller that does not start any
+  more, from its bootloader (hold LB and RB while you plug the cable in). Without a file it starts a controller again that
+  is in the bootloader with its firmware intact. Without `--confirm` it only looks. For the controller only, not for the
+  dongle. **Not tried on a device yet** (#111).
 
 ## [0.3.0] - 2026-12-24
 

@@ -9,6 +9,8 @@
 //! The device does not check anything and calls writes good that it left out, so only the checksums count that are
 //! read back. The input nodes are held open all the time (see `evdev.rs`), and nothing else is sent: this runs in
 //! the worker.
+//!
+//! For a controller that is in its bootloader see [`recover`].
 
 use std::io;
 use std::path::PathBuf;
@@ -16,12 +18,16 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use eightbitdo_proto::commands::{self, Ack, Request};
+use eightbitdo_proto::crc16_modbus;
 use eightbitdo_proto::firmware::{self, Target};
 use eightbitdo_proto::ultimate2::{firmware_string, parse_status};
 use eightbitdo_proto::update::{self, FileError, Record, UpdateFile};
 use serde_json::{Value, json};
 
 use super::{OpError, Sink, Transport};
+
+mod recover;
+pub use recover::{Recover, recover};
 
 /// Tries for one packet, always the same bytes: doing it twice changes nothing.
 const TRIES: usize = 3;
@@ -144,7 +150,7 @@ fn ask(t: &mut dyn Transport, r: &Request, tries: usize) -> Result<Vec<u8>, Trou
         let deadline = Instant::now() + Duration::from_millis(u64::from(r.timeout_ms));
         while let Some(reply) = t.recv(deadline.saturating_duration_since(Instant::now()))? {
             if r.ack.matches(&reply) {
-                let refused = matches!(r.ack, Ack::Flash { .. }) && reply[2..4] != [0, 0];
+                let refused = matches!(r.ack, Ack::Flash { .. } | Ack::Boot { .. }) && reply[2..4] != [0, 0];
                 return if refused { Err(Trouble::Refused) } else { Ok(reply) };
             }
             if Instant::now() >= deadline {
@@ -172,17 +178,17 @@ fn read_head(t: &mut dyn Transport, target: Target) -> Result<(u16, u16), Troubl
     firmware::parse_read(&reply).and_then(update::parse_head).ok_or(Trouble::NoReply)
 }
 
-/// The checksums of the running image, with the rest of its last flash block.
+/// The checksums of the running image, with the rest of its last flash block. The blocks are those of `version`.
 fn read_running(
     t: &mut dyn Transport,
-    file: &UpdateFile,
+    (target, version): (Target, u16),
     phase: &str,
     sink: &mut Sink,
-) -> Result<Vec<(u16, u32)>, Trouble> {
-    let blocks = firmware::original(file.target(), file.version()).unwrap_or_default();
+) -> Result<Sums, Trouble> {
+    let blocks = firmware::original(target, version).unwrap_or_default();
     let mut all = Vec::with_capacity(blocks.len());
     for (i, b) in blocks.iter().enumerate() {
-        all.push(sums(t, &update::running(file.target(), b).ok_or(Trouble::Refused)?)?);
+        all.push(sums(t, &update::running(target, b).ok_or(Trouble::Refused)?)?);
         sink(phase, i + 1, blocks.len());
     }
     Ok(all)
@@ -294,11 +300,15 @@ impl Checks {
         // It may be the device that is meant. And after the restart it would be taken for that one.
         if bus.nodes().iter().any(|n| n.kind == Kind::Bootloader) {
             let text =
-                "a controller or a dongle is in its bootloader (USB id 2dc8:3208), where this tool cannot update it";
+                "a controller or a dongle is in its bootloader (USB id 2dc8:3208), where an update is not possible";
             self.add(
                 "device",
                 false,
-                format!("{text}. If it is the {it}: {}. If not, unplug it", leave_bootloader(target)),
+                format!(
+                    "{text}. If it is the {it}: {}. If not, unplug it. For a controller that does not start any more there is \
+                     the command \"8bitdo4linux firmware recover\"",
+                    leave_bootloader(target)
+                ),
             );
             return None;
         }
@@ -380,7 +390,7 @@ impl Checks {
             },
         );
 
-        let before = read_running(t, file, "check", sink)?;
+        let before = read_running(t, (target, file.version()), "check", sink)?;
         let original =
             firmware::original(target, version).is_some_and(|o| o.iter().map(|b| b.sums).collect::<Vec<_>>() == before);
         let text = match (original, want.allow_modified) {
@@ -412,8 +422,8 @@ fn restart_how(target: Target) -> &'static str {
     }
 }
 
-/// The controller's bootloader has no way out but a command, which this tool does not have, and the power. It does not
-/// look at the cable. That Home cuts the power is known from other people only.
+/// The controller's bootloader has no way out but a command (see [`recover`]) and the power. It does not look at the
+/// cable. That Home cuts the power is known from other people only.
 fn leave_bootloader(target: Target) -> &'static str {
     match target {
         Target::Dongle => "unplug it and plug it in again",
@@ -461,9 +471,16 @@ pub fn install(
     gate: &Gate,
     sink: &mut Sink,
 ) -> Result<Value, OpError> {
-    // One event per percent: there are thousands of packets.
+    let sink: &mut Sink = &mut percents(sink);
+    let mut checks = Checks::default();
+    let ready = checks.run(bus, file, want, unsaved, sink);
+    conclude("install", checks, want.confirm, ready, |r| update(bus, r, gate, sink))
+}
+
+/// One event per percent: there are thousands of packets.
+fn percents(sink: &mut Sink) -> impl FnMut(&str, usize, usize) {
     let mut last = (String::new(), 0);
-    let sink: &mut Sink = &mut |phase, done, total| {
+    move |phase, done, total| {
         let percent = (done * 100).checked_div(total).unwrap_or(0);
         if total == 0 {
             sink(phase, 0, 0);
@@ -471,9 +488,17 @@ pub fn install(
             last = (phase.to_owned(), percent);
             sink(phase, percent, 100);
         }
-    };
-    let mut checks = Checks::default();
-    let ready = checks.run(bus, file, want, unsaved, sink);
+    }
+}
+
+/// The result of the checks, or with `confirm` of `run`, which needs all of them to be fine.
+fn conclude<R>(
+    command: &str,
+    checks: Checks,
+    confirm: bool,
+    ready: Option<R>,
+    run: impl FnOnce(R) -> End,
+) -> Result<Value, OpError> {
     let version = |v: Option<u16>| v.map(firmware_string);
     let mut result = json!({
         "target": checks.target.map(name),
@@ -481,17 +506,17 @@ pub fn install(
         "to": version(checks.to),
         "checks": checks.list,
     });
-    let e = if !want.confirm {
+    let e = if !confirm {
         let ok = checks.failed.is_empty();
         result["ready"] = ok.into();
         end("checked", if ok { "everything is fine; nothing was changed" } else { "not possible; nothing was changed" })
     } else {
         match ready.filter(|_| checks.failed.is_empty()) {
-            Some(r) => update(bus, r, gate, sink),
+            Some(r) => run(r),
             None => return Err(OpError { code: "update_refused", msg: checks.failed.join(". ") }),
         }
     };
-    eprintln!("8bitdo4linux: firmware install: {}: {}", e.state, e.text);
+    eprintln!("8bitdo4linux: firmware {command}: {}: {}", e.state, e.text);
     result["state"] = e.state.into();
     result["text"] = e.text.into();
     Ok(result)
@@ -651,16 +676,32 @@ struct Back {
     chip: bool,
 }
 
-fn look_again(t: &mut dyn Transport, file: &UpdateFile, sink: &mut Sink) -> Result<Back, Trouble> {
-    let (_, pid) = read_head(t, file.target())?;
-    if pid != file.target().pid() {
+fn look_again(t: &mut dyn Transport, (target, version): (Target, u16), sink: &mut Sink) -> Result<Back, Trouble> {
+    let (_, pid) = read_head(t, target)?;
+    if pid != target.pid() {
         return Err(Trouble::Refused);
     }
-    let running = read_running(t, file, "compare", sink)?;
-    let waiting = read_record(t, file.target())?.is_waiting();
+    let running = read_running(t, (target, version), "compare", sink)?;
+    let waiting = read_record(t, target)?.is_waiting();
     // Its answer comes from the second chip. The controller leaves out some of them (see `read_led`).
-    let chip = file.target() == Target::Dongle || ask(t, &commands::led_effect_get(), TRIES).is_ok();
+    let chip = target == Target::Dongle || ask(t, &commands::led_effect_get(), TRIES).is_ok();
     Ok(Back { running, waiting, chip })
+}
+
+/// Waits until the device is back, but not as `old`, and reads what runs on it. `None`: not in time.
+fn come_back(bus: &mut dyn Bus, what: (Target, u16), old: &Node, sink: &mut Sink) -> Option<Back> {
+    let deadline = bus.elapsed() + RETURN_WAIT;
+    while bus.elapsed() < deadline {
+        bus.pause(LOOK_EVERY);
+        // A device that is not ready yet, or restarts once more, is asked again later.
+        if let Ok(mut found) = candidates(bus, what.0, Some(old), 1)
+            && let (Some((_, mut t)), true) = (found.pop(), found.is_empty())
+            && let Ok(back) = look_again(&mut *t, what, sink)
+        {
+            return Some(back);
+        }
+    }
+    None
 }
 
 /// Waits for the device and says what runs on it. It only reads.
@@ -674,21 +715,7 @@ fn after(
 ) -> End {
     let (it, how) = (name(file.target()), restart_how(file.target()));
     let to = firmware_string(file.version());
-    let deadline = bus.elapsed() + RETURN_WAIT;
-    let back = loop {
-        if bus.elapsed() >= deadline {
-            break None;
-        }
-        bus.pause(LOOK_EVERY);
-        // A device that is not ready yet, or restarts once more, is asked again later.
-        if let Ok(mut found) = candidates(bus, file.target(), Some(old), 1)
-            && let (Some((_, mut t)), true) = (found.pop(), found.is_empty())
-            && let Ok(back) = look_again(&mut *t, file, sink)
-        {
-            break Some(back);
-        }
-    };
-    let Some(back) = back else {
+    let Some(back) = come_back(bus, (file.target(), file.version()), old, sink) else {
         let nodes = bus.nodes();
         if nodes.iter().any(|n| n.kind == Kind::Bootloader) {
             let last = match file.target() {

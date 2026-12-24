@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use crate::access::Access;
 use crate::hub::Hub;
 use crate::input;
-use crate::ops::{self, Op};
+use crate::ops;
 use crate::state::{Mode, PROTOCOL};
 use crate::worker::{Handle, Job, OpJob};
 
@@ -298,10 +298,10 @@ fn dispatch(args: &[String], ctx: &Ctx, progress: &dyn Fn(&str, usize, usize) ->
                 None => Err(("unknown_command", format!("unknown command: {other}"))),
                 Some(op) => {
                     let update = &ctx.worker.update;
-                    let updates = matches!(op, Op::FirmwareInstall(_));
+                    let updates = op.is_update();
                     if updates && device.is_some() {
                         // It would sound as if several could be connected.
-                        return Err(("bad_args", "firmware install takes no --device: connect only one".into()));
+                        return Err(("bad_args", "this command takes no --device: connect only one".into()));
                     }
                     if if updates { !update.start() } else { update.is_busy() } {
                         return Err(("device_busy", "a firmware update is running".into()));
@@ -419,7 +419,7 @@ mod tests {
         std::thread::spawn(move || connection(server, &ctx));
         client.write_all(&install_line()).unwrap();
         let Job::Op(mut job) = jobs.recv_timeout(Duration::from_secs(5)).unwrap() else { panic!("not an operation") };
-        assert!(matches!(&job.op, Op::FirmwareInstall(i) if i.confirm && i.file.len() == UpdateFile::MAX_LEN));
+        assert!(matches!(&job.op, ops::Op::FirmwareInstall(i) if i.confirm && i.file.len() == UpdateFile::MAX_LEN));
         (job.progress)("transfer", 1, 100);
         std::thread::sleep(Duration::from_millis(100));
         drop(client);
@@ -441,8 +441,10 @@ mod tests {
         };
         assert_eq!(call(&["firmware", "cancel"]), Ok(json!({"cancelled": false})));
         assert_eq!(call(&["firmware", "install", "00", "--device", "A"]).unwrap_err().0, "bad_args");
+        assert_eq!(call(&["firmware", "recover", "--device", "A"]).unwrap_err().0, "bad_args");
         assert!(ctx.worker.update.start(), "a refused call does not count as one");
-        for args in [&["profile", "list"][..], &["firmware", "install", "00"], &["rumble", "hold", "0", "0"]] {
+        let update = [&["firmware", "install", "00"][..], &["firmware", "recover", "--confirm"]];
+        for args in [&["profile", "list"][..], &["rumble", "hold", "0", "0"]].into_iter().chain(update) {
             assert_eq!(call(args).unwrap_err().0, "device_busy", "{args:?}");
         }
         assert!(jobs.try_recv().is_err());
