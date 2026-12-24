@@ -217,7 +217,11 @@ pub fn restore(socket: &Path, a: RestoreArgs) -> Result<(), String> {
     }
     let o = plan.outcome(&replies.iter().map(Option::as_ref).collect::<Vec<_>>());
     if o.complete {
-        println!("restored and verified by read-back");
+        match plan.left_out_count() {
+            0 => println!("restored and verified by read-back"),
+            1 => println!("restored without 1 macro (named above); the rest is verified by read-back"),
+            n => println!("restored without {n} macros (named above); the rest is verified by read-back"),
+        }
         return Ok(());
     }
     let reason = error.unwrap_or_else(|| "reading back showed something else than was written".into());
@@ -238,24 +242,38 @@ pub fn restore(socket: &Path, a: RestoreArgs) -> Result<(), String> {
 fn show(now: &Backup, file: &Backup, plan: &Restore) {
     let firmware = file.firmware.as_deref().unwrap_or("unknown");
     println!("backup of {}, firmware {firmware}, profiles for {}", file.saved, file.store.text());
+    let mut need_24g = false;
     for (n, (old, new)) in now.slots.iter().zip(&file.slots).enumerate() {
         if !plan.changed[n] {
-            println!("  slot {n}: {} stays as it is", describe(new.as_ref()));
-            continue;
+            println!("  slot {n}: {} stays as it is", describe(old.as_ref()));
+        } else {
+            println!("  slot {n}: {} is replaced by {}", describe(old.as_ref()), describe(new.as_ref()));
         }
-        println!("  slot {n}: {} is replaced by {}", describe(old.as_ref()), describe(new.as_ref()));
-        for m in &plan.lost[n] {
-            println!("    its macro {m:?} will be lost and cannot be copied: {NEED_24G}");
+        if !plan.lost[n].is_empty() {
+            println!("    its {} will be lost and cannot be copied", macros_text(&plan.lost[n]));
         }
-        for m in &plan.left_out[n] {
-            println!("    without the macro {m:?}: {}", left_out_reason(now.store, new.as_ref(), m));
+        let in_file = |m: &String| new.as_ref().is_some_and(|k| !k.missing.contains(m));
+        let (out_of_reach, not_in_file): (Vec<_>, Vec<_>) = plan.left_out[n].iter().cloned().partition(in_file);
+        if !out_of_reach.is_empty() {
+            println!("    without the {}", macros_text(&out_of_reach));
         }
+        if !not_in_file.is_empty() {
+            println!("    without the {} (not in the backup)", macros_text(&not_in_file));
+        }
+        need_24g |= !plan.lost[n].is_empty() || !out_of_reach.is_empty();
     }
-    println!("  active: {} -> {}", active_text(now.active), active_text(file.active));
-    println!("  LED effect: {:?} -> {:?}", now.led, file.led);
+    println!("  active: {}", change_text(active_text(now.active), active_text(file.active)));
+    println!("  LED effect: {}", change_text(format!("{:?}", now.led), format!("{:?}", file.led)));
+    if need_24g {
+        println!("{NEED_24G}");
+    }
 }
 
-fn left_out_reason(store: Store, new: Option<&Kept>, name: &String) -> &'static str {
-    let in_file = new.is_some_and(|k| !k.missing.contains(name));
-    if in_file && store == Store::Bluetooth { NEED_24G } else { "it is not in the backup" }
+fn macros_text(names: &[String]) -> String {
+    let list: Vec<String> = names.iter().map(|m| format!("{m:?}")).collect();
+    format!("macro{} {}", if names.len() == 1 { "" } else { "s" }, list.join(", "))
+}
+
+fn change_text(old: String, new: String) -> String {
+    if old == new { format!("{new} stays") } else { format!("{old} -> {new}") }
 }

@@ -166,7 +166,7 @@ fn active_text(b: &Backup) -> String {
 fn slot_text(now: &Backup, file: &Backup, plan: &Restore, n: usize) -> String {
     let mut text = match (&now.slots[n], &file.slots[n]) {
         (None, None) => "Stays empty".to_owned(),
-        (_, Some(new)) if !plan.changed[n] => return format!("{} stays as it is", profile_text(new)),
+        (Some(old), _) if !plan.changed[n] => format!("{} stays as it is", profile_text(old)),
         (Some(old), Some(new)) => format!("{} is replaced by {}", profile_text(old), profile_text(new)),
         (None, Some(new)) => format!("Empty now, gets {}", profile_text(new)),
         (Some(old), None) => format!("{} is deleted: this place is empty in the backup", profile_text(old)),
@@ -256,7 +256,11 @@ fn start(ctl: &Rc<Ctl>, plan: Restore, lost: Vec<Kept>, seen: Vec<Value>) {
             let replies: Vec<Option<&Value>> = res.iter().map(|r| r.as_ref().ok()).collect();
             let o = plan.outcome(&replies);
             if o.complete {
-                ctl.toast("Backup restored.");
+                match plan.left_out_count() {
+                    0 => ctl.toast("Backup restored."),
+                    1 => ctl.toast("Backup restored without 1 macro."),
+                    n => ctl.toast(&format!("Backup restored without {n} macros.")),
+                }
             } else {
                 let error = res.iter().find_map(|r| r.as_ref().err()).map(|e| e.message());
                 let why = error.unwrap_or_else(|| "Reading back showed something else than was written.".to_owned());

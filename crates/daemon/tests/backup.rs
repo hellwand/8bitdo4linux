@@ -207,6 +207,8 @@ fn an_interrupted_restore_says_what_is_done_and_can_be_repeated() {
 fn bluetooth_leaves_the_macros_out_and_says_so() {
     let c = Controller::new("bluetooth");
     c.upload(0, 0, 3);
+    c.upload(0, 2, 5);
+    c.upload(1, 1, 4);
     c.ok(&["backup", "radio.json"]);
     c.ask(&["mock", "switch"]);
     let text = c.ok(&["backup", "bt.json"]);
@@ -215,15 +217,28 @@ fn bluetooth_leaves_the_macros_out_and_says_so() {
     // Macros that no copy can have are named before anything is written.
     c.ask(&["settings", "set", "0", r#"{"sticks":{"left_start":44}}"#]);
     let text = c.refused(&["restore", "bt.json"], "add --confirm");
-    assert!(text.contains(r#"its macro "m3" will be lost and cannot be copied: macros can only be read"#), "{text}");
+    let reason = "macros can only be read and saved while";
+    assert!(text.contains("    its macros \"m3\", \"m5\" will be lost and cannot be copied\n"), "{text}");
+    assert!(text.contains("    without the macros \"m3\", \"m5\" (not in the backup)\n"), "{text}");
+    assert_eq!(text.matches(reason).count(), 1, "{text}");
+    // Slot 1 keeps its macro.
+    assert!(!text.contains("\"m4\"") && text.contains("LED effect: Hotwheel stays\n"), "{text}");
     // The profiles there are others than the backup is of.
     c.ask(&["profile", "delete", "0"]);
     let rev = || c.ask(&["status"])["devices"][0]["profiles"]["rev"].clone();
     let now = rev();
     let text = c.refused(&["restore", "radio.json", "--confirm"], "--other-store");
-    assert!(text.contains(r#"without the macro "m3": macros can only be read"#), "{text}");
+    // Each slot names its macros in one line; the reason is the same for all and comes once.
+    assert!(text.contains("    without the macros \"m3\", \"m5\"\n"), "{text}");
+    assert_eq!(text.matches(reason).count(), 1, "{text}");
     assert_eq!(rev(), now);
-    c.ok(&["restore", "radio.json", "--confirm", "--other-store"]);
+    c.ask(&["profile", "delete", "1"]);
+    // Why: "restored and verified" alone reads as if the macros were there too. Also when nothing is left to do.
+    for first in [true, false] {
+        let text = c.ok(&["restore", "radio.json", "--confirm", "--other-store"]);
+        assert!(text.contains("restored without 3 macros (named above); the rest is verified"), "{text}");
+        assert_eq!(text.contains("slot 0: \"GTA\" stays as it is\n    without the macros"), !first, "{text}");
+    }
     let p = c.ask(&["profile", "get", "0"])["profile"].clone();
     assert_eq!((&p["name"], &p["macros"]["total_cnt"]), (&json!("GTA"), &json!(0)), "no macro is left half done");
 

@@ -151,6 +151,16 @@ fn the_whole_controller_is_saved_and_restored() {
     let text = app.answer("cancel");
     assert!(text.contains("the switch on the controller is at the position for Bluetooth"), "{text}");
     assert!(text.contains("The macros would be left out."), "{text}");
+    app.click("Restore\u{2026}");
+    choose_file(&file);
+    app.answer("go");
+    assert!(app.says("Backup restored without 2 macros."), "the end does not hide what is missing");
+    // Nor does the question when the profile is there already.
+    pump(1500);
+    app.click("Restore\u{2026}");
+    choose_file(&file);
+    assert_eq!(rows(&app)[0], "Profile 1: \"GTA\" stays as it is\nWithout these macros: Jump 3, Jump 4");
+    app.answer("cancel");
 
     // A damaged file.
     let text = std::fs::read(&file).unwrap();

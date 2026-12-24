@@ -276,7 +276,8 @@ fn at_bt_profiles_are_restored_without_macros() {
         .slots
         .clone()
         .map(|s| s.map(|k| Kept { slot: copy_without_macros(&k.slot), steps: Steps::default(), missing: vec![] }));
-    assert_eq!(Restore::new(&now, &file).unwrap().changed, [false; 3]);
+    let r = Restore::new(&now, &file).unwrap();
+    assert_eq!((r.changed, r.left_out_count()), ([false; 3], 2), "they are still not there");
     // Those of the profiles that go away are lost: they are in no copy.
     let mut now = file.clone();
     now.store = Store::Bluetooth;
@@ -287,6 +288,7 @@ fn at_bt_profiles_are_restored_without_macros() {
     assert_eq!(Restore::new(&now, &file).unwrap().lost, [vec!["m1", "m3"], vec![], vec![]]);
     let same = Restore::new(&now, &now).unwrap();
     assert_eq!((same.changed, same.lost), ([false; 3], [const { Vec::new() }; 3]), "they stay");
+    assert_eq!(same.left_out, [const { Vec::<String>::new() }; 3], "nor are they left out");
     let other = Backup { model: "pro3".into(), ..file.clone() };
     assert!(Restore::new(&now, &other).is_err(), "another model has other settings");
 }

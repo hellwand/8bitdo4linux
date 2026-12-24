@@ -349,6 +349,11 @@ pub struct Restore {
 }
 
 impl Restore {
+    /// How many macros will not be there. To be said at the end too: a restore is complete without them.
+    pub fn left_out_count(&self) -> usize {
+        self.left_out.iter().map(Vec::len).sum()
+    }
+
     /// `now`: what the controller holds.
     pub fn new(now: &Backup, file: &Backup) -> Result<Restore, String> {
         if now.model != file.model {
@@ -374,6 +379,11 @@ impl Restore {
                 (Some(old), Some(new)) => !holds(old, new, macros),
                 _ => true,
             };
+            if !changed[n] {
+                // What the slot keeps is not left out.
+                let kept = old.as_ref().map_or(&[][..], |k| &k.missing);
+                left_out[n].retain(|m| !kept.contains(m));
+            }
             if changed[n] {
                 if let Some(old) = old.as_ref().filter(|_| !macros) {
                     lost[n].clone_from(&old.missing);

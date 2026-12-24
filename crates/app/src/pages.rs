@@ -1142,7 +1142,8 @@ fn sticks(ctl: &Rc<Ctl>) -> gtk::Widget {
     gs.add(&swap_sticks);
     gs.add(&swap_dpad);
     // The live bars and the swap on top, then one group per trigger with the same two rows as a stick.
-    let gb = group("Triggers", "");
+    let gb =
+        group("Triggers", "If a trigger does not reach 100% when fully pressed, calibrate it on the Maintenance page.");
     gb.add(&live.triggers([&lt_s.scale, &lt_e.scale, &rt_s.scale, &rt_e.scale]));
     gb.add(&swap_trig);
     let glt = group("Left trigger (LT)", ranges);
