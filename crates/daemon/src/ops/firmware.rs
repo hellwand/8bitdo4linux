@@ -9,11 +9,12 @@
 use eightbitdo_proto::commands::{self, DeviceInfo, Request};
 use eightbitdo_proto::firmware::{self, Target};
 use eightbitdo_proto::ultimate2;
+use eightbitdo_proto::update::modules::Module;
 use serde_json::{Value, json};
 
 use super::{OpError, Transport, execute};
 
-fn ask(t: &mut dyn Transport, r: Request) -> Result<Vec<u8>, OpError> {
+pub(super) fn ask(t: &mut dyn Transport, r: Request) -> Result<Vec<u8>, OpError> {
     let mut once = || execute(t, &[r], "firmware", &mut |_, _, _| {}).map(|mut acks| acks.remove(0));
     once().or_else(|_| once())
 }
@@ -25,40 +26,58 @@ pub fn attached(t: &mut dyn Transport) -> Result<DeviceInfo, OpError> {
         .ok_or_else(|| OpError::device("the attached device does not say that it is a dongle or a controller"))
 }
 
-/// Does the running firmware of `target` equal the vendor's of `version`? `None`: no values of that one.
-fn is_original(t: &mut dyn Transport, target: Target, version: u16) -> Result<Option<bool>, OpError> {
-    let Some(blocks) = firmware::original(target, version) else { return Ok(None) };
+/// What a device runs, by the checksums of all blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Runs {
+    /// The vendor's with these extra functions, or without any the original.
+    Known(&'static [&'static Module]),
+    Modified,
+    /// We have no values of this version.
+    Unknown,
+}
+
+/// What `target` runs, which says that it has `version`.
+pub(super) fn runs(t: &mut dyn Transport, target: Target, version: u16) -> Result<Runs, OpError> {
+    let Some(blocks) = firmware::original(target, version) else { return Ok(Runs::Unknown) };
     let refused = || OpError::device("the firmware could not be read");
     // The values are of this device only.
     let id = firmware::read(target, firmware::PRODUCT_ID_AT, 2).ok_or_else(refused)?;
     if firmware::parse_read(&ask(t, id)?) != Some(&target.pid().to_le_bytes()) {
         return Err(OpError::device("another device answers"));
     }
-    let mut same = true;
-    for b in blocks {
+    let mut sums = Vec::with_capacity(blocks.len());
+    for b in &blocks {
         let r = firmware::checksum(target, b.address, b.len).ok_or_else(refused)?;
-        if firmware::parse_checksum(&ask(t, r)?).ok_or_else(refused)? != b.sums {
-            eprintln!("8bitdo4linux: firmware of {target:?}: the block at {:#x} is not the original", b.address);
-            same = false;
-        }
+        sums.push(firmware::parse_checksum(&ask(t, r)?).ok_or_else(refused)?);
     }
-    Ok(Some(same))
+    if let Some(functions) = firmware::recognise(target, version, &sums) {
+        return Ok(Runs::Known(functions));
+    }
+    for (b, _) in blocks.iter().zip(&sums).filter(|(b, sums)| b.sums != **sums) {
+        eprintln!("8bitdo4linux: firmware of {target:?}: the block at {:#x} is not the original", b.address);
+    }
+    Ok(Runs::Modified)
 }
 
-/// `version` and `beta` of a device, and what [`is_original`] says; the flag tells whether it could be read.
+/// `version` and `beta` of a device, and what [`runs`] says; the flag tells whether it could be read.
 fn result(t: &mut dyn Transport, target: Target, version: u16, beta: bool) -> (Value, bool) {
     // A beta has the number of the version it leads to.
-    let r = if beta { Ok(None) } else { is_original(t, target, version) };
+    let r = if beta { Ok(Runs::Unknown) } else { runs(t, target, version) };
     let text = match &r {
-        Ok(Some(true)) => "original",
-        Ok(Some(false)) => "modified",
-        Ok(None) => "unknown",
+        Ok(Runs::Known([])) => "original",
+        Ok(Runs::Known(_)) => "extended",
+        Ok(Runs::Modified) => "modified",
+        Ok(Runs::Unknown) => "unknown",
         Err(e) => {
             eprintln!("8bitdo4linux: firmware of {target:?}: {}", e.msg);
             "failed"
         }
     };
-    (json!({"version": ultimate2::firmware_string(version), "result": text}), r.is_ok())
+    let mut v = json!({"version": ultimate2::firmware_string(version), "result": text});
+    if let Ok(Runs::Known(functions @ [_, ..])) = r {
+        v["functions"] = functions.iter().map(|m| m.name).collect();
+    }
+    (v, r.is_ok())
 }
 
 /// Compares the running firmware of the controller, and of the dongle if there is one.
@@ -96,7 +115,9 @@ pub mod tests {
         pub dongle: u16,
         /// Product id in the image of the controller.
         controller_id: u16,
-        beta: bool,
+        pub beta: bool,
+        /// It has the switch-off time.
+        pub extended: bool,
         /// Blocks of the controller with other content.
         changed: BTreeSet<u32>,
         /// Requests (counted from 0) whose answer is lost, or comes only after the next one.
@@ -118,6 +139,7 @@ pub mod tests {
                 dongle: 106,
                 controller_id: CONTROLLER,
                 beta: false,
+                extended: false,
                 changed: BTreeSet::new(),
                 lost: BTreeSet::new(),
                 late: BTreeSet::new(),
@@ -166,7 +188,8 @@ pub mod tests {
                         _ => (0x13000, self.dongle, Target::Dongle),
                     };
                     let at = base.wrapping_add(u32_at(18));
-                    let blocks = firmware::original(target, version).unwrap();
+                    let build = usize::from(device == CONTROLLER && self.extended);
+                    let blocks = firmware::builds(target, version).remove(build).blocks;
                     let b = blocks.iter().find(|b| (b.address, b.len) == (at, u32_at(22))).expect("a block");
                     let changed = device == CONTROLLER && self.changed.contains(&at);
                     a[18..20].copy_from_slice(&(b.sums.0 ^ u16::from(changed)).to_le_bytes());
@@ -221,6 +244,22 @@ pub mod tests {
         let want = json!({"controller": {"version": "1.09", "result": "original"}, "dongle": null});
         assert_eq!(compare(&mut f).unwrap(), want);
         assert!(f.sent.iter().all(|r| r[1] != 6));
+    }
+
+    /// Our own build must not look like a foreign one, nor like the original. One other block, and nothing is known.
+    #[test]
+    fn a_firmware_with_extra_functions_is_recognised_by_all_its_blocks() {
+        for attached in [DONGLE, CONTROLLER] {
+            let mut f = Fake::new(attached);
+            f.extended = true;
+            let v = compare(&mut f).unwrap();
+            assert_eq!(v["controller"], json!({"version": "1.10", "result": "extended", "functions": ["switch-off"]}));
+            for at in [0x5000, 0xB000, 0xF000, 0x28800] {
+                f.changed = BTreeSet::from([at]);
+                let v = compare(&mut f).unwrap();
+                assert_eq!(v["controller"], json!({"version": "1.10", "result": "modified"}), "{at:#x}");
+            }
+        }
     }
 
     /// The last block is empty in the original; modified firmware uses it.

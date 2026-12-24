@@ -115,6 +115,7 @@ Everyone else gets one `access_denied` error line.
 8bitdo4linux settings set 0 '{"hotwheel":{"speed":9}}' --live        # use it at once, save it 5 s after the last such change
 8bitdo4linux settings set 0 '{"hotwheel":{"speed":9}}' --no-commit   # use it until power-off; `settings commit` saves it
 8bitdo4linux settings led get|dynamic|hotwheel|custom|off
+8bitdo4linux settings switch-off get|set 30|set never|default   # when the controller switches itself off; needs an extra function, see "Extra functions"
 8bitdo4linux macro upload 0 1 jump P1 jump.ini   # slot index name trigger file; `macro read 0 1`
 8bitdo4linux macro delete 0 1     # slot index
 8bitdo4linux rumble test 128 128 500   # left, right (0-255), ms
@@ -124,6 +125,7 @@ Everyone else gets one `access_denied` error line.
 8bitdo4linux firmware --compare    # is it 8BitDo's original firmware? (only reads; see "Firmware")
 8bitdo4linux firmware install file.dat              # checks whether this 8BitDo firmware could be installed, changes nothing
 8bitdo4linux firmware install file.dat --confirm    # installs it, see "Installing firmware"
+8bitdo4linux firmware install file.dat --with switch-off   # the same with an extra function of ours in it, not tried on a controller yet; see "Extra functions"
 8bitdo4linux firmware recover [file.dat] [--confirm]   # for a controller that does not start any more, see "Repairing a controller"
 8bitdo4linux reset [--yes]         # all profiles, macros, motion and lighting; NOT the stick calibration
 8bitdo4linux backup all.json       # all profiles with their macros, the active one and the LED effect; never replaces a file
@@ -145,13 +147,13 @@ cable and the 2.4 GHz dongle. Alternative on the controller itself: hold LB+RB+V
 
 `reset` returns slots, macros, motion and lighting to the never-written state of a new controller
 (details in docs/profile-protocol.md); it uses only normal profile writes, never the firmware's
-factory commands.
+factory commands. A switch-off time (see "Extra functions") stays: `settings switch-off default` removes it.
 
 ## Backup
 
 `backup` and `restore`, or "Backup" on the page Maintenance in the app, save and restore all three profiles with
 their macros, which of them is active, and the lighting effect. The file ([docs/backup-file.md](docs/backup-file.md))
-is the same for both. It has no pairings, no calibration, no serial numbers or addresses.
+is the same for both. It has no pairings, no calibration, no switch-off time, no serial numbers or addresses.
 
 - The controller has separate profiles for 2.4 GHz (also used with the cable) and Bluetooth. A backup has those of the
   position its switch is in: make one for each. Restoring one over the profiles of the other position is possible;
@@ -189,8 +191,8 @@ other file is refused. The command does not download anything; the desktop app d
 - Dongle: plug it in and leave the controller switched off.
 - Make a backup of your profiles, save settings that you are only trying, and close other programs that talk to the controller,
   like Steam or 8BitDo's page. The computer must not go to sleep.
-- The same or an older version needs `--allow-same-or-older`. If the installed firmware is not a known original,
-  `--allow-modified` is needed.
+- The same or an older version needs `--allow-same-or-older`. If the installed firmware is not a known original
+  (or one with [extra functions](#extra-functions)), `--allow-modified` is needed.
 
 The new firmware goes into a free part of the memory while the old one runs, and is read back completely. Until then
 Ctrl-C, a pulled cable or a crash leave the old firmware as it is, and the next try goes on from there. When
@@ -202,6 +204,38 @@ with `firmware --compare`.
 If the controller does not start any more after that, see the next part. For the dongle no such way is known.
 
 If the message says that the firmware is damaged, do not switch the device off, and install the file again at once.
+
+### Extra functions
+
+**Not tried on a controller yet**, only in an emulator and on a simulated controller. With an extra function the
+controller does not run 8BitDo's firmware any more, but 8BitDo's with a small change of this project in it. Install it
+only if you accept that risk: if the controller does not start with it, the way back is ["Repairing a
+controller"](#repairing-a-controller), and that was not tried on a controller either.
+
+There is one function: `switch-off`. 8BitDo's firmware switches a controller off when no button was pressed for 15
+minutes. With the function you choose the time: 1 to 109 minutes, or never.
+
+    8bitdo4linux firmware install controller-1.10.dat --with switch-off             # checks, changes nothing
+    8bitdo4linux firmware install controller-1.10.dat --with switch-off --confirm   # installs it
+    8bitdo4linux settings switch-off set 30                                         # from then on without installing anything
+
+- You need 8BitDo's own file of controller 1.10, and the controller has to run 1.10 already. The change is made on your
+  computer, and the result is always the same. Everything under "Installing firmware" holds here too.
+- To take the function out, install the same file without `--with`.
+- `firmware --compare` then says "8BitDo's 1.10 with extra functions: switch-off time". 8BitDo's software only sees
+  1.10, and replaces the function when it installs a firmware.
+- The time is one value for the controller: for all profiles, 2.4 GHz and Bluetooth. It is set over the cable or
+  the dongle, not over Bluetooth. Until you set one, and after `settings switch-off default`, it is 15 minutes.
+- A new time counts at once: if the controller was not used for longer than that, it switches off. While the time is
+  saved, 15 minutes count for a moment.
+- "Never" still ends with an empty battery, with Home, and when the link is lost. With the cable the controller stays on
+  anyway.
+- If setting it fails, the message says which time counts now; without a complete value it is 15 minutes. If there is
+  something else in its place in the controller, nothing is written.
+- The value is not in a backup, and `reset` does not remove it. It also stays when 8BitDo's firmware is installed, which
+  does not look at it, and counts again when the function is installed again.
+- `firmware recover` knows only 8BitDo's own firmware. It calls one with extra functions "not a known original", and
+  replaces it.
 
 ### Repairing a controller
 

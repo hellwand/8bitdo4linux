@@ -6,8 +6,9 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use eightbitdo_proto::update::Known;
+use eightbitdo_proto::update::modules::{self, SWITCH_OFF};
 
-use super::sim::{Device, Fault, Sim, image};
+use super::sim::{Device, Fault, Sim, TIME, image};
 use super::*;
 
 const CABLE: Target = Target::ControllerOnCable;
@@ -38,9 +39,10 @@ const STATES: [&str; 9] = [
     "bootloader",
 ];
 
+type Made = (Arc<Vec<u8>>, Arc<UpdateFile>);
+
 /// A made-up file and what the check makes of it. Kept, because the check takes longer than an update here.
-pub(super) fn made_up(target: Target, version: u16) -> (Arc<Vec<u8>>, Arc<UpdateFile>) {
-    type Made = (Arc<Vec<u8>>, Arc<UpdateFile>);
+pub fn made_up(target: Target, version: u16) -> Made {
     static MADE: Mutex<BTreeMap<(u16, u16), Made>> = Mutex::new(BTreeMap::new());
     let make = || {
         let bytes = synthetic::file(target.pid(), version, u32::from(version));
@@ -51,7 +53,22 @@ pub(super) fn made_up(target: Target, version: u16) -> (Arc<Vec<u8>>, Arc<Update
     MADE.lock().unwrap().entry((target.pid(), version)).or_insert_with(make).clone()
 }
 
-const WANT: Install = Install { file: vec![], confirm: true, allow_same_or_older: false, allow_modified: false };
+/// The made-up controller file 1.10 with the switch-off time in it.
+pub fn extended() -> Made {
+    static MADE: Mutex<Option<Made>> = Mutex::new(None);
+    let make = || {
+        let original = made_up(CABLE, 110).0;
+        let known = [Known { target: CABLE, version: 110, sha256: update::sha256(&original).leak() }];
+        let file = UpdateFile::parse_as_with(&original, &known, &[&SWITCH_OFF]).unwrap();
+        let writes = file.blocks().iter().flat_map(|b| &b.writes);
+        let image = writes.flat_map(|w| w.report[18..18 + usize::from(w.report[6])].to_vec());
+        (Arc::new(original[..28].iter().copied().chain(image).collect()), Arc::new(file))
+    };
+    MADE.lock().unwrap().get_or_insert_with(make).clone()
+}
+
+const WANT: Install =
+    Install { file: vec![], functions: vec![], confirm: true, allow_same_or_older: false, allow_modified: false };
 
 impl Case {
     /// An update from the first version to the second one.
@@ -64,6 +81,20 @@ impl Case {
     fn between(target: Target, from: u16, to: u16) -> Case {
         let c = Case::with(target, made_up(target, from).0, made_up(target, to));
         c.device.borrow_mut().original = Some(from);
+        c
+    }
+
+    /// Puts the switch-off time into 1.10.
+    fn adding() -> Case {
+        let c = Case::with(CABLE, made_up(CABLE, 110).0, extended());
+        c.device.borrow_mut().original = Some(110);
+        c
+    }
+
+    /// Takes it out again.
+    fn removing() -> Case {
+        let c = Case::with(CABLE, extended().0, made_up(CABLE, 110));
+        (c.device.borrow_mut().original, c.device.borrow_mut().functions) = (Some(110), &modules::ALL);
         c
     }
 
@@ -329,6 +360,64 @@ fn no_fault_at_any_packet_leaves_a_dead_device_or_a_wrong_answer() {
     }
 }
 
+/// The same with extra functions, in both directions and without any flag: the way back must be as safe as the way there.
+#[test]
+fn no_fault_at_any_packet_harms_a_change_of_the_extra_functions() {
+    for make in [Case::adding, Case::removing] {
+        let ends = every_fault(|| make().nearly_staged());
+        for state in ["installed", "stopped", "update_refused", "waiting", "unclear", "unknown"] {
+            assert!(ends.contains_key(state), "no fault ended as {state}: {ends:?}");
+        }
+    }
+}
+
+/// 1.10 with other functions is neither "the same" nor a modified firmware, and the user is told what replaces what.
+#[test]
+fn extra_functions_are_put_in_and_taken_out_without_a_flag() {
+    let both = "1.10 with extra functions: switch-off time";
+    for (mut c, file, installed, version, text) in [
+        (Case::adding(), both, "8BitDo's 1.10", format!("{both} replaces 1.10"), both),
+        (
+            Case::removing(),
+            "original firmware 1.10",
+            both,
+            format!("1.10 replaces {both}"),
+            "firmware 1.10 is installed",
+        ),
+    ] {
+        let dry = c.install(&Install { confirm: false, ..WANT }).unwrap();
+        let says = |check: &str| {
+            let all = dry["checks"].as_array().unwrap();
+            all.iter().find(|c| c["check"] == check).unwrap()["text"].as_str().unwrap().to_owned()
+        };
+        assert!(says("file").contains(file) && says("installed firmware").ends_with(installed), "{dry}");
+        assert!(dry["ready"] == true && says("version") == version, "{dry}");
+        let r = c.install(&WANT).unwrap();
+        assert!(r["state"] == "installed" && r["text"].as_str().unwrap().contains(text), "{r}");
+        c.check("installed", "a change of functions");
+    }
+    // The same functions again are the same version again.
+    let c = Case::with(CABLE, extended().0, extended());
+    (c.device.borrow_mut().original, c.device.borrow_mut().functions) = (Some(110), &modules::ALL);
+    assert!(refused(&c, Ok(&c.file), false).contains("--allow-same-or-older"));
+}
+
+/// The second chip is only written if the version changes. That is the part of an update which nothing repairs, so it is
+/// not mixed with a firmware that nobody has tried.
+#[test]
+fn extra_functions_need_the_same_version_in_the_controller() {
+    let mut c = Case::with(CABLE, made_up(CABLE, 109).0, extended());
+    c.device.borrow_mut().original = Some(109);
+    assert!(refused(&c, Ok(&c.file), false).contains("they need the installed firmware 1.10"));
+    let e = c.install(&Install { allow_same_or_older: true, allow_modified: true, ..WANT }).unwrap_err();
+    assert!(e.msg.contains("they need the installed firmware 1.10"), "no flag helps: {}", e.msg);
+
+    // What is not known at all stays "modified", also with the marker in it.
+    let c = Case::removing();
+    c.device.borrow_mut().original = None;
+    assert!(refused(&c, Ok(&c.file), false).contains("--allow-modified"));
+}
+
 /// The same from an empty bank: about 48 000 updates. `cargo test --release -- --ignored every_packet`
 #[test]
 #[ignore = "slow without --release"]
@@ -562,4 +651,50 @@ fn the_vendors_files_can_be_installed() {
             c.check("installed", "a whole update");
         }
     }
+}
+
+/// With the vendor's file and the real checksums: put in, used, taken out, put in again.
+#[test]
+fn the_switch_off_time_can_be_installed_and_used() {
+    let Some(dir) = std::env::var_os("EIGHTBITDO4LINUX_FIRMWARE_DIR") else {
+        eprintln!("skipped: EIGHTBITDO4LINUX_FIRMWARE_DIR is not set");
+        return;
+    };
+    let files = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path());
+    let files = files.filter(|p| p.extension().is_some_and(|e| e == "dat")).map(|p| std::fs::read(p).unwrap());
+    let is_right = |f: &UpdateFile| (f.target(), f.version()) == (CABLE, 110);
+    let file = files.into_iter().find(|f| UpdateFile::parse(f).is_ok_and(|f| is_right(&f))).unwrap();
+    let device = Rc::new(RefCell::new(Device::new(CABLE, &file)));
+    let install = |functions: &[&'static modules::Module]| {
+        let file = UpdateFile::parse_with(&file, functions).unwrap();
+        let r = install(&mut Sim(device.clone()), Ok(&file), &WANT, false, &started(), &mut |_, _, _| {}).unwrap();
+        assert_eq!(r["state"], "installed", "{r}");
+        let bus = &mut Sim(device.clone());
+        let node = bus.nodes().remove(0);
+        bus.open(&node).unwrap()
+    };
+    let runs = |t: &mut dyn Transport| crate::ops::firmware::compare(t).unwrap()["controller"]["result"].clone();
+    let limit = || device.borrow().limit();
+
+    let mut t = install(&[&SWITCH_OFF]);
+    assert_eq!((runs(&mut *t), limit()), (json!("extended"), 8999), "nothing is stored yet");
+    crate::ops::switch_off::set(&mut *t, eightbitdo_proto::switch_off::SwitchOff::after(1)).unwrap();
+    assert_eq!(limit(), 599);
+    let mut t = install(&[]);
+    assert_eq!((runs(&mut *t), limit()), (json!("original"), 8999), "8BitDo's firmware does not look at it");
+    assert_eq!(crate::ops::switch_off::get(&mut *t).unwrap_err().code, "no_function");
+    let mut t = install(&[&SWITCH_OFF]);
+    let time = crate::ops::switch_off::get(&mut *t).unwrap();
+    assert_eq!((time, limit()), (json!({"minutes": 1, "stored": true}), 599), "it stayed there");
+    // Outside of the two banks and that sector.
+    let (now, before) = (device.borrow(), Device::new(CABLE, &file));
+    for range in [0..0x5000, 0x56000..TIME, TIME + 0x1000..0x80000] {
+        assert!(now.flash(range.clone()) == before.flash(range));
+    }
+}
+
+fn started() -> Gate {
+    let gate = Gate::default();
+    assert!(gate.start());
+    gate
 }

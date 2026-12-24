@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use clap::{Args, Subcommand};
 use eightbitdo_proto::macros::{MacroFile, MacroUpload};
 use eightbitdo_proto::profile::{Output, is_endless};
-use eightbitdo_proto::update::UpdateFile;
+use eightbitdo_proto::update::{UpdateFile, modules};
 use serde_json::Value;
 
 use crate::client::Client;
@@ -80,12 +80,36 @@ pub enum SettingsCmd {
     },
     /// Save what the controller uses now to its flash (after `set --live` or `--no-commit`)
     Commit(#[command(flatten)] Common),
+    /// After how many minutes without a button the controller switches off (needs the extra function "switch-off")
+    ///
+    /// One value for the controller: all profiles, 2.4 GHz and Bluetooth. It needs 8BitDo's firmware 1.10 with the extra
+    /// function (`firmware install --help`), and stays when another firmware is installed, which ignores it. A new time counts at
+    /// once: a controller that was not used for longer switches off. Not tried on a controller yet.
+    #[command(subcommand)]
+    SwitchOff(SwitchOffCmd),
     /// LED effect: get | dynamic | hotwheel | custom | off
     Led {
         what: String,
         #[command(flatten)]
         common: Common,
     },
+}
+
+#[derive(Subcommand)]
+pub enum SwitchOffCmd {
+    /// Show the time
+    Get(#[command(flatten)] Common),
+    /// Set it: 1 to 109 minutes, or `never`
+    ///
+    /// `never` still ends with an empty battery, with Home and when the link is lost.
+    Set {
+        /// 1 to 109, or never
+        time: String,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Back to the standard, 15 minutes
+    Default(#[command(flatten)] Common),
 }
 
 #[derive(Subcommand)]
@@ -168,8 +192,18 @@ pub enum FirmwareCmd {
     /// The controller has to be connected with the cable and charged to 50 % or more, the dongle needs the controller
     /// switched off. Ctrl-C keeps the old firmware until the installation starts; from then on nothing can stop it.
     /// Tried on a controller, not on a dongle yet.
+    ///
+    /// --with puts an extra function of this project into 8BitDo's file, on this computer. There is one: `switch-off`, the
+    /// time after which the controller switches itself off (then: `settings switch-off set 30`). Only for the
+    /// controller, with 8BitDo's 1.10 as the file and already installed. The result is not 8BitDo's firmware any more, and it was
+    /// NOT TRIED ON A CONTROLLER YET, only in an emulator. If the controller does not start with it, the way back is `firmware
+    /// recover`, not tried either. To take the function out, install the same file without --with.
     Install {
+        /// 8BitDo's file, unmodified
         file: PathBuf,
+        /// Put this extra function into it: switch-off (not tried on a controller yet)
+        #[arg(long, value_name = "FUNCTION")]
+        with: Vec<String>,
         /// Only check, change nothing (the default)
         #[arg(long, conflicts_with = "confirm")]
         dry_run: bool,
@@ -257,6 +291,15 @@ pub fn settings(socket: &Path, cmd: SettingsCmd) -> Result<(), String> {
         SettingsCmd::Commit(c) => {
             run(socket, vec![s("settings"), s("commit")], &c, |_| println!("saved to the controller's flash"))
         }
+        SettingsCmd::SwitchOff(cmd) => {
+            let (args, common) = match cmd {
+                SwitchOffCmd::Get(c) => (vec![s("get")], c),
+                SwitchOffCmd::Set { time, common } => (vec![s("set"), time], common),
+                SwitchOffCmd::Default(c) => (vec![s("default")], c),
+            };
+            let args = [vec![s("settings"), s("switch-off")], args].concat();
+            run(socket, args, &common, |v| println!("{}", switch_off_text(v)))
+        }
         SettingsCmd::Led { what, common } => run(socket, vec![s("settings"), s("led"), what], &common, render_led),
     }
 }
@@ -335,6 +378,15 @@ fn render_saved(v: &Value) {
     println!("calibration saved ({})", t(&v["target"]));
 }
 
+fn switch_off_text(v: &Value) -> String {
+    match (v["minutes"].as_u64(), v["stored"] == true) {
+        (Some(1), true) => s("the controller switches off after 1 minute"),
+        (Some(m), true) => format!("the controller switches off after {m} minutes"),
+        (Some(m), false) => format!("the controller switches off after {m} minutes, the standard"),
+        (None, _) => s("the controller does not switch off by itself, only with an empty battery or a lost link"),
+    }
+}
+
 /// Reads a firmware file and gives it as hex.
 fn firmware_file(file: &Path) -> Result<String, String> {
     let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", file.display());
@@ -349,8 +401,16 @@ fn firmware_file(file: &Path) -> Result<String, String> {
 
 fn update(socket: &Path, cmd: FirmwareCmd) -> Result<(), String> {
     let (args, confirm, json, note, hint) = match cmd {
-        FirmwareCmd::Install { file, confirm, allow_same_or_older, allow_modified, json, .. } => {
+        FirmwareCmd::Install { file, with, confirm, allow_same_or_older, allow_modified, json, .. } => {
+            let names = modules::ALL.map(|m| m.name).join(", ");
+            if let Some(w) = with.iter().find(|w| modules::by_name(w).is_none()) {
+                return Err(format!("there is no extra function \"{w}\", only: {names}"));
+            }
             let mut args = vec![s("firmware"), s("install"), firmware_file(&file)?];
+            if !with.is_empty() && !json {
+                eprintln!("{}\n", modules::WARNING);
+            }
+            args.extend(with.into_iter().flat_map(|w| [s("--with"), w]));
             let flags = [
                 (confirm, "--confirm"),
                 (allow_same_or_older, "--allow-same-or-older"),
@@ -435,6 +495,12 @@ fn firmware_text(v: &Value) -> String {
         None if v["beta"] == true => format!("{version} (beta)"),
         None => s(version),
         Some("original") => format!("matches the original {version}"),
+        Some("extended") => {
+            // A newer daemon may know others.
+            let name = |v: &Value| v.as_str().map(|n| modules::by_name(n).map_or_else(|| s(n), |m| s(m.title)));
+            let functions: Vec<_> = v["functions"].as_array().into_iter().flatten().filter_map(name).collect();
+            format!("8BitDo's {version} with extra functions: {}", functions.join(", "))
+        }
         Some("modified") => format!("differs from the original {version}"),
         Some("unknown") => format!("{version}, no original known here to compare with"),
         Some(_) => format!("{version}, not compared: reading it failed"),
@@ -649,6 +715,8 @@ mod tests {
         let device = |result| firmware_text(&json!({"version": "1.10", "result": result}));
         assert_eq!(device("original"), "matches the original 1.10");
         assert_eq!(device("modified"), "differs from the original 1.10");
+        let ours = json!({"version": "1.10", "result": "extended", "functions": ["switch-off", "new"]});
+        assert_eq!(firmware_text(&ours), "8BitDo's 1.10 with extra functions: switch-off time, new");
         for (result, says) in [("unknown", "no original known"), ("failed", "reading it failed")] {
             let text = device(result);
             assert!(text.contains(says) && !text.contains("the original"), "{text}");
@@ -670,6 +738,16 @@ mod tests {
         assert!(update_text(&v, "Add --confirm").contains("--confirm"));
         let ended = json!({"state": "stopped", "text": "nothing was installed"});
         assert_eq!(update_text(&ended, "Add --confirm"), "nothing was installed\n");
+    }
+
+    /// Why: "never" and the standard come without a stored number, and must not look like 0 or like a value of the user.
+    #[test]
+    fn the_switch_off_time_says_where_it_comes_from() {
+        let text = |minutes: Value, stored| switch_off_text(&json!({"minutes": minutes, "stored": stored}));
+        assert!(text(json!(15), false).ends_with("15 minutes, the standard"));
+        assert!(text(json!(15), true).ends_with("after 15 minutes"));
+        assert!(text(json!(1), true).ends_with("after 1 minute"));
+        assert!(text(Value::Null, true).contains("does not switch off by itself"));
     }
 
     #[test]

@@ -870,6 +870,11 @@ fn parse_accepts_the_contract_shapes_and_rejects_bad_ones() {
     for (a, full) in [(&["rumble", "hold", "255", "0"][..], false), (&["rumble", "hold", "255", "0", "--full"], true)] {
         assert_eq!(parse(&args(a)).unwrap(), Some(Op::RumbleHold { left: 255, right: 0, full }));
     }
+    let switch_off = |a: &[&str]| parse(&args(&[&["settings", "switch-off"], a].concat())).unwrap().unwrap();
+    assert_eq!(switch_off(&["get"]), Op::SwitchOffGet);
+    assert_eq!(switch_off(&["set", "109"]), Op::SwitchOffSet(SwitchOff::after(109)));
+    assert_eq!(switch_off(&["set", "never"]), Op::SwitchOffSet(Some(SwitchOff::NEVER)));
+    assert_eq!(switch_off(&["default"]), Op::SwitchOffSet(None));
     assert_eq!(parse(&args(&["status"])).unwrap(), None);
     for bad in [
         vec!["profile", "get", "3"],
@@ -877,6 +882,13 @@ fn parse_accepts_the_contract_shapes_and_rejects_bad_ones() {
         vec!["profile", "set", "0", "not json"],
         vec!["settings", "set", "0", "[1]"],
         vec!["settings", "led", "rainbow"],
+        vec!["settings", "switch-off"],
+        vec!["settings", "switch-off", "set"],
+        vec!["settings", "switch-off", "set", "0"],
+        vec!["settings", "switch-off", "set", "110"],
+        vec!["settings", "switch-off", "set", "1.5"],
+        vec!["settings", "switch-off", "set", "-1"],
+        vec!["settings", "switch-off", "get", "0"],
         vec!["rumble", "test", "256", "0", "100"],
         vec!["rumble", "test", "1", "1", "0"],
         vec!["rumble", "hold", "256", "0"],
@@ -973,6 +985,12 @@ fn firmware_parse_shapes() {
     assert_eq!(install(&["--confirm"]), (true, false, false));
     assert_eq!(install(&["--allow-modified", "--confirm"]), (true, false, true));
     assert_eq!(install(&["--allow-same-or-older"]), (false, true, false));
+    let functions = |flags: &[&str]| match parse(&args(&[&["firmware", "install", "00ff"], flags].concat())) {
+        Ok(Some(Op::FirmwareInstall(i))) => i.functions.iter().map(|m| m.name).collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    assert!(functions(&["--confirm"]).is_empty(), "only if they are asked for by name");
+    assert_eq!(functions(&["--with", "switch-off", "--confirm"]), ["switch-off"]);
     let recover = |rest: &[&str]| match parse(&args(&[&["firmware", "recover"], rest].concat())) {
         Ok(Some(op @ Op::FirmwareRecover(_))) if op.is_update() => op,
         other => panic!("{other:?}"),
@@ -990,6 +1008,10 @@ fn firmware_parse_shapes() {
         vec!["firmware", "install", "/etc/passwd"],
         vec!["firmware", "install", &large],
         vec!["firmware", "install", "00", "--force"],
+        vec!["firmware", "install", "00", "--with"],
+        vec!["firmware", "install", "00", "--with", "--confirm"],
+        vec!["firmware", "install", "00", "--with", "turbo"],
+        vec!["firmware", "recover", "00", "--with", "switch-off"],
         vec!["firmware", "recover", "--force"],
         vec!["firmware", "recover", "/etc/passwd"],
         vec!["firmware", "recover", "--confirm", "00"],

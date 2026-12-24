@@ -27,6 +27,13 @@ All notable changes to this project are documented in this file. The format foll
   more, from its bootloader (hold LB and RB while you plug the cable in). Without a file it starts a controller again that
   is in the bootloader with its firmware intact. Without `--confirm` it only looks. For the controller only, not for the
   dongle. **Not tried on a device yet** (#111).
+- Command line: extra functions for the controller. `8bitdo4linux firmware install <file> --with switch-off` puts a
+  small change of this project into 8BitDo's firmware 1.10, on your computer, and installs it. After that `8bitdo4linux
+  settings switch-off set 30` chooses after how many minutes without a button the controller switches off: 1 to 109, or
+  `never` (8BitDo's firmware: always 15). Installing the file without `--with` takes it out again. **Not tried on a
+  controller yet**, only in an emulator: this is not 8BitDo's firmware any more, and if the controller does not start
+  with it, the way back is `firmware recover`, which was not tried either. The value is not part of a backup, and
+  `reset` leaves it (#91).
 
 ## [0.3.0] - 2026-12-24
 

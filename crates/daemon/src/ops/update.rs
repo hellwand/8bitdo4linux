@@ -21,6 +21,7 @@ use eightbitdo_proto::commands::{self, Ack, Request};
 use eightbitdo_proto::crc16_modbus;
 use eightbitdo_proto::firmware::{self, Target};
 use eightbitdo_proto::ultimate2::{firmware_string, parse_status};
+use eightbitdo_proto::update::modules::{Module, suffix};
 use eightbitdo_proto::update::{self, FileError, Record, UpdateFile};
 use serde_json::{Value, json};
 
@@ -43,10 +44,12 @@ const COMPARE: &str =
     "compare its firmware with the original (page Firmware in the app, or 8bitdo4linux firmware --compare)";
 
 /// `firmware install`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Install {
-    /// The content of the file, checked here whatever the client says about it.
+    /// The content of the vendor's file, checked here whatever the client says about it.
     pub file: Vec<u8>,
+    /// To be put into it, here: a finished image is never taken from a client.
+    pub functions: Vec<&'static Module>,
     /// Without it only the checks are made, which read.
     pub confirm: bool,
     pub allow_same_or_older: bool,
@@ -242,8 +245,8 @@ struct Ready<'a> {
     t: Box<dyn Transport>,
     /// See [`read_running`].
     before: Vec<(u16, u32)>,
-    /// What runs is a known original.
-    original: bool,
+    /// What runs is a known original, or one with extra functions.
+    known: bool,
 }
 
 #[derive(Default)]
@@ -282,9 +285,10 @@ impl Checks {
             }
         };
         let target = file.target();
-        let (it, to) = (name(target), firmware_string(file.version()));
+        let (it, to) = (name(target), full_name(file.version(), file.functions()));
         (self.target, self.to) = (Some(target), Some(file.version()));
-        self.add("file", true, format!("8BitDo's original firmware {to} for the {it}"));
+        let original = if file.functions().is_empty() { "original " } else { "" };
+        self.add("file", true, format!("8BitDo's {original}firmware {to} for the {it}"));
 
         self.add(
             "settings",
@@ -331,7 +335,7 @@ impl Checks {
         self.add("device", true, format!("one {it}, connected by USB"));
 
         match self.look(&mut *t, &node, file, want, sink) {
-            Ok(Some((before, original))) => Some(Ready { file, node, t, before, original }),
+            Ok(Some((before, known))) => Some(Ready { file, node, t, before, known }),
             Ok(None) => None,
             Err(e) => {
                 self.add("reading", false, format!("the {it} could not be read: {e}"));
@@ -373,8 +377,6 @@ impl Checks {
             return Ok(None);
         }
         self.from = Some(version);
-        let from = firmware_string(version);
-
         let waiting = read_record(t, target)?.is_waiting();
         self.add(
             "no other update",
@@ -391,18 +393,28 @@ impl Checks {
         );
 
         let before = read_running(t, (target, file.version()), "check", sink)?;
-        let original =
-            firmware::original(target, version).is_some_and(|o| o.iter().map(|b| b.sums).collect::<Vec<_>>() == before);
-        let text = match (original, want.allow_modified) {
+        let runs = firmware::recognise(target, version, &before);
+        let (known, from) = (runs.is_some(), full_name(version, runs.unwrap_or_default()));
+        let text = match (known, want.allow_modified) {
             (true, _) => format!("the installed firmware is 8BitDo's {from}"),
             (false, true) => format!("the installed firmware ({from}) is not a known original; allowed"),
             (false, false) => format!(
                 "the installed firmware ({from}) is not a known original of 8BitDo; the command line replaces it with --allow-modified"
             ),
         };
-        self.add("installed firmware", original || want.allow_modified, text);
+        self.add("installed firmware", known || want.allow_modified, text);
 
-        let to = firmware_string(file.version());
+        // The second chip is only written if the version changes: that is left to an update with the original.
+        if !file.functions().is_empty() && version != file.version() {
+            let to = firmware_string(file.version());
+            let text = format!("they need the installed firmware {to}: install the same file first without them");
+            self.add("extra functions", false, text);
+        }
+        let to = full_name(file.version(), file.functions());
+        if version == file.version() && runs.is_some_and(|f| f != file.functions()) {
+            self.add("version", true, format!("{to} replaces {from}"));
+            return Ok(Some((before, known)));
+        }
         let (newer, allowed) = (file.version() > version, want.allow_same_or_older);
         let what = format!("{to} is {} the installed {from}", if newer { "newer than" } else { "not newer than" });
         let hint = match (newer, allowed) {
@@ -411,7 +423,7 @@ impl Checks {
             (false, false) => "; the command line installs it all the same with --allow-same-or-older",
         };
         self.add("version", newer || allowed, what + hint);
-        Ok(Some((before, original)))
+        Ok(Some((before, known)))
     }
 }
 
@@ -434,10 +446,15 @@ fn leave_bootloader(target: Target) -> &'static str {
     }
 }
 
+/// "1.10", or "1.10 with extra functions: ...".
+fn full_name(version: u16, functions: &[&Module]) -> String {
+    firmware_string(version) + &suffix(functions)
+}
+
 /// Without an installation. An earlier one can have left something that may not start again.
-fn keeps(target: Target, original: bool) -> String {
+fn keeps(target: Target, known: bool) -> String {
     let it = name(target);
-    if original {
+    if known {
         return format!("the {it} keeps its old firmware");
     }
     format!(
@@ -608,13 +625,13 @@ fn record(t: &mut dyn Transport, file: &UpdateFile) -> Recorded {
 }
 
 fn update(bus: &mut dyn Bus, ready: Ready, gate: &Gate, sink: &mut Sink) -> End {
-    let Ready { file, node, mut t, before, original } = ready;
+    let Ready { file, node, mut t, before, known } = ready;
     let (target, it) = (file.target(), name(file.target()));
-    let cancelled = || end("cancelled", format!("cancelled; {}", keeps(target, original)));
+    let cancelled = || end("cancelled", format!("cancelled; {}", keeps(target, known)));
     let stopped = |why: String| {
         let text = format!(
             "nothing was installed: {why}; {}. Connect it again and start over; the parts that are done are skipped",
-            keeps(target, original)
+            keeps(target, known)
         );
         end("stopped", text)
     };
@@ -665,7 +682,7 @@ fn update(bus: &mut dyn Bus, ready: Ready, gate: &Gate, sink: &mut Sink) -> End 
     }
     drop(t);
     sink("restarting", 0, 0);
-    after(bus, file, &node, (&before, original), matches!(recorded, Recorded::Yes), sink)
+    after(bus, file, &node, (&before, known), matches!(recorded, Recorded::Yes), sink)
 }
 
 /// What a device that is back says about itself.
@@ -709,12 +726,12 @@ fn after(
     bus: &mut dyn Bus,
     file: &UpdateFile,
     old: &Node,
-    (before, original): (&[(u16, u32)], bool),
+    (before, known): (&[(u16, u32)], bool),
     recorded: bool,
     sink: &mut Sink,
 ) -> End {
     let (it, how) = (name(file.target()), restart_how(file.target()));
-    let to = firmware_string(file.version());
+    let to = full_name(file.version(), file.functions());
     let Some(back) = come_back(bus, (file.target(), file.version()), old, sink) else {
         let nodes = bus.nodes();
         if nodes.iter().any(|n| n.kind == Kind::Bootloader) {
@@ -785,24 +802,25 @@ fn after(
             "not_installed",
             format!(
                 "the {it} is back, and nothing was installed: {}. No update is waiting in it, and it can be tried again",
-                keeps(file.target(), original)
+                keeps(file.target(), known)
             ),
         );
     }
+    let without = if file.functions().is_empty() { "" } else { " without extra functions" };
     end(
         "damaged",
         format!(
-            "the {it} runs, but its firmware is neither the old nor the new one: {}, and install the file again now (on \
-             the command line with --allow-modified and --allow-same-or-older)",
+            "the {it} runs, but its firmware is neither the old nor the new one: {}, and install the file again now{without} \
+             (on the command line with --allow-modified and --allow-same-or-older)",
             stay_on(file.target())
         ),
     )
 }
 
 #[cfg(test)]
-mod sim;
+pub mod sim;
 #[cfg(test)]
 #[path = "../../../proto/src/update/synthetic.rs"]
 mod synthetic;
 #[cfg(test)]
-mod tests;
+pub mod tests;

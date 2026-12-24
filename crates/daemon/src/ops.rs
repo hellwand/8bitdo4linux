@@ -17,7 +17,8 @@ use eightbitdo_proto::profile::{
     Config, GamepadMode, LedEffect, MACROS_PER_SLOT, MacroRecord, Marker, OBJECT_LEN, RecordKind, Rumble, SLOT_COUNT,
     Slot, slot_marker_offset,
 };
-use eightbitdo_proto::update::UpdateFile;
+use eightbitdo_proto::switch_off::SwitchOff;
+use eightbitdo_proto::update::{UpdateFile, modules};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use serde_json::{Value, json};
 
@@ -235,6 +236,10 @@ pub enum Op {
     SettingsCommit,
     LedGet,
     LedSet(LedEffect),
+    /// The switch-off time, only with the extra function for it (see [`switch_off`]).
+    SwitchOffGet,
+    /// `None`: the standard.
+    SwitchOffSet(Option<SwitchOff>),
     MacroUpload(Box<MacroUpload>),
     MacroRead(u8, u8),
     /// Removes a macro from its profile.
@@ -283,6 +288,7 @@ impl Op {
                 | Op::ProfileActive
                 | Op::ProfileGet(_)
                 | Op::LedGet
+                | Op::SwitchOffGet
                 | Op::MacroRead(..)
                 | Op::RumbleTest { .. }
                 | Op::RumbleHold { .. }
@@ -409,6 +415,19 @@ pub fn parse(args: &[String]) -> Result<Option<Op>, OpError> {
                 }
             }
         }
+        ["settings", "switch-off", rest @ ..] => match rest {
+            ["get"] => Op::SwitchOffGet,
+            ["default"] => Op::SwitchOffSet(None),
+            ["set", "never"] => Op::SwitchOffSet(Some(SwitchOff::NEVER)),
+            ["set", minutes] => {
+                let time = minutes.parse().ok().and_then(SwitchOff::after);
+                let max = SwitchOff::MAX_MINUTES;
+                let bad =
+                    || OpError::bad_args(format!("the switch-off time must be 1 to {max} full minutes, or never"));
+                Op::SwitchOffSet(Some(time.ok_or_else(bad)?))
+            }
+            _ => return Err(OpError::bad_args("usage: settings switch-off get | set <minutes>|never | default")),
+        },
         ["macro", "upload", ..] => {
             arity(3)?;
             Op::MacroUpload(Box::new(json_arg("macro JSON", a[2])?))
@@ -454,9 +473,15 @@ pub fn parse(args: &[String]) -> Result<Option<Op>, OpError> {
         ["firmware", "compare"] => Op::FirmwareCompare,
         ["firmware", "install", file, flags @ ..] => {
             let file = firmware_file(file)?;
-            let mut want = update::Install { file, confirm: false, allow_same_or_older: false, allow_modified: false };
-            for flag in flags {
+            let mut want = update::Install { file, ..update::Install::default() };
+            let mut flags = flags.iter();
+            while let Some(flag) = flags.next() {
                 match *flag {
+                    "--with" => {
+                        let name = flags.next().copied().unwrap_or_default();
+                        let unknown = || OpError::bad_args(format!("there is no extra function \"{name}\""));
+                        want.functions.push(modules::by_name(name).ok_or_else(unknown)?);
+                    }
                     "--confirm" => want.confirm = true,
                     "--allow-same-or-older" => want.allow_same_or_older = true,
                     "--allow-modified" => want.allow_modified = true,
@@ -1027,6 +1052,8 @@ pub fn run(op: &Op, known: Option<&Config>, t: &mut dyn Transport, sink: &mut Si
         Op::CalibrateSave(Some(target)) => calibrate::save(t, *target, sink),
         Op::CalibrateSave(None) => Err(OpError { code: "internal", msg: "calibrate save without a target".into() }),
         Op::CalibrateAbort | Op::Firmware | Op::FirmwareInstall(_) | Op::FirmwareRecover(_) => Ok(Outcome::default()),
+        Op::SwitchOffGet => Ok(Outcome { result: switch_off::get(t)?, ..Outcome::default() }),
+        Op::SwitchOffSet(time) => Ok(Outcome { result: switch_off::set(t, *time)?, ..Outcome::default() }),
         Op::FirmwareCompare => Ok(Outcome { result: firmware::compare(t)?, ..Outcome::default() }),
         Op::Reset => reset(t, sink),
     }
@@ -1209,6 +1236,7 @@ fn read_macro_records(t: &mut dyn Transport, base: &Config, slot: u8, sink: &mut
 
 mod calibrate;
 pub mod firmware;
+mod switch_off;
 #[cfg(test)]
 pub mod tests;
 pub mod update;

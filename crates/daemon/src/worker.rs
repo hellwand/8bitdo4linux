@@ -731,6 +731,20 @@ impl Dev {
         Ok(v)
     }
 
+    /// Like [`Dev::compare_firmware`], which it does first. The value has no part in the profiles.
+    fn switch_off(&mut self, op: &Op, t: &mut dyn Transport) -> Result<serde_json::Value, OpError> {
+        self.stop_rumble(t)?;
+        let last_query = self.last_query;
+        let r = self.exec(|_| ops::run(op, None, t, &mut |_, _, _| {}));
+        self.last_query = last_query;
+        // Also after a failure, and if nobody knows the way: too often costs one read before the next commit.
+        let on_cable = self.attached.is_some_and(|i| i.pid != Target::Dongle.pid());
+        if !on_cable && self.connection != Connection::Cable {
+            self.hidden_until = Some(Instant::now() + RESTART_HIDDEN);
+        }
+        r.map(|o| o.result)
+    }
+
     /// During a calibration session only `save` and `abort` are allowed, in D-input mode nothing at all.
     fn gate(&self, op: &Op) -> Result<(), OpError> {
         if self.mode == Mode::Dinput {
@@ -1080,7 +1094,7 @@ impl Worker {
                 d.end_rumble();
             }
         }
-        let file = UpdateFile::parse(&want.file);
+        let file = UpdateFile::parse_with(&want.file, &want.functions);
         update::install(bus, file.as_ref().map_err(|e| *e), want, self.unsaved(), &self.update, sink)
     }
 
@@ -1125,6 +1139,7 @@ impl Worker {
         match job.op {
             Op::Firmware => return Ok(d.firmware(&mut t)),
             Op::FirmwareCompare => return d.compare_firmware(&mut t),
+            Op::SwitchOffGet | Op::SwitchOffSet(_) => return d.switch_off(&job.op, &mut t),
             _ => {}
         }
         let mut op = job.op.clone();
@@ -2521,10 +2536,30 @@ mod tests {
         assert!(!d.may_have_forgotten(), "over the cable nothing is hidden");
     }
 
+    /// It compares the firmware first, with the same effect on the dongle, also if it then fails. The value is no part of
+    /// the profiles: nothing of them is saved, forgotten or announced as changed.
+    #[test]
+    fn the_switch_off_time_leaves_the_profiles_alone_and_hides_a_restart() {
+        for (pid, connection, hides) in [(0x6013, Connection::Unknown, true), (0x6012, Connection::Cable, false)] {
+            for op in [Op::SwitchOffGet, Op::SwitchOffSet(None)] {
+                let mut d = test_dev();
+                d.connection = connection;
+                d.note(&Outcome { config: Some(Fake::new(IMG_02).config()), ..Outcome::default() });
+                d.image = Some(Fake::new(IMG_02).config());
+                (d.unsaved, d.commit_at) = (true, Some(Instant::now() + COMMIT_DELAY));
+                let before = (d.profiles.clone(), d.commit_at);
+                assert_eq!(d.switch_off(&op, &mut FirmwareFake::new(pid)).unwrap_err().code, "no_function");
+                assert!(d.unsaved && !d.torn && d.image.is_some() && d.last_query.is_none());
+                assert_eq!((d.profiles.clone(), d.commit_at), before);
+                assert_eq!(d.may_have_forgotten(), hides);
+            }
+        }
+    }
+
     /// The controller must not be read in D-input mode nor in the middle of a calibration.
     #[test]
     fn firmware_commands_are_gated_like_the_others() {
-        for op in [Op::Firmware, Op::FirmwareCompare] {
+        for op in [Op::Firmware, Op::FirmwareCompare, Op::SwitchOffGet, Op::SwitchOffSet(None)] {
             assert_eq!(calibrating_dev().gate(&op).unwrap_err().code, "device_busy");
             let mut d = test_dev();
             d.mode = Mode::Dinput;
@@ -2613,7 +2648,9 @@ mod tests {
     /// No device is touched for a file that is not the vendor's, during a calibration or in D-input mode.
     #[test]
     fn an_update_is_refused_without_a_look_at_the_bus() {
-        let confirm = Install { file: vec![0; 40476], confirm: true, allow_same_or_older: true, allow_modified: true };
+        let file = vec![0; 40476];
+        let confirm =
+            Install { file, functions: vec![], confirm: true, allow_same_or_older: true, allow_modified: true };
         let install = |w: &mut Worker| w.install_on(&mut NoBus, &confirm, &mut |_, _, _| {}).unwrap_err().code;
         let mut w = test_worker();
         assert_eq!(install(&mut w), "update_refused");

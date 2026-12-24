@@ -27,7 +27,7 @@ Failure: `{"id":1,"ok":false,"error":"human readable message","code":"machine_co
 Error codes: `access_denied`, `bad_request` (unparseable line or missing id/args),
 `unknown_command`, `bad_args`, `no_device`, `device_busy`, `device_error`,
 `read_only_mode` (the controller is in D-input mode, see "State object"), `update_refused` (a check before a
-firmware update failed), `internal`.
+firmware update failed), `no_function` (the firmware in the controller lacks the extra function for this), `internal`.
 `code` may be absent in old daemons; clients must rely on `ok` and show `error`.
 
 ## Commands
@@ -54,13 +54,14 @@ Slots are 0-based. Complex values travel as one JSON string argument. A trailing
 | `["settings","set","<slot>","<merge patch>","--live"]`, or `"--no-commit"` last | as above plus `"saved":false`: the controller uses the values, its flash does not have them yet ("Settings without a commit" below). `settings set` without them also reports `saved` |
 | `["settings","commit"]` | `{"saved":true}`: one flash commit of everything the controller holds, also if nothing was unsaved |
 | `["settings","led","get\|dynamic\|hotwheel\|custom\|off"]` | `{"effect":"Hotwheel"}`; setting also returns `"verified"` |
+| `["settings","switch-off","get"]`, `["settings","switch-off","set","<1-109>\|never"]`, `["settings","switch-off","default"]` | `{"minutes":30,"stored":true}`, see "Switch-off time" below |
 | `["macro","upload","<MacroUpload JSON>"]` | `{"slot":0,"index":1,"steps":39,"verified":true}`. `device_error` if it breaks off or the steps read back differ. The macro may be incomplete then: a record with `max_steps` 0 and a `cycles_num` or `key_map` that is not 0, which plays nothing. Upload it again or delete it ("Saving a macro" in [profile-protocol.md](profile-protocol.md)) |
 | `["macro","read","<slot>","<index>"]` | `{"slot","index","name","trigger","cycles","interval_ms","steps":[…]}` |
 | `["macro","delete","<slot>","<index>"]` | `{"slot":0,"index":1,"verified":true}`; removes the macro from the profile. `bad_args` if there is no such macro. After a deletion that broke off, sending it again saves it |
 | `["rumble","test","<left 0-255>","<right 0-255>","<ms 1-5000>"]` | `{"left":128,"right":128,"ms":500}`; motors on, wait, then an explicit stop (command `08`, no ack exists). The controller itself ends each command after about 1 s |
 | `["rumble","hold","<left 0-255>","<right 0-255>"]` | `{"left":128,"right":0}`; returns at once. The motors run for 700 ms unless it is sent again (every 250 ms is fine), so they stop if the client crashes; `0 0` stops them at once, and so does any other device command, also the commit after `settings set --live`. Daemons up to 0.1.5 answer `bad_args`. The controller multiplies the strengths with the vibration levels of the active profile; with `"--full"` last they count as the highest level ("Vibration above the saved level" below) |
 
-Every successful reply in this table also carries `"rev"`: `profiles.rev` of the state object after the
+Every successful reply in this table but `settings switch-off` also carries `"rev"`: `profiles.rev` of the state object after the
 command (daemons up to 0.1.5 leave it out, and it is missing until a profile command has read the
 configuration). A write raises it by one, except one with `"plan":"empty"`. So a client can tell the
 `state` event about its own write from others, and sees in the reply whether somebody else wrote in
@@ -100,7 +101,9 @@ no `rev`. Daemons up to 0.3.0 answer `unknown_command`.
 - `original`: every block equals 8BitDo's firmware of that version. This is a match, not a proof: modified firmware can
   give false answers. The controller's second chip (sticks, triggers, lights) is not covered; what runs on it cannot
   be read.
-- `modified`: everything was read, and at least one block differs. The daemon logs which.
+- `extended`: every block equals 8BitDo's firmware of that version with extra functions of this project in it, and
+  `"functions":["switch-off"]` names them ("Extra functions" below). As with `original` a match is no proof.
+- `modified`: everything was read, and it is neither of the two. The daemon logs which blocks differ from the original.
 - `unknown`: there are no values for this version (known: controller 1.09 and 1.10, dongle 1.04 and 1.06), or it is a
   beta. Nothing was read.
 - `failed`: reading broke off. `version` is `null` if not even that could be read.
@@ -131,7 +134,8 @@ Flags:
 
 - `--confirm`: install. Without it only the checks are made, which read.
 - `--allow-same-or-older`: also if the file is not newer than the installed firmware.
-- `--allow-modified`: also if the installed firmware is not a known original.
+- `--allow-modified`: also if the installed firmware is neither a known original nor one with extra functions.
+- `--with <function>`: puts an extra function into the file, see "Extra functions". Can be repeated for others.
 
 ```json
 {"state":"checked","ready":false,"target":"dongle","from":"1.06","to":"1.06","text":"not possible; nothing was changed",
@@ -141,9 +145,10 @@ Flags:
 Checks, in this order: `file`, `settings` (nothing unsaved, also not of a controller that is away), `device` (exactly
 one is connected: the controller with the cable, or the dongle; and nothing is in its bootloader), `controller off`
 (dongle only) or `battery` (controller only: at least 50 %), `product` (the id in the running firmware), `no other
-update`, `installed firmware` (is it original), `version`. A failed `file`, `device` or `product`
-ends the list; `reading` with `"ok":false` is added if the device stops answering. `target`, `from` and `to` are `null` if
-they are not known. With `--confirm` a failed check is an error, `update_refused`, with the texts of all failed ones.
+update`, `installed firmware` (is it original, or one with extra functions), `extra functions` (only if it failed),
+`version`. A failed `file`, `device` or `product` ends the list; `reading` with `"ok":false` is added if the device
+stops answering. `target`, `from` and `to` are `null` if they are not known. With `--confirm` a failed check is an
+error, `update_refused`, with the texts of all failed ones.
 
 Then the image goes into a second bank of the device while the old firmware runs. Blocks that are there already are
 skipped, so an interrupted update goes on where it was. All of it is read back before the install command. `progress` events:
@@ -172,6 +177,36 @@ from any connection, closing the connection that sent `install`, and stopping th
 - If the daemon is killed after the install command and before the restart, the next restart of the device installs the
   firmware. A new daemon does not go on with an update by itself.
 - The packets: [profile-protocol.md](profile-protocol.md), "Installing firmware".
+
+### Extra functions
+
+**Not tried on a controller yet**, only in an emulator and on a simulated controller. With `--with switch-off` the
+daemon puts a change of this project into 8BitDo's file and installs the result like any other. It takes only 8BitDo's
+own file of controller 1.10, never a finished image, and the result has to have known checksums. `bad_args` for an
+unknown function.
+
+- The controller has to run 1.10 already, or the check `extra functions` fails, whatever the flags: its second chip
+  is only written if the version changes, and that part cannot be undone if it breaks off.
+- 1.10 with other functions than the installed 1.10 needs no `--allow-same-or-older`, so the file without `--with` takes
+  the functions out. With the same functions it is the same version.
+- `text` and `checks` name the functions, `from` and `to` are only the versions.
+- `firmware recover` knows only the originals and has no `--with`.
+
+### Switch-off time
+
+`settings switch-off` works if the running firmware has the function `switch-off`, which is checked each time by the
+checksums of all its blocks, as in `firmware compare` and with the same effect on the dongle. Otherwise `no_function`.
+
+- `minutes`: 1 to 109, or `null` for never. `stored` is `false` if there is no value; `minutes` is then 15, the
+  standard.
+- One value for the controller, for both positions of its switch. It is not in the profiles, so there is no `rev`,
+  nothing is unsaved, `reset` leaves it, and backups do not have it.
+- `set` and `default` write only if the value is another one. Before that the place has to be empty or to have a value
+  from this command and nothing else; if not, or if it cannot be read, nothing is written (`device_error`).
+- Then it is erased, read, written and read back. The reply is a success if the right value was read back. Else the
+  `device_error` says whether the old time or the standard counts now, or that it is not known.
+- A new time counts at once: over the dongle a controller that was not used for longer switches off, maybe before the
+  value can be read back.
 
 ### Repairing a controller
 

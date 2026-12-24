@@ -27,7 +27,7 @@ Both use `crates/proto/src/backup.rs`. One JSON object, UTF-8, at most 2 MiB:
   The profile part names none of them; `slot` in a macro is always 0.
 - `missing_macros`: names of macros that could not be read, because the switch was at BT or because saving them to the
   controller had been interrupted.
-- Not in it: pairings, calibration, serial number, addresses.
+- Not in it: pairings, calibration, the switch-off time of the extra function, serial number, addresses.
 
 `version` is raised when an older program could not restore the file correctly; it then refuses it. All fields have to
 be there and no others. Checked before anything is sent: the ranges of the settings that are in use, lengths of names,

@@ -4,6 +4,9 @@
 //! The start and the bootloader of the controller are modelled on the code of the two bootloaders: a copy with a valid
 //! record is repeated after a power loss, one without is not, an empty first sector ends in reading for hours, and a
 //! damaged image can be started. The normal way was seen on a controller, the traps were not.
+//!
+//! It also has the macro commands, which reach any address, the dongle in between, whose own flash answers on channel 5,
+//! and what the extra function for the switch-off time makes of its record.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
@@ -14,11 +17,14 @@ use std::time::Duration;
 
 use eightbitdo_proto::crc16_modbus;
 use eightbitdo_proto::firmware::{self, Target};
+use eightbitdo_proto::update::modules::Module;
 
 use super::*;
 
 const BANK_A: usize = 0x5000;
 const SECTOR: usize = 0x1000;
+/// Where the switch-off time is stored. Empty in a new controller.
+pub const TIME: usize = 0x78000;
 
 /// What happens at one packet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +78,10 @@ pub struct Device {
     running: Option<Vec<u8>>,
     /// Pretends that the image it was made with is the original of this version, until another one is installed.
     pub original: Option<u16>,
+    /// With `original`: that one with these extra functions.
+    pub functions: &'static [&'static Module],
+    /// This is a controller, and a dongle 1.06 is at the USB port.
+    pub behind_dongle: bool,
     pub controller_linked: bool,
     /// A dongle without a controller, by its USB id.
     pub idle: bool,
@@ -95,7 +105,7 @@ pub struct Device {
     /// LB and RB are pressed at the next restart: it stays in the bootloader and does not look at the record.
     pub buttons_are_pressed: bool,
     pub ignores_install: bool,
-    /// The bootloader erases nothing, and says that all is well.
+    /// It erases nothing on `04` in the bootloader or on `04 01`, and says that all is well.
     pub ignores_erase: bool,
     pub ignores_restart: bool,
     /// The bootloader does not install, and clears the record.
@@ -113,7 +123,11 @@ pub struct Device {
 /// Everything that is not firmware: the bootloader, pairings, profiles, calibration.
 fn others() -> &'static Vec<u8> {
     static OTHERS: OnceLock<Vec<u8>> = OnceLock::new();
-    OTHERS.get_or_init(|| (0..0x80000u32).map(|i| (i * 7 + (i >> 8)) as u8).collect())
+    OTHERS.get_or_init(|| {
+        let mut flash: Vec<u8> = (0..0x80000u32).map(|i| (i * 7 + (i >> 8)) as u8).collect();
+        flash[TIME..TIME + SECTOR].fill(0xFF);
+        flash
+    })
 }
 
 /// CRC-16 and byte sum. Kept, because the tests ask for the same blocks thousands of times.
@@ -126,6 +140,16 @@ fn sums_of(part: &[u8]) -> (u16, u32) {
     let sums = (crc16_modbus(part), part.iter().map(|&b| u32::from(b)).sum());
     known.insert(part.to_vec(), sums);
     sums
+}
+
+/// The address that the firmware makes of bank, slot and offset in a macro command. It checks none of them.
+fn macro_place(p: &[u8; 64]) -> usize {
+    let (slot, offset) = (usize::from(p[4]), u32::from_le_bytes(p[14..18].try_into().unwrap()) as usize);
+    match p[5] {
+        3 => (slot + 0x18) * 0x4000 + offset,
+        1 => (slot + 0x1B) * 0x4000 + offset,
+        _ => 0x60000,
+    }
 }
 
 /// The image of a firmware file.
@@ -150,6 +174,8 @@ impl Device {
             flash,
             running: Some(image(file).to_vec()),
             original: None,
+            functions: &[],
+            behind_dongle: false,
             controller_linked: false,
             idle: target == Target::Dongle,
             battery: [80; 2],
@@ -205,6 +231,24 @@ impl Device {
         self.flash[..BANK_A] == others()[..BANK_A] && self.flash[end..] == others()[end..]
     }
 
+    /// Of a device without an update: every byte but the place of the switch-off time is as it was, also the firmware.
+    pub fn only_the_time_changed(&self) -> bool {
+        let fresh = Device::new(self.target, &[&[0; 28], self.running.as_deref().unwrap_or(&[0; 0x23800])].concat());
+        let same = |range: std::ops::Range<usize>| self.flash[range.clone()] == fresh.flash[range];
+        same(0..TIME) && same(TIME + SECTOR..self.flash.len())
+    }
+
+    /// After how many steps of 100 ms without a button the running firmware switches off, as its code does it.
+    pub fn limit(&self) -> u32 {
+        let code = self.running.as_ref().map(|r| &r[0xF3D0 - BANK_A..][..4]);
+        if code != Some(&[0xFB, 0x97, 0x36, 0x9E]) {
+            return 8999;
+        }
+        let (marker, both) = (self.word(TIME), self.word(TIME + 4));
+        let (check, limit) = (both >> 16, both & 0xFFFF);
+        if marker == 0x3146_464F && limit + check == 0xFFFF && limit >= 599 { limit } else { 8999 }
+    }
+
     fn word(&self, at: usize) -> u32 {
         u32::from_le_bytes(self.flash[at..at + 4].try_into().unwrap())
     }
@@ -212,6 +256,10 @@ impl Device {
     pub fn update_waits(&self) -> bool {
         let crc = u32::from(crc16_modbus(&self.flash[self.record..self.record + 0x30]));
         self.word(self.record + 0x18) == 0xAEB1_4D6C && self.word(self.record + 0x30) == crc
+    }
+
+    fn version(&self) -> u16 {
+        self.original.unwrap_or(self.half(BANK_A + 2) as u16)
     }
 
     fn half(&self, at: usize) -> usize {
@@ -412,7 +460,8 @@ impl Device {
             && p[if boot { 1 } else { 2 }] == 0x03
         {
             let (base, at) = if boot { (0, 13) } else { (self.base, 14) };
-            self.bad_place = Some(base + u32::from_le_bytes(p[at..at + 4].try_into().unwrap()) as usize);
+            let place = base + u32::from_le_bytes(p[at..at + 4].try_into().unwrap()) as usize;
+            self.bad_place = Some(if !boot && p[1] == 4 { macro_place(p) + 4 } else { place });
             let reply = self.execute(p, false, false);
             self.replies.push_back(reply);
             if !always {
@@ -451,7 +500,22 @@ impl Device {
             a[..6].copy_from_slice(&[2, 4, 4, 0, p[2], p[3]]);
             match (p[2], p[3], self.target) {
                 (0x41, 0, Target::ControllerOnCable) => a[18] = 3,
+                (0x00, 1, _) => {
+                    let (version, pid) =
+                        if self.behind_dongle { (106, 0x6013) } else { (self.version(), self.target.pid()) };
+                    a[18..20].copy_from_slice(&version.to_le_bytes());
+                    a[22..24].copy_from_slice(&pid.to_le_bytes());
+                }
+                // They acknowledge everything, and check neither the place nor the CRC.
+                (0x04, 1, Target::ControllerOnCable) if !refused && !self.ignores_erase => {
+                    self.erase(macro_place(p), half)
+                }
+                (0x03, 1, Target::ControllerOnCable) if !refused => {
+                    self.program(macro_place(p), &p[18..18 + if half { 5 } else { len }]);
+                }
+                (0x04 | 0x03, 1, _) => {}
                 (0x21, 1, Target::ControllerOnCable) => {
+                    a[19..21].copy_from_slice(&self.version().to_le_bytes());
                     a[18] = self.battery[0];
                     self.battery[0] = self.battery[1];
                 }
@@ -463,11 +527,28 @@ impl Device {
             }
             return a;
         }
-        assert_eq!((p[1], p[3]), (5, 0), "nothing over the radio, and nothing like 51 00 or 61 01");
+        assert_eq!(p[3], 0, "nothing like 51 00 or 61 01");
+        assert!(p[1] == 5 || p[1] == 6 && self.behind_dongle, "nothing over the radio");
         a[..5].copy_from_slice(&[2, 5, u8::from(refused), 0, p[2]]);
         a[6..18].copy_from_slice(&p[6..18]);
         if refused {
             return a;
+        }
+        if self.behind_dongle {
+            assert!(matches!(p[2], 0x05 | 0xC3), "over the radio only reading");
+            if p[1] == 5 {
+                // The dongle answers. Nobody has tried what it has there; empty is the most dangerous answer.
+                let empty = [0xFF; SECTOR];
+                match p[2] {
+                    0x05 => a[18..18 + len].copy_from_slice(&empty[..len]),
+                    _ => {
+                        let (crc, sum) = sums_of(&empty);
+                        a[18..20].copy_from_slice(&crc.to_le_bytes());
+                        a[20..24].copy_from_slice(&sum.to_le_bytes());
+                    }
+                }
+                return a;
+            }
         }
         let offset = u32_at(14);
         let place = (self.base as u32).wrapping_add(offset) as usize;
@@ -486,7 +567,9 @@ impl Device {
             0xC3 => {
                 let at = (self.base as u32).wrapping_add(u32_at(18)) as usize;
                 let part = &self.flash[at..at + ((u32_at(22) as usize & 0x7FFF) >> 7) * 0x80];
-                let blocks = self.original.and_then(|v| firmware::original(self.target, v)).unwrap_or_default();
+                let builds = self.original.map(|v| firmware::builds(self.target, v)).unwrap_or_default();
+                let build = builds.into_iter().find(|b| b.functions == self.functions);
+                let blocks = build.map(|b| b.blocks).unwrap_or_default();
                 let original = blocks.iter().find(|b| b.address as usize == at).map(|b| b.sums);
                 let (crc, sum) = original.unwrap_or_else(|| sums_of(part));
                 a[18..20].copy_from_slice(&crc.to_le_bytes());
