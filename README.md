@@ -183,7 +183,7 @@ too.
 `firmware install <file>` takes an unmodified `.dat` file of 8BitDo: controller 1.09 or 1.10, dongle 1.04 or 1.06. Any
 other file is refused. The command does not download anything; the desktop app does (page Firmware). Without `--confirm` it only checks everything and shows the result.
 
-- Controller: connect it with the USB cable. It is never updated over the dongle. Its battery needs 30 % or more: if the
+- Controller: connect it with the USB cable. It is never updated over the dongle. Its battery needs 50 % or more: if the
   cable slips while the chip for sticks, triggers and lights is written, only the battery can finish that.
 - Dongle: plug it in and leave the controller switched off.
 - Make a backup of your profiles, save settings that you are only trying, and close other programs that talk to the controller,
@@ -198,8 +198,9 @@ until the result is there. The device gets a minute to come back. At the end the
 file. If something went wrong, the message says what state the device is in and what to do. If there is no message, look
 with `firmware --compare`.
 
-If the controller does not start any more after that, hold LB and RB while you plug the cable in, then install the firmware
-with 8BitDo's own software. We have not tried this. For the dongle no such way is known.
+If the controller does not start any more after that: unplug the cable and the dongle, hold Home for about 12 seconds, then hold
+LB and RB while you plug the cable in. It shows up as "8BitDo Boot", and 8BitDo's own software can install the firmware. We
+tried LB and RB with a working controller, but not the rest. For the dongle no such way is known.
 
 If the message says that the firmware is damaged, do not switch the device off, and install the file again at once.
 

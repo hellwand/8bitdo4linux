@@ -28,8 +28,9 @@ const TRIES: usize = 3;
 /// How long the device may take to install and to come back; the vendor's app needed 8 s for a controller.
 const RETURN_WAIT: Duration = Duration::from_secs(60);
 /// In percent, also with the cable: if that slips while the second chip is written, only the battery carries it to the
-/// end, and nothing repairs a chip that is half written. The bootloader does not check it. The number is our judgement.
-const BATTERY_MIN: u8 = 30;
+/// end, and nothing repairs a chip that is half written. The bootloader does not check it. The number is our
+/// judgement: with power from the cable the level reads up to about 20 % too high.
+const BATTERY_MIN: u8 = 50;
 const LOOK_EVERY: Duration = Duration::from_millis(500);
 /// The texts are shown by the command line and by the app.
 const COMPARE: &str =

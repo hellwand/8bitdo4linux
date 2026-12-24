@@ -196,8 +196,8 @@ fn everything_that_is_not_right_is_refused_before_the_first_write() {
     says(c, Ok(&c.file), false, "switch it off");
 
     let c = &Case::new(CABLE);
-    c.device.borrow_mut().battery = [29; 2];
-    says(c, Ok(&c.file), false, "the battery is at 29 %");
+    c.device.borrow_mut().battery = [49; 2];
+    says(c, Ok(&c.file), false, "the battery is at 49 %");
 
     let c = &mut Case::new(CABLE);
     c.device.borrow_mut().original = None;
@@ -508,10 +508,10 @@ fn a_device_that_stays_in_the_bootloader_is_told_the_way_out() {
 #[test]
 fn the_battery_is_looked_at_again_before_there_is_no_way_back() {
     let mut c = Case::new(CABLE).nearly_staged();
-    c.device.borrow_mut().battery = [30, 29];
+    c.device.borrow_mut().battery = [50, 49];
     assert_eq!(c.state(), "stopped");
     assert!(c.device.borrow().got.iter().all(|g| g.1 != 0xC4));
-    c.device.borrow_mut().battery = [30; 2];
+    c.device.borrow_mut().battery = [50; 2];
     assert_eq!(c.state(), "installed");
 }
 

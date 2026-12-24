@@ -165,7 +165,7 @@ pub struct FirmwareArgs {
 pub enum FirmwareCmd {
     /// Install an original 8BitDo firmware file (.dat). Without --confirm it only checks everything
     ///
-    /// The controller has to be connected with the cable and charged to 30 % or more, the dongle needs the controller
+    /// The controller has to be connected with the cable and charged to 50 % or more, the dongle needs the controller
     /// switched off. Ctrl-C keeps the old firmware until the installation starts; from then on nothing can stop it.
     /// This was not tried on a device yet.
     Install {
