@@ -57,6 +57,7 @@ use eightbitdo_proto::plan::{self, Diff};
 use eightbitdo_proto::profile::{
     Button, ButtonMap, Config, GamepadMode, LedEffect, MACROS_PER_SLOT, Marker, Name, Output, SLOT_COUNT, Slot,
 };
+use eightbitdo_proto::update::RESCUE;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -1133,17 +1134,23 @@ fn install(shared: &Mutex<Shared>, args: &[String], id: u64, out: &mut UnixStrea
         return Err(("update_refused", failed.join(". ")));
     }
 
+    let keeps = if dongle || mock().mock.compared == "original" {
+        "keeps its old firmware"
+    } else {
+        "keeps the firmware that it had, which is not a known original. If an installation has damaged it, do not switch it \
+         off and install the file again"
+    };
     for (phase, steps) in [("transfer", 20), ("verify", 5)] {
         for done in 1..=steps {
             report(json!({"phase": phase, "done": done * 100 / steps, "total": 100}));
             if mock().mock.update == Update::Cancelled {
-                return ends("cancelled", format!("cancelled; the {it} keeps its old firmware"));
+                return ends("cancelled", format!("cancelled; the {it} {keeps}"));
             }
             if mock().mock.gone != dongle {
                 let why = if dongle { "a controller was switched on" } else { "the connection broke (No such device)" };
                 let text = format!(
-                    "nothing was installed, the {it} keeps its old firmware: {why}. Connect it again and start over; the \
-                     parts that are done are skipped"
+                    "nothing was installed: {why}; the {it} {keeps}. Connect it again and start over; the parts that \
+                     are done are skipped"
                 );
                 return ends("stopped", text);
             }
@@ -1177,22 +1184,30 @@ fn install(shared: &Mutex<Shared>, args: &[String], id: u64, out: &mut UnixStrea
             sh.mock.compared = "original".into();
         }
     }
+    if state == "damaged" {
+        mock().mock.compared = "modified".into();
+    }
     let text = match state.as_str() {
         "installed" if dongle => format!("firmware {to} is installed and was read back completely"),
         "installed" => format!(
             "firmware {to} is installed and was read back completely. Try both sticks, the triggers and the lights: their \
              chip cannot be compared"
         ),
-        "bootloader" => "the controller stays in its bootloader and does not work at the moment. The update may still wait \
+        "bootloader" => format!(
+            "the controller stays in its bootloader and does not work at the moment. The update may still wait \
                          in it, and is installed when it leaves the bootloader. Do this: unplug the cable (that alone does \
                          not end it), hold Home for about 12 seconds, let go, and connect it again without pressing LB or \
                          RB. Then leave it alone for a minute, and compare its firmware with the original (page Firmware in \
-                         the app, or 8bitdo4linux firmware --compare). If it is in the bootloader again, it needs the \
-                         original firmware from a tool that can talk to the bootloader; this one cannot"
-            .to_owned(),
+                         the app, or 8bitdo4linux firmware --compare). {RESCUE}"
+        ),
+        "unknown" => format!(
+            "the controller did not come back within 60 seconds. It may still be installing: leave it alone for two minutes. \
+             Then restart it: unplug the cable, hold Home until it is off, and connect it again, and compare its firmware \
+             with the original (page Firmware in the app, or 8bitdo4linux firmware --compare). {RESCUE}"
+        ),
         "damaged" => format!(
-            "the {it} runs, but its firmware is neither the old nor the new one. Do not switch it off. Install the file \
-             again now (on the command line with --allow-modified and --allow-same-or-older)"
+            "the {it} runs, but its firmware is neither the old nor the new one: do not switch it off, and install the \
+             file again now (on the command line with --allow-modified and --allow-same-or-older)"
         ),
         other => format!("the update ended as {other}"),
     };

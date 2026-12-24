@@ -92,17 +92,25 @@ impl Test {
             }
             pump(50);
         }
+        panic!("never shows {text}, but {:?}", self.texts());
+    }
+
+    fn texts(&self) -> Vec<gtk::glib::GString> {
         let there = std::cell::RefCell::new(Vec::new());
         find_in::<gtk::Label>(self.window().expect("the window").upcast_ref(), |l| {
             there.borrow_mut().push(l.text());
             false
         });
-        panic!("never shows {text}, but {:?}", there.take());
+        there.take()
     }
 
     fn button(&self, label: &str) -> Option<gtk::Button> {
         let w = self.window()?;
         find_in::<gtk::Button>(w.upcast_ref(), |b| b.label().is_some_and(|l| l == label))
+    }
+
+    fn can(&self, label: &str) -> bool {
+        self.button(label).unwrap_or_else(|| panic!("no button {label}")).is_sensitive()
     }
 
     fn click(&self, label: &str) {
@@ -166,11 +174,26 @@ fn a_firmware_is_installed_and_every_way_out_is_clear() {
     assert!(t.shows("not tried on a real controller"), "it must not look like something proven");
     assert_eq!(server.asked.lock().unwrap().len(), 2, "nothing is downloaded before Install");
 
-    // The backup of the page Maintenance, over this window.
+    // The backup of the page Maintenance, over this window. An installation meanwhile would break it off and go on
+    // without it.
+    t.mock(&["delay", "1500"]);
     t.click("Back Up\u{2026}");
+    assert!(t.shows("Backing up") && !t.can("Install") && !t.can("Back Up\u{2026}"));
+    pump(2500);
+    assert!(!t.can("Install"), "not before the file is saved");
     let file = std::path::PathBuf::from(std::env::var("XDG_DATA_HOME").unwrap()).join("before.json");
     app::choose_file(&file);
-    assert!(t.shows("Backup saved.") && file.exists());
+    assert!(t.shows("Backup saved.") && file.exists() && t.can("Install") && t.can("Back Up\u{2026}"));
+    // One that fails must not block the installation for ever, or look like a backup.
+    t.0.stop_daemon();
+    t.click("Back Up\u{2026}");
+    pump(1000);
+    assert!(t.shows("No backup was saved.") && t.can("Install"));
+    t.0.dialogs().iter().for_each(|d| d.close());
+    t.0.start_daemon();
+    t.mock(&["pause", "60"]);
+    t.mock(&["version", "1.09"]);
+    pump(6000);
 
     // Another file than the known one never gets to the daemon.
     server.wrong_file.store(true, Relaxed);
@@ -185,7 +208,7 @@ fn a_firmware_is_installed_and_every_way_out_is_clear() {
     assert!(t.shows("No controller found: connect exactly one with a USB cable"));
     let asked = server.asked.lock().unwrap().len();
     t.mock(&["cable"]);
-    t.click("Check Again");
+    t.click("Check and Install");
     t.wait("Copying firmware 1.10 to the controller");
     assert!(t.button("Cancel").is_some_and(|b| b.is_sensitive()));
 
@@ -202,7 +225,7 @@ fn a_firmware_is_installed_and_every_way_out_is_clear() {
     t.wait("The controller restarts");
     t.wait("Firmware 1.10 is installed");
     assert!(t.shows("Try both sticks, the triggers and the lights") && w.is_deletable());
-    assert_eq!((t.installs(), server.asked.lock().unwrap().len()), (2, asked));
+    assert_eq!((t.installs(), server.asked.lock().unwrap().len()), (1, asked));
     assert!(server.asked.lock().unwrap().iter().all(|l| l.contains("/firmware/select?") || l.starts_with("GET /")));
     t.close();
     t.0.section("firmware");
@@ -245,7 +268,7 @@ fn a_firmware_is_installed_and_every_way_out_is_clear() {
     t.wait("Copying");
     t.window().unwrap().close();
     pump(1500);
-    assert!(t.window().is_none() && t.installs() == 2);
+    assert!(t.window().is_none() && t.installs() == 1);
     assert_eq!(t.0.request(vec!["firmware".into()])["controller"]["version"], "1.10");
 
     // The cable is pulled while it copies.
@@ -262,13 +285,41 @@ fn a_firmware_is_installed_and_every_way_out_is_clear() {
     t.mock(&["firmware", "modified"]);
     t.click("Try Again");
     t.wait("is not a known original of 8BitDo");
-    assert_eq!(t.installs(), 2);
+    assert_eq!(t.installs(), 1);
+    t.click("Replace It");
+    t.wait("Copying");
+    t.click("Cancel");
+    t.wait("which is not a known original");
     // And that goes wrong too: the way out is one click away.
     t.mock(&["update", "damaged"]);
-    t.click("Replace It");
+    t.click("Try Again");
     t.wait("The firmware is damaged");
-    assert!(t.shows("Do not switch it off"));
+    assert!(t.shows("do not switch it off"));
+    // Until something better is installed, nothing may send the user away: the controller may not start again.
+    let warned = || {
+        t.wait("Do not switch off the controller");
+        assert!(t.shows("The firmware is still damaged") && !t.shows("old firmware"), "{:?}", t.texts());
+    };
     t.click("Install Again");
+    t.wait("Copying");
+    assert!(t.shows("still damaged, and stays so if you cancel") && !t.shows("old firmware"));
+    t.click("Cancel");
+    warned();
+    // Closing is no way around this text.
+    t.click("Try Again");
+    t.wait("Copying");
+    t.window().unwrap().close();
+    warned();
+    t.click("Try Again");
+    t.wait("Copying");
+    t.mock(&["unplug"]);
+    warned();
+    t.click("Try Again");
+    warned();
+    assert!(t.shows("No controller found"));
+    t.mock(&["plug"]);
+    pump(1500);
+    t.click("Check and Install");
     t.wait("Firmware 1.09 is installed");
     t.close();
 
@@ -279,6 +330,7 @@ fn a_firmware_is_installed_and_every_way_out_is_clear() {
         t.click("Install");
         t.wait(title);
         assert!(t.button("Try Again").is_none(), "it may still install: {state}");
+        assert!(t.shows("hold LB and RB"), "the first page with the way back is gone: {state}");
         t.close();
         t.mock(&["plug"]);
     }
@@ -291,6 +343,7 @@ fn a_firmware_is_installed_and_every_way_out_is_clear() {
     t.click("Install");
     t.wait("It is not known how this ended");
     assert!(t.shows("The installation had begun"), "never that nothing happened");
+    assert!(t.shows("hold LB and RB"));
     t.close();
     t.0.stop_daemon();
     t.0.start_daemon();
@@ -318,7 +371,7 @@ fn dongle(t: &Test) {
     t.mock(&["unplug"]);
     pump(1000);
     assert!(t.0.shows("Switch on your controller"));
-    t.click("Check Again");
+    t.click("Check and Install");
     t.wait("Copying firmware 1.06 to the dongle");
     // Switched on too early.
     t.mock(&["plug"]);

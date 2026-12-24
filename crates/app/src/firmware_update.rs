@@ -13,6 +13,7 @@ use crate::device::{Ctl, plain_row};
 use crate::versions::{self, HOST, Version};
 use adw::prelude::*;
 use eightbitdo_proto::firmware::Target;
+use eightbitdo_proto::update::RESCUE;
 use gtk::glib;
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
@@ -69,8 +70,7 @@ impl Plan {
                     if self.cable { "Leave the controller connected" } else { "Connect the controller" }
                 ),
                 "Leave the cable in, and press nothing on the controller until the result is shown.",
-                "If the controller does not start any more, hold LB and RB while you plug the cable in, then install the \
-                 firmware with 8BitDo's own software. We have not tried this.",
+                RESCUE,
             )
         };
         vec![
@@ -112,6 +112,7 @@ struct Updater {
     ctl: Rc<Ctl>,
     plan: Plan,
     win: adw::Window,
+    install: gtk::Button,
     stack: gtk::Stack,
     cancel: gtk::Button,
     /// The page while something runs.
@@ -128,6 +129,9 @@ struct Updater {
     file: RefCell<Option<Vec<u8>>>,
     /// The user agreed to replace a firmware that is not a known original.
     modified: Cell<bool>,
+    /// An installation has left something that may not start again. Until one succeeds, no text may sound as if all
+    /// was well without it.
+    damaged: Cell<bool>,
     /// The daemon is asked to stop.
     cancelling: Cell<bool>,
     /// What to close once it has stopped.
@@ -175,7 +179,7 @@ fn in_the_way(r: &InstallReply) -> (&'static str, String, Next) {
     let failed: Vec<_> = r.checks.iter().filter(|c| !c.ok).collect();
     let text = |c: &&commands::Check| match c.check.as_str() {
         "installed firmware" => {
-            "Either it was changed, or this app does not know its version. If you go on, it is replaced; \
+            "Either it was changed or damaged, or this app does not know its version. If you go on, it is replaced; \
                                  this app cannot bring it back."
                 .to_owned()
         }
@@ -191,9 +195,32 @@ fn in_the_way(r: &InstallReply) -> (&'static str, String, Next) {
         [c] if c.check == "installed firmware" => {
             ("The installed firmware is not a known original of 8BitDo", Next::Replace("Replace It"))
         }
-        _ => ("Not possible like this", Next::Retry("Check Again")),
+        _ => ("Not possible like this", Next::Retry("Check and Install")),
     };
     (title, if all.is_empty() { sentence(&r.text) } else { all.join("\n\n") }, next)
+}
+
+/// While a backup is made, as an installation would break it off. It ends when nobody has this any more: saved,
+/// cancelled or failed.
+struct BackingUp {
+    row: adw::ActionRow,
+    buttons: [gtk::Button; 2],
+    saved: Cell<bool>,
+}
+
+impl BackingUp {
+    fn start(row: adw::ActionRow, buttons: [gtk::Button; 2]) -> BackingUp {
+        row.set_subtitle("Backing up\u{2026}");
+        buttons.iter().for_each(|b| b.set_sensitive(false));
+        BackingUp { row, buttons, saved: Cell::new(false) }
+    }
+}
+
+impl Drop for BackingUp {
+    fn drop(&mut self) {
+        self.row.set_subtitle(if self.saved.get() { "Backup saved." } else { "No backup was saved." });
+        self.buttons.iter().for_each(|b| b.set_sensitive(true));
+    }
 }
 
 /// Opens the window. Nothing is downloaded or sent before the user presses Install in it.
@@ -213,6 +240,7 @@ pub fn open(ctl: &Rc<Ctl>, plan: Plan) {
     let u = Rc::new(Updater {
         ctl: ctl.clone(),
         win: win.clone(),
+        install: pill("Install", if plan.same_or_older() { "destructive-action" } else { "suggested-action" }),
         stack: gtk::Stack::new(),
         cancel: gtk::Button::with_label("Cancel"),
         work: status_page(&bar),
@@ -225,6 +253,7 @@ pub fn open(ctl: &Rc<Ctl>, plan: Plan) {
         download: Cell::default(),
         file: RefCell::default(),
         modified: Cell::default(),
+        damaged: Cell::default(),
         cancelling: Cell::default(),
         closing: RefCell::default(),
         inhibited: Cell::default(),
@@ -267,13 +296,12 @@ pub fn open(ctl: &Rc<Ctl>, plan: Plan) {
     content.append(&list);
     let clamp = adw::Clamp::builder().maximum_size(520).child(&content).build();
     let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&clamp).build();
-    let install = pill("Install", if u.plan.same_or_older() { "destructive-action" } else { "suggested-action" });
-    install.set_margin_top(12);
-    install.set_margin_bottom(12);
-    install.connect_clicked(on(|u| u.start()));
+    u.install.set_margin_top(12);
+    u.install.set_margin_bottom(12);
+    u.install.connect_clicked(on(|u| u.start()));
     // Always in view, below what scrolls.
     let first = adw::ToolbarView::builder().content(&scroll).bottom_bar_style(adw::ToolbarStyle::Raised).build();
-    first.add_bottom_bar(&install);
+    first.add_bottom_bar(&u.install);
 
     u.work.set_icon_name(Some("software-update-available-symbolic"));
     u.stack.add_named(&first, Some("first"));
@@ -335,11 +363,17 @@ impl Updater {
         let row = plain_row("Your profiles stay", text);
         let button = gtk::Button::builder().label("Back Up\u{2026}").valign(gtk::Align::Center).build();
         row.add_suffix(&button);
-        let (ctl, win, r) = (self.ctl.clone(), self.win.downgrade(), row.downgrade());
-        button.connect_clicked(move |_| {
-            let (Some(win), Some(row)) = (win.upgrade(), r.upgrade()) else { return };
+        let (ctl, win, r, install) =
+            (self.ctl.clone(), self.win.downgrade(), row.downgrade(), self.install.downgrade());
+        button.connect_clicked(move |button| {
+            let (Some(win), Some(row), Some(install)) = (win.upgrade(), r.upgrade(), install.upgrade()) else { return };
             match ctl.now() {
-                Some(c) => backup::back_up(&c, win.upcast_ref(), move |_| row.set_subtitle("Backup saved.")),
+                Some(c) => {
+                    let backing_up = BackingUp::start(row, [button.clone(), install]);
+                    c.when_idle(move |c| {
+                        backup::back_up(c, win.upcast_ref(), move |_| backing_up.saved.set(true));
+                    });
+                }
                 None => row.set_subtitle(
                     "The controller is not connected as before. Connect it like that again, or use Backup on the page \
                      Maintenance.",
@@ -388,9 +422,18 @@ impl Updater {
         self.cancelling.set(false);
         self.closing.take(); // there is something to read first
         self.work.set_title("");
+        // Wherever it can be tried again, nothing better is installed yet.
+        let (it, damaged) = (device_name(self.plan.target), self.damaged.get() && next.is_some());
+        let (icon, title, text) = if damaged {
+            let off = if self.plan.target == Target::Dongle { "unplug" } else { "switch off" };
+            let first = format!("Do not {off} the {it}: it may not start again. Install the firmware again now.");
+            ("dialog-error-symbolic", "The firmware is still damaged", format!("{first}\n\n{text}"))
+        } else {
+            (icon, title, text.to_owned())
+        };
         self.message.set_icon_name(Some(icon));
         self.message.set_title(&glib::markup_escape_text(title));
-        self.message.set_description(Some(&glib::markup_escape_text(text)));
+        self.message.set_description(Some(&glib::markup_escape_text(&text)));
         self.next_button.set_visible(next.is_some());
         self.close.set_css_classes(&["pill", if next.is_some() { "flat" } else { "suggested-action" }]);
         if let Some(n) = next {
@@ -454,8 +497,22 @@ impl Updater {
 
     fn cancelled(&self) {
         let (icon, title, next) = result("cancelled", self.plan.target, self.plan.to);
-        let text = format!("The {} keeps its old firmware.", device_name(self.plan.target));
-        let closing = self.closing.take();
+        let damaged = self.damaged.get();
+        let text = if damaged {
+            "The installation was cancelled.".to_owned()
+        } else if self.modified.get() {
+            // Perhaps what an installation left before this window was opened.
+            format!(
+                "The {} keeps the firmware that it had, which is not a known original.",
+                device_name(self.plan.target)
+            )
+        } else {
+            format!("The {} keeps its old firmware.", device_name(self.plan.target))
+        };
+        let mut closing = self.closing.take();
+        if damaged {
+            closing.clear(); // that has to be read first; it can be closed then
+        }
         self.show_message(icon, &title, &text, next);
         closing.iter().for_each(|w| w.close());
     }
@@ -541,7 +598,11 @@ impl Updater {
         if self.cancelling.get() && !matches!(step, "installing" | "restarting" | "compare") {
             return;
         }
-        let copying = "The old firmware is still there, and stays if you cancel. Do not unplug anything.";
+        let copying = if self.damaged.get() {
+            "The firmware is still damaged, and stays so if you cancel. Do not unplug or switch off anything."
+        } else {
+            "The old firmware is still there, and stays if you cancel. Do not unplug anything."
+        };
         let (stage, title, text, fraction) = match step {
             "check" => (Stage::Working, self.checking(), "This only reads.", part),
             "transfer" => (Stage::Working, format!("Copying firmware {to} to the {it}"), copying, part),
@@ -573,6 +634,9 @@ impl Updater {
             text += " You can switch the controller on again.";
         }
         self.show_message(icon, &title, &text, next);
+        if r.state == "damaged" {
+            self.damaged.set(true);
+        }
     }
 
     /// The daemon refused it, or is gone.
@@ -581,17 +645,20 @@ impl Updater {
         let error = "dialog-error-symbolic";
         let retry = Some(Next::Retry("Try Again"));
         if matches!(e, RpcError::Transport(_)) && self.stage.get() == Stage::Installing {
-            let text = format!(
+            let mut text = format!(
                 "{}.\n\nThe installation had begun, so the {it} may still be busy with it, or install it at its next \
                  restart. Leave it alone for two minutes, then compare its firmware with the original on the page Firmware.",
                 e.message()
             );
+            if self.plan.target != Target::Dongle {
+                text += &format!("\n\n{RESCUE}");
+            }
             return self.show_message(error, "It is not known how this ended", &text, None);
         }
         let text = match e {
             RpcError::Remote(_) => sentence(&e.message()),
             RpcError::Transport(_) => {
-                format!("{}.\n\nThe installation had not begun, so the {it} should have its old firmware.", e.message())
+                format!("{}.\n\nThe installation had not begun, so the {it} should run as before.", e.message())
             }
         };
         self.show_message(error, "Nothing was installed", &text, retry);
