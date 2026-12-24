@@ -53,6 +53,6 @@ Only commands of the [socket protocol](socket-protocol.md) are used, and only fo
 
 The first error ends it. Whatever was reached, a slot then holds the old profile, or nothing, or the new one with the
 macros that are missing shown as incomplete. Restoring again compares anew and writes only what is still different.
-Tested on a controller with firmware 1.10 over the dongle, with the switch at 2.4G and at BT: what was read back was the
+Tested on a controller with firmware 1.10, over the dongle at 2.4G and with the cable at BT: what was read back was the
 same as before. Switched off while the first macros of a slot were written, it had the slot before complete, that one
 with incomplete macros, the next one as before and no active profile; restoring again repaired all of it.
