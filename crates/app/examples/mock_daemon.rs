@@ -26,6 +26,10 @@
 //! MOCK_NO_FIRMWARE=1 does not know `firmware` (a daemon up to 0.3.0). Otherwise the comparison takes a second and
 //! finds the original.
 //! For tests only: `["mock","firmware","modified"]` is the result for the controller from then on,
+//! `"extended"` is the firmware with the extra function for the switch-off time, which `firmware install --with` puts in
+//! and one without it takes out. Only then `settings switch-off` works.
+//! `["mock","switch-off","lose"]` lets the next change of the time fail with the standard left, `"foreign"` has something
+//! else in its place, `"fail"` lets the next reading fail.
 //! `["mock","version","unknown"]` has no version of the controller, except in the comparison, until `["mock","version","known"]`,
 //! `["mock","version","1.09"]` has that one installed, `["mock","version","dongle","1.04"]` the dongle.
 //! `firmware install` takes any file that has the header of a firmware file, and wants the controller on the cable
@@ -33,6 +37,7 @@
 //! bringing it back while it copies to the dongle, stops it, as do `firmware cancel` and a client that is gone.
 //! `["mock","update","<state>"]` lets the next one end like that (`installed` if not set; the states are in
 //! docs/socket-protocol.md), `["mock","update","die"]` ends the mock after the install command,
+//! `["mock","update","quick"]` installs, and the controller is back before anybody saw it go,
 //! `["mock","early"]` answers the next `firmware cancel` as if it had come before the `firmware install` it is for,
 //! `["mock","installs"]` returns how often an install command was given.
 //! `["mock","cable"]` has it on the cable, `["mock","break","n"]` lets n more macro commands through, then one fails; an upload
@@ -112,6 +117,10 @@ pub struct Mock {
     pub refused: u64,
     /// Set by `mock firmware`.
     pub compared: String,
+    /// The switch-off time: `None` if none is stored, `Some(null)` for never.
+    pub switch_off: Option<Value>,
+    /// Set by `mock switch-off`.
+    pub switch_off_fault: String,
     /// Set by `mock version` and by an update: of the controller and of the dongle.
     pub versions: [String; 2],
     pub version_known: bool,
@@ -213,6 +222,8 @@ impl Mock {
             dinput: std::env::var_os("MOCK_DINPUT").is_some(),
             refused: 0,
             compared: "original".into(),
+            switch_off: None,
+            switch_off_fault: String::new(),
             versions: ["1.10".into(), "1.06".into()],
             version_known: true,
             update: Update::Idle,
@@ -335,6 +346,43 @@ impl Mock {
             self.lost_writes -= 1;
         }
         Ok(json!({"plan": kind, "writes": writes, "verified": verified}))
+    }
+
+    /// `settings switch-off`, with the texts of the daemon in short.
+    fn switch_off(&mut self, what: &[&str]) -> Result<Value, Fail> {
+        if self.compared != "extended" || self.versions[0] != "1.10" {
+            return Err(("no_function", "the firmware in the controller has no such extra function (mock)".into()));
+        }
+        match self.switch_off_fault.as_str() {
+            "foreign" => {
+                let text = "the place for the switch-off time in the controller holds something that this tool did not \
+                            write. Nothing was changed. Most likely the controller switches off after its standard time, \
+                            15 minutes";
+                return Err(("foreign_value", text.into()));
+            }
+            "fail" if what == ["get"] => {
+                self.switch_off_fault.clear();
+                return Err(("device_error", "the controller refused to read the value (mock)".into()));
+            }
+            "lose" if what != ["get"] => {
+                (self.switch_off, self.switch_off_fault) = (None, String::new());
+                let text = "the switch-off time was not changed as wanted: the controller did not answer. No time is stored \
+                            now: the controller switches off after its standard time, 15 minutes. Try it again";
+                return Err(("device_error", text.into()));
+            }
+            _ => {}
+        }
+        match what {
+            ["get"] => {}
+            ["default"] => self.switch_off = None,
+            ["set", "never"] => self.switch_off = Some(Value::Null),
+            ["set", m] => match m.parse::<u16>() {
+                Ok(m @ 1..=109) => self.switch_off = Some(json!(m)),
+                _ => return Err(bad("the switch-off time must be 1 to 109 full minutes, or never")),
+            },
+            _ => return Err(bad("usage: settings switch-off get | set <minutes>|never | default")),
+        }
+        Ok(json!({"minutes": self.switch_off.clone().unwrap_or(json!(15)), "stored": self.switch_off.is_some()}))
     }
 
     pub fn handle(&mut self, args: &[String], progress: &mut dyn FnMut(Value)) -> Result<Value, Fail> {
@@ -743,10 +791,16 @@ impl Mock {
             })),
             ["firmware", "compare"] if known => {
                 std::thread::sleep(Duration::from_millis(1000));
+                let functions: &[&str] = if self.compared == "extended" { &["switch-off"] } else { &[] };
                 Ok(json!({
-                    "controller": {"version": self.versions[0], "result": self.compared},
+                    "controller": {"version": self.versions[0], "result": self.compared, "functions": functions},
                     "dongle": (!self.cable).then(|| json!({"version": self.versions[1], "result": "original"}))
                 }))
+            }
+            ["settings", "switch-off", what @ ..] if known => self.switch_off(what),
+            ["mock", "switch-off", fault] => {
+                self.switch_off_fault = (*fault).to_owned();
+                Ok(json!({}))
             }
             ["mock", "firmware", result] => {
                 self.compared = (*result).to_owned();
@@ -1085,6 +1139,7 @@ fn install(shared: &Mutex<Shared>, args: &[String], id: u64, out: &mut UnixStrea
     let (it, n) = if dongle { ("dongle", 1) } else { ("controller", 0) };
     let to = format!("{}.{:02}", to / 100, to % 100);
     let flag = |f: &str| args.iter().any(|a| a == f);
+    let with = flag("--with");
     let mock = || shared.lock().unwrap();
     let step = Duration::from_millis(mock().mock.pause);
     let from = mock().mock.versions[n].clone();
@@ -1114,12 +1169,16 @@ fn install(shared: &Mutex<Shared>, args: &[String], id: u64, out: &mut UnixStrea
         for done in 1..=4 {
             report(json!({"phase": "check", "done": done * 25, "total": 100}));
         }
-        let original = dongle || mock().mock.compared == "original";
+        let original = dongle || mock().mock.compared != "modified";
         let text = format!("the installed firmware ({from}) is not a known original of 8BitDo");
         check("installed firmware", original || flag("--allow-modified"), text);
+        if with && from != to {
+            check("extra functions", false, "they need the installed firmware 1.10".into());
+        }
+        let other = mock().mock.compared != if with { "extended" } else { "original" };
         check(
             "version",
-            to > from || flag("--allow-same-or-older"),
+            to > from || to == from && other || flag("--allow-same-or-older"),
             format!("{to} is not newer than the installed {from}"),
         );
     }
@@ -1134,7 +1193,7 @@ fn install(shared: &Mutex<Shared>, args: &[String], id: u64, out: &mut UnixStrea
         return Err(("update_refused", failed.join(". ")));
     }
 
-    let keeps = if dongle || mock().mock.compared == "original" {
+    let keeps = if dongle || mock().mock.compared != "modified" {
         "keeps its old firmware"
     } else {
         "keeps the firmware that it had, which is not a known original. If an installation has damaged it, do not switch it \
@@ -1169,7 +1228,9 @@ fn install(shared: &Mutex<Shared>, args: &[String], id: u64, out: &mut UnixStrea
         std::process::exit(0);
     }
     // The device restarts, and stays away if it did not come back.
-    mock().mock.gone = true;
+    let quick = state == "quick";
+    let state = if quick { "installed".to_owned() } else { state };
+    mock().mock.gone = !quick;
     for _ in 0..10 {
         report(json!({"stage": "restarting"}));
     }
@@ -1181,7 +1242,7 @@ fn install(shared: &Mutex<Shared>, args: &[String], id: u64, out: &mut UnixStrea
         let mut sh = mock();
         sh.mock.versions[n].clone_from(&to);
         if !dongle {
-            sh.mock.compared = "original".into();
+            sh.mock.compared = if with { "extended" } else { "original" }.into();
         }
     }
     if state == "damaged" {

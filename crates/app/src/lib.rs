@@ -21,6 +21,7 @@ pub mod model;
 pub mod pages;
 pub mod ring_lights;
 mod status;
+pub mod switch_off;
 pub mod ui;
 pub mod versions;
 pub mod vibration_test;

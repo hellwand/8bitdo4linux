@@ -14,6 +14,7 @@ use crate::versions::{self, HOST, Version};
 use adw::prelude::*;
 use eightbitdo_proto::firmware::Target;
 use eightbitdo_proto::update::RESCUE;
+use eightbitdo_proto::update::modules::{Module, SWITCH_OFF, suffix};
 use gtk::glib;
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
@@ -30,6 +31,9 @@ pub struct Plan {
     pub beta: bool,
     /// The controller is on the cable already.
     pub cable: bool,
+    /// The extra functions to put into it, and those that are in the installed one, if that is known.
+    pub functions: Vec<&'static Module>,
+    pub installed: Vec<&'static Module>,
 }
 
 pub fn device_name(target: Target) -> &'static str {
@@ -42,7 +46,14 @@ impl Plan {
         self.from.is_none_or(|from| self.to <= from)
     }
 
+    /// "Version 1.10 instead of 1.09.", and what happens to the extra functions.
     fn change(&self) -> String {
+        let lost: Vec<_> = self.installed.iter().filter(|m| !self.functions.contains(m)).map(|m| m.title).collect();
+        let version = self.version_change();
+        if lost.is_empty() { version } else { format!("{version} It takes out the {}.", lost.join(", ")) }
+    }
+
+    fn version_change(&self) -> String {
         let beta = if self.beta { " (beta)" } else { "" };
         match self.from {
             Some(from) if from == self.to && !self.beta => format!("Version {} again.", self.to),
@@ -73,8 +84,18 @@ impl Plan {
                 RESCUE,
             )
         };
+        let file = if self.functions.is_empty() {
+            format!("It is 8BitDo's own file, downloaded from {HOST} and not changed.")
+        } else {
+            let names: Vec<_> = self.functions.iter().map(|m| m.title).collect();
+            format!(
+                "8BitDo's own file is downloaded from {HOST}, and the {} is put into it on this computer. To take it out \
+                 again, install the original on the page Firmware.",
+                names.join(", ")
+            )
+        };
         vec![
-            ("Firmware", format!("{} It is 8BitDo's own file, downloaded from {HOST} and not changed.", self.change())),
+            ("Firmware", format!("{} {file}", self.change())),
             ("Connection", connect),
             (
                 "Do not unplug anything",
@@ -149,7 +170,7 @@ fn pill(label: &str, class: &str) -> gtk::Button {
 }
 
 /// The daemon's texts start in the middle of a line.
-fn sentence(text: &str) -> String {
+pub fn sentence(text: &str) -> String {
     let mut c = text.chars();
     let first = c.next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
     let end = if text.ends_with(['.', '!', '?']) { "" } else { "." };
@@ -177,10 +198,16 @@ fn result(state: &str, target: Target, to: Version) -> (&'static str, String, Op
 /// What the checks found in the way. The two that the user can overrule are named with what the app does about them.
 fn in_the_way(r: &InstallReply) -> (&'static str, String, Next) {
     let failed: Vec<_> = r.checks.iter().filter(|c| !c.ok).collect();
-    let text = |c: &&commands::Check| match c.check.as_str() {
+    let text = |c: &&commands::Check| {
+        match c.check.as_str() {
         "installed firmware" => {
             "Either it was changed or damaged, or this app does not know its version. If you go on, it is replaced; \
                                  this app cannot bring it back."
+                .to_owned()
+        }
+        "extra functions" => {
+            "Extra functions need 8BitDo's firmware 1.10 on the controller already. Install that first, from the menu next \
+             to the installed version."
                 .to_owned()
         }
         "version" => {
@@ -189,6 +216,7 @@ fn in_the_way(r: &InstallReply) -> (&'static str, String, Next) {
                 .to_owned()
         }
         _ => sentence(&c.text),
+    }
     };
     let all: Vec<String> = failed.iter().map(text).collect();
     let (title, next) = match failed.as_slice() {
@@ -285,7 +313,18 @@ pub fn open(ctl: &Rc<Ctl>, plan: Plan) {
         .margin_start(12)
         .margin_end(12)
         .build();
-    content.append(&label(&format!("Install firmware {} on the {it}?", u.plan.to), "title-2"));
+    content.append(&label(
+        &format!("Install firmware {} on the {it}{}?", u.plan.to, suffix(&u.plan.functions)),
+        "title-2",
+    ));
+    if !u.plan.functions.is_empty() {
+        content.append(&label(
+            "Not tried on a controller yet, only in an emulator. This is not 8BitDo's firmware any more, but 8BitDo's with a \
+             change of this project in it. If the controller does not start with it, the way back is the repair from its \
+             bootloader (below), which was not tried either.",
+            "warning",
+        ));
+    }
     if u.plan.target == Target::Dongle {
         content.append(&label(
             "This was not tried on a real dongle yet, only on a simulated one. Until then, better use 8BitDo's own page \
@@ -551,7 +590,12 @@ impl Updater {
         let file = file.as_deref().unwrap_or_default();
         // A damaged firmware can have any version.
         let same_or_older = self.plan.same_or_older() || self.modified.get();
-        commands::firmware_install(file, confirm, same_or_older, self.modified.get())
+        commands::firmware_install(file, self.functions(), confirm, same_or_older, self.modified.get())
+    }
+
+    /// None once an installation has damaged something: then the original comes first.
+    fn functions(&self) -> &[&'static Module] {
+        if self.damaged.get() { &[] } else { &self.plan.functions }
     }
 
     fn check(self: &Rc<Self>) {
@@ -633,9 +677,16 @@ impl Updater {
         if r.state == "installed" && self.plan.target == Target::Dongle {
             text += " You can switch the controller on again.";
         }
+        if r.state == "installed" && self.functions().contains(&&SWITCH_OFF) {
+            text += " Then choose the switch-off time on the page Maintenance.";
+        }
         self.show_message(icon, &title, &text, next);
         if r.state == "damaged" {
             self.damaged.set(true);
+        }
+        // The controller can be back so soon that its page never went.
+        if let Some(c) = self.ctl.now() {
+            c.firmware_listeners.borrow().iter().for_each(|f| f());
         }
     }
 
@@ -670,7 +721,9 @@ mod tests {
     use super::*;
 
     fn plan(from: Option<u16>, beta: bool) -> Plan {
-        Plan { target: Target::ControllerOnCable, to: 110.into(), from: from.map(Into::into), beta, cable: false }
+        let (functions, installed) = (Vec::new(), Vec::new());
+        let from = from.map(Into::into);
+        Plan { target: Target::ControllerOnCable, to: 110.into(), from, beta, cable: false, functions, installed }
     }
 
     /// Why: the flag switches off a check of the daemon, so an ordinary update must not carry it.
@@ -682,6 +735,20 @@ mod tests {
         }
         assert_eq!(plan(Some(110), true).change(), "Version 1.10 instead of 1.10 (beta).");
         assert_eq!(plan(Some(111), false).change(), "Version 1.10, which is older than the installed 1.11.");
+    }
+
+    /// Why: with a function in it the text must not promise an unchanged file, and one that goes must be named.
+    #[test]
+    fn the_text_says_what_happens_to_extra_functions() {
+        let file = |functions, installed| {
+            let p = Plan { functions, installed, ..plan(Some(110), false) };
+            p.rows()[0].1.clone()
+        };
+        let put = file(vec![&SWITCH_OFF], vec![]);
+        assert!(put.contains("switch-off time is put into it") && !put.contains("not changed"), "{put}");
+        let out = file(vec![], vec![&SWITCH_OFF]);
+        assert!(out.contains("takes out the switch-off time") && out.contains("not changed"), "{out}");
+        assert!(!file(vec![], vec![]).contains("takes out"));
     }
 
     /// Why: "Replace It" goes on without the check that failed, so it must not be offered if another one failed too.

@@ -41,6 +41,9 @@ fn no_page_is_cut_off_at_any_width() {
     let mut mock = Command::new(std::env::var("MOCK").expect("MOCK")).env("MOCK_STABLE", "1").spawn().unwrap();
     std::thread::sleep(Duration::from_secs(1));
     let path = std::path::PathBuf::from(std::env::var("EIGHTBITDO4LINUX_SOCKET").unwrap());
+    // With everything that a page can have.
+    let extended = ["mock", "firmware", "extended"].map(str::to_owned);
+    client::request(&path, 1, &extended, &mut |_| {}).unwrap();
     let state = client::request(&path, 1, &["status".to_owned()], &mut |_| {}).unwrap();
     let devices: Vec<client::Device> = serde_json::from_value(state["devices"].clone()).unwrap();
 

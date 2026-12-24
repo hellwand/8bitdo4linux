@@ -584,6 +584,10 @@ pub struct Ctl {
     pub model: String,
     /// The controller's, if known (set by [`DeviceView::update`]).
     pub firmware: RefCell<Option<String>>,
+    /// The controller is on the cable.
+    pub on_cable: Cell<bool>,
+    /// Called when an installation has ended. The page may still be the one from before it.
+    pub firmware_listeners: RefCell<Vec<Box<dyn Fn()>>>,
     /// More than one controller connected: requests then carry `--device <id>`.
     pub multi: Cell<bool>,
     /// There is a controller that takes commands. A profile that is only on this computer stays open without one.
@@ -1904,6 +1908,8 @@ impl DeviceView {
             dev_id: RefCell::default(),
             model: dev.map(|d| d.model.clone()).unwrap_or_default(),
             firmware: RefCell::default(),
+            on_cable: Cell::default(),
+            firmware_listeners: RefCell::default(),
             multi: Cell::new(multi),
             connected: Cell::new(dev.is_some() && !dinput),
             dinput: Cell::new(dinput),
@@ -2188,6 +2194,7 @@ impl DeviceView {
         if let Some(d) = d {
             *self.ctl.dev_id.borrow_mut() = d.id.clone();
             self.ctl.firmware.borrow_mut().clone_from(&d.firmware);
+            self.ctl.on_cable.set(d.connection == Connection::Cable);
         }
         if let (Some(d), Some((overview, title, firmware))) = (d, &self.device) {
             let name = display_name(d);

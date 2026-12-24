@@ -12,6 +12,7 @@ use crate::macro_library::{MacroLibrary, choose_ini};
 use crate::macro_steps;
 use crate::model::{self, MotionSettings, StickRanges};
 use crate::ring_lights::{RingLights, StickLights};
+use crate::switch_off;
 use crate::vibration_test::VibrationTest;
 use adw::prelude::*;
 use eightbitdo_proto::kept::Kept;
@@ -55,7 +56,7 @@ pub fn group(title: &str, description: &str) -> adw::PreferencesGroup {
     g
 }
 
-fn switch_row(title: &str, subtitle: &str) -> adw::SwitchRow {
+pub fn switch_row(title: &str, subtitle: &str) -> adw::SwitchRow {
     adw::SwitchRow::builder().title(title).subtitle(subtitle).use_markup(false).build()
 }
 
@@ -1907,7 +1908,10 @@ fn maintenance(ctl: &Rc<Ctl>) -> gtk::Widget {
             reset_dialog(&c);
         }
     });
-    let page = columns(&[g.upcast_ref()], &[backup::section(ctl).upcast_ref(), g2.upcast_ref()]);
+    let (switch_off, opened) = switch_off::section(ctl);
+    let page =
+        columns(&[g.upcast_ref(), switch_off.upcast_ref()], &[backup::section(ctl).upcast_ref(), g2.upcast_ref()]);
+    page.connect_map(move |_| opened());
     ctl.needs_read.borrow_mut().push(page.clone());
     page
 }
