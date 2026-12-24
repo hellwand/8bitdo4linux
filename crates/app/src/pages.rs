@@ -29,6 +29,9 @@ use std::rc::{Rc, Weak};
 /// The pages of `ctl` with their section key (the overview and firmware pages are in `device`).
 pub fn build(ctl: &Rc<Ctl>) -> Vec<(&'static str, gtk::Widget)> {
     if let Target::Controller = ctl.target {
+        if ctl.dinput.get() {
+            return vec![("profiles", profiles(ctl))];
+        }
         return vec![("profiles", profiles(ctl)), ("maintenance", maintenance(ctl))];
     }
     vec![
@@ -602,9 +605,33 @@ fn choose_from_library(ctl: &Ctl, page: &EditPage, st: &ButtonsState, b: Button,
     *page.added.borrow_mut() = added;
 }
 
+/// The views of the picture to choose from. A toggle that is already the shown view (the page itself switched
+/// it) must not run again: switching would drop a selected button that the new view does not show.
+pub fn view_toggles(art: &Art) -> (gtk::Box, Vec<gtk::ToggleButton>) {
+    let front = gtk::ToggleButton::builder().label("Front").active(true).build();
+    let back = gtk::ToggleButton::builder().label("Back").group(&front).build();
+    let top = gtk::ToggleButton::builder()
+        .label("Top")
+        .group(&front)
+        .tooltip_text("The top edge: L4 and R4 are only here")
+        .build();
+    let row = gtk::Box::builder().css_classes(["linked"]).halign(gtk::Align::Center).build();
+    let all = vec![front, back, top];
+    for (btn, view) in all.iter().zip([View::Front, View::Back, View::Top]) {
+        row.append(btn);
+        let a = art.clone();
+        btn.connect_toggled(move |b| {
+            if b.is_active() && a.view() != view {
+                a.switch_view(view);
+            }
+        });
+    }
+    (row, all)
+}
+
 /// The picture shows `b` (and the Front/Back/Top switcher follows) without touching the selection:
 /// only a view that lacks the button is left, so moving over the list does not make it flicker.
-fn show_in_art(art: &Art, toggles: &[gtk::ToggleButton], b: Button) {
+pub fn show_in_art(art: &Art, toggles: &[gtk::ToggleButton], b: Button) {
     art.show(b);
     toggles[match art.view() {
         View::Front => 0,
@@ -641,27 +668,8 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
     ctl.arts.borrow_mut().push(art.clone());
     art.area.set_content_width(240);
     art.area.set_hexpand(true);
-    let front = gtk::ToggleButton::builder().label("Front").active(true).build();
-    let back = gtk::ToggleButton::builder().label("Back").group(&front).build();
-    let top = gtk::ToggleButton::builder()
-        .label("Top")
-        .group(&front)
-        .tooltip_text("The top edge: L4 and R4 are only here")
-        .build();
-    let toggles = gtk::Box::builder().css_classes(["linked"]).halign(gtk::Align::Center).margin_top(12).build();
-    toggles.append(&front);
-    toggles.append(&back);
-    toggles.append(&top);
-    // A toggle that is already the shown view (the page itself switched it) must not run again:
-    // switching would drop a selected button that the new view does not show.
-    for (btn, view) in [(&front, View::Front), (&back, View::Back), (&top, View::Top)] {
-        let a = art.clone();
-        btn.connect_toggled(move |b| {
-            if b.is_active() && a.view() != view {
-                a.switch_view(view);
-            }
-        });
-    }
+    let (views, toggles) = view_toggles(&art);
+    views.set_margin_top(12);
     let hint = gtk::Label::builder()
         .label("Orange dots mark buttons that differ from the factory setting.")
         .wrap(true)
@@ -676,7 +684,7 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
         .valign(gtk::Align::Start)
         .css_classes(["card"])
         .build();
-    left.append(&toggles);
+    left.append(&views);
     // The picture grows with the width (up to the clamp), keeping its aspect ratio.
     let frame = gtk::AspectFrame::builder()
         .ratio(1.3)
@@ -794,8 +802,8 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
     wide.add_setter(&clamp, "tightening-threshold", Some(&900i32.to_value()));
     bin.add_breakpoint(wide);
     bin.set_child(Some(&scroll));
-    let toggle_set = vec![front.clone(), back.clone(), top.clone()];
-    *ctl.buttons_art.borrow_mut() = Some((art.clone(), vec![front, back, top]));
+    let toggle_set = toggles.clone();
+    *ctl.buttons_art.borrow_mut() = Some((art.clone(), toggles));
     // The controller never uses a profile that is only on this computer.
     if matches!(ctl.target, Target::Slot(_)) {
         let live = crate::live::Live::new(ctl);
@@ -1319,7 +1327,11 @@ fn vibration(ctl: &Rc<Ctl>) -> gtk::Widget {
         try_it.set_description(if connected {
             try_text.as_deref()
         } else {
-            Some("Connect a controller to try the vibration.")
+            Some(if ctl.dinput.get() {
+                "The vibration cannot be tried in D-input mode."
+            } else {
+                "Connect a controller to try the vibration."
+            })
         });
         let android = ctl
             .known
@@ -2386,6 +2398,9 @@ fn slot_names(ctl: &Ctl) -> Vec<String> {
 }
 
 pub fn put_tooltip(ctl: Option<&Ctl>) -> &'static str {
+    if ctl.is_some_and(|c| c.dinput.get()) {
+        return "Not possible in D-input mode";
+    }
     match ctl.filter(|c| c.connected.get()) {
         None => "Connect a controller",
         Some(c) if !c.known.can_put() => "The controller has to be read first",
@@ -2503,10 +2518,13 @@ impl Library {
         let (entries, bad) = library::list(&library::dir());
         let mut rows = Vec::new();
         if entries.is_empty() {
-            let how = if self.ctl.is_some() {
-                "Choose \"Save to this computer\" in the menu of a profile to keep a copy here."
-            } else {
-                "Import a profile file, or connect a controller to save its profiles here."
+            let ctl = self.ctl.as_ref().and_then(Weak::upgrade);
+            let how = match ctl {
+                Some(c) if c.dinput.get() => {
+                    "Import a profile file, or switch the controller on in X-input mode to save its profiles here."
+                }
+                Some(_) => "Choose \"Save to this computer\" in the menu of a profile to keep a copy here.",
+                None => "Import a profile file, or connect a controller to save its profiles here.",
             };
             rows.push(plain_row("No profiles yet", how));
         }

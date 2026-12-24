@@ -42,6 +42,8 @@ pub struct Device {
     #[serde(default)]
     pub name: String,
     #[serde(default)]
+    pub mode: Mode,
+    #[serde(default)]
     pub connection: Connection,
     #[serde(default)]
     pub battery_percent: Option<u8>,
@@ -63,6 +65,17 @@ pub struct Calibration {
     pub target: String,
     #[serde(default)]
     pub since: u64,
+}
+
+/// What the controller was switched on as. Daemons up to 0.2.0 do not tell, and know X-input only.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// Battery and live input only; the daemon refuses every command.
+    Dinput,
+    #[default]
+    #[serde(other)]
+    Xinput,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -138,6 +151,9 @@ pub struct InputSample {
     /// Home is held too; macros have no code for it.
     #[serde(skip)]
     pub home: bool,
+    /// P1, P2, L4 and R4, which only D-input mode reports.
+    #[serde(skip)]
+    pub extra: [bool; 4],
     /// Time of the change in milliseconds, for differences only.
     #[serde(default)]
     pub ms: u64,
@@ -170,7 +186,10 @@ pub fn parse_line(line: &str) -> Result<Frame, String> {
                 return Ok(Frame::Input(None));
             }
             let mut s = InputSample::deserialize(&v).map_err(|e| format!("bad input: {e}"))?;
-            s.home = obj.get("buttons").and_then(Value::as_array).is_some_and(|b| b.iter().any(|b| b == "Home"));
+            let buttons = obj.get("buttons").and_then(Value::as_array);
+            let held = ["Home", "P1", "P2", "L4", "R4"].map(|n| buttons.is_some_and(|b| b.iter().any(|b| b == n)));
+            let [home, extra @ ..] = held;
+            (s.home, s.extra) = (home, extra);
             return Ok(Frame::Input(Some(s)));
         }
         return Ok(Frame::OtherEvent(ev.to_owned()));
@@ -499,6 +518,21 @@ mod tests {
         assert_eq!(st.devices[0].connection, Connection::Unknown);
     }
 
+    /// Why: a daemon that does not tell the mode, or tells one that this app does not know, has a controller
+    /// with settings; taking it for one in D-input mode would hide them.
+    #[test]
+    fn only_a_controller_that_says_so_is_in_dinput_mode() {
+        for (mode, want) in [
+            ("", Mode::Xinput),
+            (r#","mode":"xinput""#, Mode::Xinput),
+            (r#","mode":"dinput""#, Mode::Dinput),
+            (r#","mode":"other""#, Mode::Xinput),
+        ] {
+            let d = format!(r#"{{"id":"a","connection":"dongle"{mode}}}"#);
+            assert_eq!(serde_json::from_str::<Device>(&d).unwrap().mode, want, "{d}");
+        }
+    }
+
     #[test]
     fn error_response_keeps_code_and_message() {
         let f = parse_line(r#"{"id":1,"ok":false,"error":"nope","code":"access_denied"}"#).unwrap();
@@ -551,8 +585,16 @@ mod tests {
         let f = parse_line(
             r#"{"event":"input","device":"A","connected":true,"left":[0.5,-1.0],"right":[0.0,0.012],"lt":0.2,"rt":1.0,"buttons":["A","Home"],"ms":77}"#,
         );
-        let want =
-            InputSample { left: [0.5, -1.0], right: [0.0, 0.012], lt: 0.2, rt: 1.0, keys: 0x2000, home: true, ms: 77 };
+        let want = InputSample {
+            left: [0.5, -1.0],
+            right: [0.0, 0.012],
+            lt: 0.2,
+            rt: 1.0,
+            keys: 0x2000,
+            home: true,
+            extra: [false; 4],
+            ms: 77,
+        };
         assert_eq!(f.unwrap(), Frame::Input(Some(want)));
         assert_eq!(parse_line(r#"{"event":"input","device":"A","connected":false}"#).unwrap(), Frame::Input(None));
     }

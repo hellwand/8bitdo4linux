@@ -1,8 +1,8 @@
 //! Window, start page (without a controller), device list and the page of the profiles on this computer.
 
 use crate::art::Art;
-use crate::client::{self, ClientEvent, Device, Problem, State};
-use crate::device::{Battery, Ctl, DeviceView, Find, Known, Open, Target, connection_text, display_name};
+use crate::client::{self, ClientEvent, Device, Mode, Problem, State};
+use crate::device::{Battery, Ctl, DeviceView, Find, Known, Open, Target, display_name, link_text};
 use crate::pages::{self, Library};
 use crate::{fields, library, menu};
 use adw::prelude::*;
@@ -464,6 +464,11 @@ impl Ui {
         let before = self.last_count.replace(devices.len());
         let open = self.page.borrow().as_ref().map(|p| p.id.clone());
         match open.map(|id| devices.iter().find(|d| d.id == id)) {
+            // Switched off and on in another mode, faster than the daemon tells: other pages.
+            Some(Some(d)) if self.other_mode(d) => {
+                self.device_gone(true);
+                self.open_device(&d.id);
+            }
             Some(Some(d)) => self.update_device(d, devices.len() > 1),
             Some(None) => self.device_gone(st.is_some()),
             None => {}
@@ -494,6 +499,11 @@ impl Ui {
             }
             self.schedule_shot();
         }
+    }
+
+    /// Is the open page of the controller for a mode that it is not in any more?
+    fn other_mode(&self, d: &Device) -> bool {
+        self.page.borrow().as_ref().is_some_and(|p| p.view.ctl.dinput.get() != (d.mode == Mode::Dinput))
     }
 
     /// The opened profile.
@@ -661,11 +671,10 @@ impl Ui {
         for d in devices {
             let row = adw::ActionRow::builder()
                 .title(display_name(d))
-                .subtitle(format!(
-                    "{} \u{b7} {}",
-                    connection_text(&d.connection),
-                    d.firmware.as_deref().map(|f| format!("Firmware {f}")).unwrap_or_else(|| "Firmware unknown".into())
-                ))
+                .subtitle(match d.firmware.as_deref() {
+                    None if d.mode == Mode::Dinput => link_text(d),
+                    f => format!("{} \u{b7} Firmware {}", link_text(d), f.unwrap_or("unknown")),
+                })
                 .use_markup(false)
                 .activatable(true)
                 .build();

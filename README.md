@@ -195,6 +195,9 @@ button, or the stick that is moved at least halfway, unless a button is selected
 mapping: a button that acts as another lights up as that one, a disabled one not at all, and one with a macro
 as what the macro presses.
 
+A controller in D-input mode has an overview with its battery and the same live picture, there also with P1, P2, L4
+and R4, and the profiles and macros on this computer. A line at the top says how to get to its settings.
+
 The macro editor (Macros page) records a macro from the controller or builds it step by step: each
 step holds buttons, triggers and stick directions for a time. Recording shows the steps as they happen
 and keeps the length of every press; sticks are recorded in eight directions and triggers as pressed or

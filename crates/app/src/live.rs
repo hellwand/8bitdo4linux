@@ -90,6 +90,16 @@ fn pressed_caption(live: bool, active: Active, editing_active: bool, dirty: bool
     )
 }
 
+/// The caption under the picture of a controller in D-input mode.
+fn dinput_caption(live: bool, _: Active, _: bool, _: bool) -> String {
+    if !live {
+        return "No live input from the controller.".into();
+    }
+    "Press a button on the controller: what it acts as lights up. P1, P2, L4 and R4 light up only while \
+     their function is \"Disabled\"."
+        .into()
+}
+
 /// Less than this is a trigger or a stick at rest.
 const REST: f64 = 0.05;
 
@@ -100,6 +110,10 @@ fn pressed(s: &InputSample) -> Pressed {
         Button::Lt => s.lt,
         Button::Rt => s.rt,
         Button::Home => f64::from(u8::from(s.home)),
+        Button::P1 => f64::from(u8::from(s.extra[0])),
+        Button::P2 => f64::from(u8::from(s.extra[1])),
+        Button::P3 => f64::from(u8::from(s.extra[2])),
+        Button::P4 => f64::from(u8::from(s.extra[3])),
         b => f64::from(u8::from(s.keys & key_bit(model::default_output(b)) != 0)),
     };
     Pressed {
@@ -298,6 +312,10 @@ impl Live {
         self.caption_in(label.clone(), pressed_caption);
     }
 
+    pub fn dinput_caption(&self, label: &gtk::Label) {
+        self.caption_in(label.clone(), dinput_caption);
+    }
+
     fn caption_in(&self, label: gtk::Label, text: Caption) {
         self.0.captions.borrow_mut().push((label, text));
         self.0.update_captions();
@@ -306,7 +324,7 @@ impl Live {
 
 impl State {
     fn subscribe(self: &Rc<Self>) {
-        let Some(ctl) = self.ctl.upgrade().filter(|c| c.connected.get()) else { return };
+        let Some(ctl) = self.ctl.upgrade().filter(|c| c.connected.get() || c.dinput.get()) else { return };
         let generation = self.generation.get() + 1;
         self.generation.set(generation);
         let Ok((watch, rx)) = client::watch_input(&ctl.path, ctl.device_arg().as_deref()) else { return };
@@ -577,6 +595,11 @@ mod tests {
             ("Down", Button::Down),
             ("Left", Button::Left),
             ("Right", Button::Right),
+            // Only in D-input mode. P1 is the right paddle.
+            ("P1", Button::P1),
+            ("P2", Button::P2),
+            ("L4", Button::P3),
+            ("R4", Button::P4),
         ];
         for (name, b) in all {
             assert_eq!(event(&format!(r#"{rest},"buttons":["{name}"]"#)).buttons, [(b, 1.0)], "{name}");

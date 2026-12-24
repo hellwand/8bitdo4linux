@@ -22,6 +22,7 @@
 //! recording macros), MOCK_VERSION=v reports another daemon version than the app's, MOCK_NO_LIVE=1 knows no
 //! `settings set --live` (a daemon up to 0.1.5). The state's `mock_commits` counts the flash commits.
 //! MOCK_BT=1 has the switch at BT: macros are refused, everything else works.
+//! MOCK_DINPUT=1 has the controller in D-input mode: no settings, and every command is refused.
 //! For tests only: `["mock","break","n"]` lets n more macro commands through, then one fails; an upload
 //! then leaves the macro incomplete. `["mock","input","<input event JSON>"]` streams that instead of the synthetic input,
 //! `["mock","watching"]` returns how many clients get the input,
@@ -32,6 +33,8 @@
 //! `["mock","cut","n"]` lets n more writing commands through and refuses all others until `["mock","cut","off"]`,
 //! `["mock","unplug"]` takes the controller away, `["mock","unplug","cut"]` with the next command that `cut` refuses,
 //! `["mock","plug"]` brings it back,
+//! `["mock","dinput"]` switches it to D-input mode and `["mock","xinput"]` back, both without taking it away in between,
+//! `["mock","refused"]` returns how many commands came in D-input mode,
 //! `["mock","switch"]` moves the controller's switch between 2.4G and BT; both positions have the same profiles here,
 //! `["mock","several"]` refuses commands without `--device` from then on, as if a second controller had come,
 //! `["mock","pause","ms"]` is MOCK_SLOW_MS from then on,
@@ -91,6 +94,9 @@ pub struct Mock {
     /// Set by `mock unplug`: now, or with the next refusal by `cut_after`.
     pub gone: bool,
     pub gone_with_cut: bool,
+    /// Set by `mock dinput` or MOCK_DINPUT=1, and what was refused for it.
+    pub dinput: bool,
+    pub refused: u64,
     /// Set by `mock several`.
     pub several: bool,
     /// Milliseconds per progress step.
@@ -169,6 +175,8 @@ impl Mock {
             cut_after: None,
             gone: false,
             gone_with_cut: false,
+            dinput: std::env::var_os("MOCK_DINPUT").is_some(),
+            refused: 0,
             several: false,
             pause: std::env::var("MOCK_SLOW_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(120),
             lost_writes: std::env::var("MOCK_UNVERIFIED").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
@@ -287,6 +295,10 @@ impl Mock {
         let live = matches!(last, Some("--live" | "--no-commit")) && std::env::var_os("MOCK_NO_LIVE").is_none();
         let plain: Vec<String> = args.iter().filter(|a| !live || Some(a.as_str()) != last).cloned().collect();
         std::thread::sleep(std::mem::take(&mut self.delay));
+        if self.dinput && args.first().is_some_and(|a| a != "mock") {
+            self.refused += 1;
+            return Err(("read_only_mode", "settings are not available in D-input mode (mock)".into()));
+        }
         let what = (args.first().map(String::as_str), args.get(1).map(String::as_str));
         let refusable = matches!(what, (Some("settings"), Some("set")) | (Some("macro"), Some("upload")));
         if refusable && std::mem::take(&mut self.refuse) {
@@ -711,6 +723,11 @@ impl Mock {
                 self.gone = false;
                 Ok(json!({}))
             }
+            ["mock", mode @ ("dinput" | "xinput")] => {
+                self.dinput = *mode == "dinput";
+                Ok(json!({}))
+            }
+            ["mock", "refused"] => Ok(json!(self.refused)),
             ["mock", "several"] => {
                 self.several = true;
                 Ok(json!({}))
@@ -809,6 +826,12 @@ fn state(sh: &Shared) -> Value {
         "profiles": sh.mock.profiles_summary(),
         "calibration": sh.mock.calibration_json(), "mock_commits": sh.mock.commits
     })];
+    if sh.mock.dinput {
+        devices[0]["mode"] = json!("dinput");
+        for unknown in ["firmware", "colour", "profiles", "calibration"] {
+            devices[0][unknown] = Value::Null;
+        }
+    }
     if std::env::var_os("MOCK_SECOND_DEVICE").is_some()
         || (t / 15) % 2 == 1 && std::env::var_os("MOCK_STABLE").is_none()
     {

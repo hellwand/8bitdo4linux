@@ -189,7 +189,16 @@ mod tests {
     use super::*;
 
     fn sample(ms: u64, names: &[&str], left: [f64; 2], rt: f64) -> InputSample {
-        InputSample { left, right: [0.0, 0.0], lt: 0.0, rt, keys: keys_from_names(names), home: false, ms }
+        InputSample {
+            left,
+            right: [0.0, 0.0],
+            lt: 0.0,
+            rt,
+            keys: keys_from_names(names),
+            home: false,
+            extra: [false; 4],
+            ms,
+        }
     }
 
     /// Why: measured on the controller; a wrong code presses another button in the game.

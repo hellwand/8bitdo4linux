@@ -9,10 +9,11 @@
 //! with unsaved changes shows a dot in the sidebar and, in the status bar, "Revert" and "Apply". Pages that
 //! act directly (profiles, macros) ask for confirmation where it matters.
 
-use crate::art::{Art, View};
-use crate::client::{self, Connection, Device, JobMsg, RpcError};
+use crate::art::Art;
+use crate::client::{self, Connection, Device, JobMsg, Mode, RpcError};
 use crate::commands::{self, Args, ProfileList};
 use crate::library::{self, Entry, Steps};
+use crate::live::Live;
 use crate::model;
 use crate::pages;
 use crate::status::StatusBar;
@@ -39,6 +40,16 @@ pub const CONTROLLER_SECTIONS: &[Section] = &[
     Section { key: "firmware", title: "Firmware", icon: "software-update-available-symbolic" },
     Section { key: "maintenance", title: "Maintenance", icon: "applications-utilities-symbolic" },
 ];
+
+/// The pages of a controller in D-input mode: what works without its settings. "Profiles" has those on this
+/// computer then.
+const DINPUT_SECTIONS: &[Section] = &[
+    Section { key: "overview", title: "Overview", icon: "go-home-symbolic" },
+    Section { key: "profiles", title: "Profiles", icon: "view-list-symbolic" },
+];
+
+const DINPUT_BANNER: &str =
+    "D-input mode has no settings. For those, hold Home until the controller is off, then press Home alone.";
 
 /// The pages of one profile.
 pub const PROFILE_SECTIONS: &[Section] = &[
@@ -574,8 +585,10 @@ pub struct Ctl {
     pub firmware: RefCell<Option<String>>,
     /// More than one controller connected: requests then carry `--device <id>`.
     pub multi: Cell<bool>,
-    /// A profile that is only on this computer stays open without a controller.
+    /// There is a controller that takes commands. A profile that is only on this computer stays open without one.
     pub connected: Cell<bool>,
+    /// There is one in D-input mode, which takes none.
+    pub dinput: Cell<bool>,
     /// The window's, over every page: a message outlives the page it is about.
     pub toasts: adw::ToastOverlay,
     pub window: adw::ApplicationWindow,
@@ -694,7 +707,7 @@ impl Ctl {
             return Some(self.clone());
         }
         let find = self.find.borrow().clone()?;
-        find(&self.dev_id.borrow())
+        find(&self.dev_id.borrow()).filter(|c| c.connected.get())
     }
 
     /// Whether a profile can be written into a slot now.
@@ -924,6 +937,11 @@ impl Ctl {
 
     /// The banner on every page: a failed reading, or that the controller runs another profile.
     fn update_banner(&self) {
+        if self.dinput.get() && !self.is_file() {
+            self.banner.set_title(DINPUT_BANNER);
+            self.banner.set_button_label(None);
+            return self.banner.set_revealed(true);
+        }
         let own = self.known.active() == Some(self.slot());
         let other = self.active_name().filter(|_| matches!(self.target, Target::Slot(_)) && !own);
         let (text, button) = match (self.load_error.borrow().as_ref(), other) {
@@ -1000,6 +1018,8 @@ impl Ctl {
             *self.profile.borrow_mut() = Some(e.slot.clone());
             self.steps.borrow_mut().clone_from(&e.steps);
             self.after_load();
+        } else if self.dinput.get() {
+            self.known_changed();
         } else if self.known.list.borrow().is_none() || self.known.stale.get() {
             self.load();
         } else {
@@ -1770,6 +1790,12 @@ pub fn connection_text(c: &Connection) -> &'static str {
     }
 }
 
+/// How the controller is connected, and its mode if that is not the usual one.
+pub fn link_text(d: &Device) -> String {
+    let how = connection_text(&d.connection);
+    if d.mode == Mode::Dinput { format!("{how}, D-input mode") } else { how.to_owned() }
+}
+
 impl Default for Battery {
     fn default() -> Self {
         Self::new()
@@ -1859,7 +1885,12 @@ impl DeviceView {
         toolbar.set_bottom_bar_style(adw::ToolbarStyle::Raised);
         toolbar.set_content(Some(&content_area));
         let toasts = window.content().and_downcast::<adw::ToastOverlay>().unwrap_or_default();
-        let sections = if is_device { CONTROLLER_SECTIONS } else { PROFILE_SECTIONS };
+        let dinput = dev.is_some_and(|d| d.mode == Mode::Dinput);
+        let sections = match (is_device, dinput) {
+            (true, false) => CONTROLLER_SECTIONS,
+            (true, true) => DINPUT_SECTIONS,
+            (false, _) => PROFILE_SECTIONS,
+        };
         let content_page =
             adw::NavigationPage::builder().title(sections[0].title).tag("content").child(&toolbar).build();
 
@@ -1881,7 +1912,8 @@ impl DeviceView {
             model: dev.map(|d| d.model.clone()).unwrap_or_default(),
             firmware: RefCell::default(),
             multi: Cell::new(multi),
-            connected: Cell::new(dev.is_some()),
+            connected: Cell::new(dev.is_some() && !dinput),
+            dinput: Cell::new(dinput),
             toasts,
             window: window.clone(),
             profile: RefCell::new(None),
@@ -1928,7 +1960,7 @@ impl DeviceView {
         }
         let side_title = adw::WindowTitle::new("", "");
         let device = dev.filter(|_| is_device).map(|dev| {
-            let overview = build_overview(dev);
+            let overview = build_overview(dev, &ctl);
             ctl.arts.borrow_mut().push(overview.art.clone());
             // Follows the controller: loads, its own profile button, activations from the app.
             let (c, row) = (Rc::downgrade(&ctl), overview.active.clone());
@@ -1943,6 +1975,7 @@ impl DeviceView {
             stack.add_named(&fw, Some("firmware"));
             (overview, side_title.clone(), fw)
         });
+        stack.set_visible_child_name(sections[0].key);
         let put = is_file.then(|| pages::put_button(&ctl));
         if let Some(b) = &put {
             strip.append(b);
@@ -1999,7 +2032,7 @@ impl DeviceView {
             ctl.dots.borrow_mut().push((s.key, dot));
             side_list.append(&row);
         }
-        if is_device {
+        if is_device && !dinput {
             // Below the profiles: what belongs to the controller itself.
             side_list.set_header_func(|row, _| {
                 if row.index() == 1 && row.header().is_none() {
@@ -2152,10 +2185,9 @@ impl DeviceView {
     pub fn update(&self, d: Option<&Device>, multi: bool) {
         self.ctl.multi.set(multi);
         *self.ctl.device_info.borrow_mut() = match d {
-            Some(d) => (
-                connection_text(&d.connection).to_owned(),
-                d.battery_percent.map_or_else(String::new, |_| format!("Battery {}", Battery::text(d))),
-            ),
+            Some(d) => {
+                (link_text(d), d.battery_percent.map_or_else(String::new, |_| format!("Battery {}", Battery::text(d))))
+            }
             None => ("No controller connected".to_owned(), String::new()),
         };
         if let Some(d) = d {
@@ -2172,7 +2204,11 @@ impl DeviceView {
             overview.update(d);
             firmware.set_description(Some(&firmware_text(d.firmware.as_deref())));
         }
-        if self.ctl.connected.replace(d.is_some()) != d.is_some() {
+        let dinput = d.is_some_and(|d| d.mode == Mode::Dinput);
+        let (was, now) = ((self.ctl.connected.get(), self.ctl.dinput.get()), (d.is_some() && !dinput, dinput));
+        self.ctl.connected.set(now.0);
+        self.ctl.dinput.set(now.1);
+        if was != now {
             self.ctl.known_changed();
         }
         // The page of a profile on this computer has nothing to say about it; the one below it does.
@@ -2258,30 +2294,14 @@ fn controller_header() -> gtk::Widget {
     b.upcast()
 }
 
-fn build_overview(dev: &Device) -> Overview {
+fn build_overview(dev: &Device, ctl: &Rc<Ctl>) -> Overview {
+    let dinput = ctl.dinput.get();
     let art = Art::new(&dev.model, false);
     art.area.set_content_height(300);
     // The minimum width, not the size: two such columns must fit from `pages::COLUMNS_SP` on.
     art.area.set_content_width(320);
-    let toggle_front = gtk::ToggleButton::builder().label("Front").active(true).build();
-    let toggle_back = gtk::ToggleButton::builder().label("Back").group(&toggle_front).build();
-    let toggles = gtk::Box::builder().css_classes(["linked"]).halign(gtk::Align::Center).build();
-    toggles.append(&toggle_front);
-    toggles.append(&toggle_back);
-    {
-        let a = art.clone();
-        toggle_front.connect_toggled(move |b| {
-            if b.is_active() {
-                a.set_view(View::Front);
-            }
-        });
-        let a = art.clone();
-        toggle_back.connect_toggled(move |b| {
-            if b.is_active() {
-                a.set_view(View::Back);
-            }
-        });
-    }
+    let (toggles, views) = pages::view_toggles(&art);
+    views[2].set_visible(dinput); // only needed for what lights up
     // Hero: picture, name, then connection and battery as chips below the picture (never over it).
     let name = gtk::Label::builder().css_classes(["title-2"]).wrap(true).justify(gtk::Justification::Center).build();
     let connection = gtk::Label::builder().css_classes(["caption-heading"]).build();
@@ -2312,9 +2332,28 @@ fn build_overview(dev: &Device) -> Overview {
     hero.append(&chips);
     toggles.set_margin_bottom(14);
     hero.append(&toggles);
+    if dinput {
+        let caption = gtk::Label::builder()
+            .wrap(true)
+            .xalign(0.0)
+            .css_classes(["dim-label", "caption"])
+            .margin_start(12)
+            .margin_end(12)
+            .margin_bottom(12)
+            .build();
+        hero.append(&caption);
+        let (live, a) = (Live::new(ctl), art.clone());
+        live.picture(&art, move |b| pages::show_in_art(&a, &views, b));
+        live.dinput_caption(&caption);
+    }
 
     let (active, firmware, id) = (info_row("Active profile"), info_row("Firmware"), info_row("Serial number"));
     active.set_subtitle("Reading…");
+    if dinput {
+        active.set_title("Mode");
+        active.set_subtitle("D-input");
+        firmware.set_visible(false);
+    }
     let g = adw::PreferencesGroup::new();
     g.add(&active);
     g.add(&firmware);
@@ -2328,7 +2367,7 @@ fn build_overview(dev: &Device) -> Overview {
 impl Overview {
     fn update(&self, d: &Device) {
         self.name.set_text(&display_name(d));
-        self.connection.set_text(connection_text(&d.connection));
+        self.connection.set_text(&link_text(d));
         self.firmware.set_subtitle(d.firmware.as_deref().unwrap_or("Unknown"));
         self.id.set_subtitle(&d.id);
         self.battery.set(d);
