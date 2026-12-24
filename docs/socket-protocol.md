@@ -106,8 +106,9 @@ no `rev`. Daemons up to 0.3.0 answer `unknown_command`.
 `device_error` if the attached device does not answer at all, `read_only_mode` in D-input mode, `device_busy` during a
 calibration. Other operations are waited for. After a comparison over the dongle, a controller that is switched off
 within about 20 s is seen as connected until these are over, because the dongle does not change its USB mode
-meanwhile [V code]. How the data is read: [profile-protocol.md](profile-protocol.md), "Reading the firmware". Not tried
-on a controller yet.
+meanwhile [V code]. If it is switched on again within that time, its restart does not show at all. So before the
+daemon commits unsaved settings by itself then, it reads whether the controller still has them, as after a lost link.
+How the data is read: [profile-protocol.md](profile-protocol.md), "Reading the firmware". Not tried on a controller yet.
 
 ### Settings without a commit
 

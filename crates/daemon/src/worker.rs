@@ -74,6 +74,9 @@ const ACTIVE_POLL_BACKOFF: Duration = Duration::from_secs(60);
 const COMMIT_DELAY: Duration = Duration::from_secs(5);
 /// The next try after a commit without an answer.
 const COMMIT_BACKOFF: Duration = Duration::from_secs(60);
+/// After a comparison of the firmware over the dongle a restart of the controller does not show for this long:
+/// the dongle keeps its USB mode for about 20 s.
+const RESTART_HIDDEN: Duration = Duration::from_secs(25);
 /// A calibration session ends without saving if no `calibrate save` arrives within this time.
 const CALIBRATION_TIMEOUT: Duration = Duration::from_secs(120);
 /// `rumble hold` runs the motors this long unless it is repeated: a client that crashes or loses its
@@ -239,6 +242,9 @@ struct Dev {
     /// off, it has forgotten those settings: the next read tells, by comparing with `flash`. (Its other
     /// profile store shows in `bank`, see [`Dev::run_op`].)
     relinked: bool,
+    /// Until then the controller may have been switched off and on without a lost link (see [`RESTART_HIDDEN`]).
+    /// Kept until a read after that time: with unsaved settings it means the same as `relinked`.
+    hidden_until: Option<Instant>,
 }
 
 impl Dev {
@@ -286,6 +292,7 @@ impl Dev {
             switch_lost: false,
             bank: None,
             relinked: false,
+            hidden_until: None,
         }
     }
 
@@ -438,11 +445,12 @@ impl Dev {
                 out = Err(e);
             }
             d.track_commit(op, &out, t.reached, Instant::now());
-            if d.relinked
+            if d.may_have_forgotten()
                 && op.only_reads()
                 && let Ok(Outcome { config: Some(c), .. }) = &out
             {
                 d.relinked = false;
+                d.hidden_until = d.hidden_until.filter(|t| *t > Instant::now());
                 if d.flash.as_ref().is_some_and(|f| ops::same_on_device(f, c)) {
                     (d.unsaved, d.torn, d.commit_at) = (false, false, None);
                 }
@@ -662,8 +670,13 @@ impl Dev {
         }
     }
 
+    /// Was the controller perhaps switched off since the last write? Then a read has to tell what is left.
+    fn may_have_forgotten(&self) -> bool {
+        self.relinked || self.hidden_until.is_some()
+    }
+
     fn save(&mut self, t: &mut dyn Transport) -> Result<(), OpError> {
-        if self.relinked {
+        if self.may_have_forgotten() {
             self.run_op(&Op::ProfileGet(ops::Which::All), t, &mut |_, _, _| {})?;
             if !self.unsaved {
                 return Ok(());
@@ -702,7 +715,11 @@ impl Dev {
         let last_query = self.last_query;
         let r = self.exec(|_| ops::run(&Op::FirmwareCompare, None, t, &mut |_, _, _| {}));
         self.last_query = last_query;
-        r.map(|o| o.result)
+        let v = r?.result;
+        if !v["dongle"].is_null() {
+            self.hidden_until = Some(Instant::now() + RESTART_HIDDEN);
+        }
+        Ok(v)
     }
 
     /// During a calibration session only `save` and `abort` are allowed, in D-input mode nothing at all.
@@ -2347,6 +2364,42 @@ mod tests {
         assert!(d.unsaved && !d.torn && d.commit_at == Some(due) && d.flash.is_some() && d.image.is_some());
         assert_eq!((d.profiles.clone(), d.last_query), (before, None));
         assert!(!d.due(Instant::now()), "but no battery query right after it");
+    }
+
+    /// Why: after a comparison the dongle hides that the controller was switched off and on. It has forgotten
+    /// the unsaved settings then: calling them saved, or erasing the flash for the old ones, would be wrong.
+    #[test]
+    fn a_restart_hidden_by_a_firmware_comparison_is_noticed_before_saving() {
+        let read = Op::ProfileGet(ops::Which::All);
+        for (off, tried_first, over) in (0..8).map(|n| (n & 1 > 0, n & 2 > 0, n & 4 > 0)) {
+            let (mut d, mut f) = (test_dev(), Fake::new(IMG_02));
+            d.run_op(&read, &mut f, &mut |_, _, _| {}).unwrap();
+            if tried_first {
+                d.run_op(&speed(3, false), &mut f, &mut |_, _, _| {}).unwrap();
+            }
+            d.compare_firmware(&mut FirmwareFake::new(0x6013)).unwrap();
+            if !tried_first {
+                d.run_op(&speed(3, false), &mut f, &mut |_, _, _| {}).unwrap();
+            }
+            // A client that reads before the restart does not end the doubt.
+            d.run_op(&read, &mut f, &mut |_, _, _| {}).unwrap();
+            assert!(d.unsaved && d.commit_at.is_some());
+            if off {
+                f.obj = f.flash;
+            }
+            if over {
+                d.hidden_until = Some(Instant::now());
+            }
+            let tried = f.obj;
+            d.save(&mut f).unwrap();
+            let case = format!("off: {off}, tried first: {tried_first}, over: {over}");
+            assert_eq!((commits(&f), f.flash == tried, d.unsaved), (usize::from(!off), true, false), "{case}");
+            assert!(d.image.as_ref().is_some_and(|c| ops::same_on_device(c, &f.config())), "{case}");
+            assert_eq!(d.hidden_until.is_none(), over, "{case}");
+        }
+        let mut d = test_dev();
+        d.compare_firmware(&mut FirmwareFake::new(0x6012)).unwrap();
+        assert!(!d.may_have_forgotten(), "over the cable nothing is hidden");
     }
 
     /// The controller must not be read in D-input mode nor in the middle of a calibration.
