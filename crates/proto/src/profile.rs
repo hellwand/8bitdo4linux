@@ -520,7 +520,7 @@ pub mod feature {
     pub const SWAP_STICKS: u32 = 0x10;
     /// Swap LT/RT. [V capture]
     pub const SWAP_TRIGGERS: u32 = 0x80;
-    /// Exchanges the left stick and the D-pad. The vendor app switches [`SWAP_STICKS`] and the inversion
+    /// Exchanges the left stick and the D-pad. [V] The vendor app switches [`SWAP_STICKS`] and the inversion
     /// of the left stick off with it, and the other way round. [V code, firmware 1.10]
     pub const STICK_AS_DPAD: u32 = 0x100;
     /// Trigger "Android" mode. [H]

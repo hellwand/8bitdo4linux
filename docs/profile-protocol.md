@@ -19,7 +19,7 @@ all five captured device images.
 |---|---|---|---|
 | 0 + 4s | 4 | slot marker `flag[s]` | `0x20200911` valid, `0` deleted, `0xFFFFFFFF` never written |
 | 12 | 4 | `crc_value` | app-side CRC, **not checked by the firmware** [H strong]; ignored by plans |
-| 16 | 2 | `gamepad_mode` | profile bank: 1 Bluetooth, 3 2.4 GHz/USB. The firmware writes it when it loads the working copy, so it tells which store that came from [V code] |
+| 16 | 2 | `gamepad_mode` | profile bank: 1 Bluetooth, 3 2.4 GHz/USB. The firmware writes it when it loads the working copy, so it tells which store that came from [V] |
 | 18 | 2 | `cur_slot` | firmware-owned (3 = none [H]); ignored by plans |
 | 20 + 32s | 32 | name | UTF-16BE, max 16 chars, zero padded (0xFF = blank) |
 | 116 + 12s | 12 | rumble | marker, float L, float R = UI level / 5 |
@@ -36,28 +36,34 @@ all five captured device images.
 
 Colours are `0x00RRGGBB` stored little-endian, wire bytes `BB GG RR 00` (`ff 00 00 00` is blue). [V]
 Feature bits (`profile::feature`): 0x1 invert LX, 0x8 invert RY, 0x80 swap triggers [V captured];
-0x2 invert LY, 0x4 invert RX [H]; 0x10 swap sticks, 0x100 swap left stick and
-D-pad [V code]; 0x200..0x4000 and 0x10000+ [H]/[?]; 0x8000 vibration, never looked at by firmware 1.10 [V code].
+0x2 invert LY, 0x4 invert RX [H]; 0x10 swap sticks [V code]; 0x100 swap left stick and
+D-pad [V]; 0x200..0x4000 and 0x10000+ [H]/[?]; 0x8000 vibration, never looked at by firmware 1.10 [V code].
 Output masks: see `profile::Output` (Turbo 0x800000/0x1000000, stick directions,
 Swap 0x8000000 are known values). Unknown masks and bits are preserved
 (`Output::Other`).
 
-With 0x100 the left stick only presses D-pad directions, from about half way, and the D-pad moves the left stick
-fully; the functions and macros of the four D-pad buttons do nothing meanwhile. Another button mapped to a D-pad
-direction still presses it [V code, firmware 1.10; not tried by us].
+With 0x100 the left stick only presses D-pad directions, and the D-pad moves the left stick fully [V]. The stick
+does so from about half way; the functions and macros of the four D-pad buttons do nothing meanwhile. Another button
+mapped to a D-pad direction still presses it [V code, firmware 1.10; not tried by us].
 The vendor app switches 0x10, 0x1 and 0x2 off with it, and it off with those. The triggers have no vibration of their
 own: rumble drives two motors only, and the X-input vibration range has no effect either [V code].
 
-A button map entry can have several output bits: the button then presses all of them [V code, firmware 1.10; not
-tried by us]. That holds for all 22 inputs. In the JSON it is the number, `{"Other": 12288}` for A + B (0x3000);
+A button map entry can have several output bits: the button then presses all of them. Tried on P1, P2, L4 and R4 over
+the dongle, on L4 with the cable too [V]; it holds for all 22 inputs [V code, firmware 1.10]. In the JSON it is the
+number, `{"Other": 12288}` for A + B (0x3000);
 `Output::parts` splits it for display.
 
-- Any combination of the bits 0x1..0x8000 and Home (0x20000) works. LT and RT are then always pressed fully. A
-  D-pad with opposite directions depends on the output mode.
-- P1..P4 as outputs are seen only in D-input and over Bluetooth.
-- Share (0x10000), Turbo auto (0x1000000), Swap (0x8000000, so also the right stick directions) and left stick
-  right (0x10000000) make the whole button silent, also in a combination.
-- 0x40000, 0x80000, 0x100000, 0x400000, 0x800000 and 0x20000000 are in no report: no effect.
+- Any combination of the bits 0x1..0x8000 and Home (0x20000) works [V code]; A with B, LT or Home, and Up with
+  Right were tried [V]. LT and RT are then always pressed fully (LT [V], RT [V code]). A D-pad with opposite
+  directions depends on the output mode [V code].
+- P1..P4 as outputs are seen only in D-input and over Bluetooth [V code]. In D-input a paddle shows as itself only
+  while its mapping is Disabled [V].
+- The physical Share button sends no input event, in X-input and in D-input [V].
+- Share (0x10000, tried with A [V]), Turbo auto (0x1000000), Swap (0x8000000, so also the right stick directions) and
+  left stick right (0x10000000) make the whole button silent, also in a combination [V code].
+- 0x40000, 0x80000, 0x100000, 0x400000, 0x800000 and 0x20000000 are in no report: no effect [V code].
+
+Mappings, combinations and macros of the active profile act in D-input mode too [V].
 
 ## Commands (channel 4 unless noted, all built in `commands`)
 
@@ -71,14 +77,14 @@ tried by us]. That holds for all 22 inputs. In the JSON it is the number, `{"Oth
 | `commit(bank)` | `14 00 <bank>`, then `06 00 23 01` | ack `06`; slow (flash), 4 s timeout [H] |
 | `led_effect_set` / `led_effect_get` | `40 00 <n>` / `41 00` | effect in data byte 18: 2 dynamic, 3 hotwheel, 4 custom, 5 off [V code]. Over the cable about one in ten `41 00` gets no answer, the next one always does [V] |
 | `device_info` | `00 01` | firmware, beta, PID (0x6012 cable, 0x6013 dongle) [V] |
-| `input_mode` | `05 01` | byte 18 = transport switch position: 1 = 2.4 GHz/USB, 0 = Bluetooth. Not the output mode (X-input/D-input/Switch), which is picked by a button held at power-on and cannot be read or set by a command; it shows as the dongle's USB id (310b X-input, 6012 D-input, 057e:2009 Switch). Decides the profile bank at the next restart; not used for commits, see "Two profile stores". [V read, V meaning] |
+| `input_mode` | `05 01` | byte 18 = transport switch position: 1 = 2.4 GHz/USB, 0 = Bluetooth. Not the output mode (X-input/D-input/Switch), which is picked by a button held at power-on (hold B, press Home = D-input; Home alone = X-input [V]) and cannot be read or set by a command; it shows as the dongle's USB id (310b X-input, 6012 D-input, 057e:2009 Switch). Decides the profile bank at the next restart; not used for commits, see "Two profile stores". [V read, V meaning] |
 | `attached_pid` | ch5 `08` | PID in `[18..19]` [V] |
 | `colour_version` | ch5 `00 21 01` | `02 22 <fw> .. <colour at [6]>` [V] |
 | `linked` | `20 01` | byte 18 == 1 linked [V code]; the one captured reply (cable) has byte 18 = 0 |
 | `status` | `21 01` | see `ultimate2::parse_status` |
-| `macro_erase` | `04 01`, arg `(mode<<8)\|slot`, u32 4096 at `[6..9]`, offset j*4096 | ack after about 4 s [V code]; the three macro commands are only built for bank 3, slot 0..2, index 0..3 ("Where macros are stored") |
-| `macro_write` | `03 01`, 32-byte chunks, CRC, total = padded len + j*4096 | ack; writes to flash at once, no `commit` needed [V code, never captured] |
-| `macro_read` | `02 01`, 32-byte chunks | data [V code] |
+| `macro_erase` | `04 01`, arg `(mode<<8)\|slot`, u32 4096 at `[6..9]`, offset j*4096 | ack [V], after about 4 s [V code]; the three macro commands are only built for bank 3, slot 0..2, index 0..3 ("Where macros are stored") |
+| `macro_write` | `03 01`, 32-byte chunks, CRC, total = padded len + j*4096 | ack [V]; writes to flash at once, no `commit` needed [V code] |
+| `macro_read` | `02 01`, 32-byte chunks | data [V] |
 
 Every builder returns `Request { report: [u8; 64], ack: Ack, timeout_ms }`. The caller sends one
 report, reads until `ack.matches(reply)` or the timeout, then sends the next. Send each write once;
@@ -113,19 +119,23 @@ offset` for bank 1 (Bluetooth) and always 0x60000 for any other. Nothing is chec
 
 ### How often a macro plays
 
-From the code of firmware 1.10 [V code], not tried by us:
+From the code of firmware 1.10 and, where marked [V], seen on a controller:
 
-- `cycles` 1..255 is the number of rounds. The firmware counts in one byte, so 0 and everything from 256 on repeats
-  without end (`profile::is_endless`). The vendor app writes 0xFFFFFFFF for that. We keep the number that is there.
-- The button of the macro, pressed again, stops it at once and releases its buttons. With `cycles` 1 it does not:
-  that macro always runs to its end. The profile button on the controller stops any macro.
-- While one macro plays, the buttons of the others do nothing.
-- Activating another profile from the PC does not stop a macro, and neither does a write.
-- `interval` is the pause in ms after every round, with nothing pressed by the macro. 0 leaves about 1 ms.
-- After a stop by the button the round counter is not cleared: the next macro with 2..255 rounds can play fewer.
-- While the active profile has no macro table (`marker` not enabled, as in a deleted one), a macro that was playing
-  stands still. It goes on when a profile with one is active. The profile button ends it.
-- Without a link the macro goes on until the controller switches itself off; it does not start again after that.
+- `cycles` 1..255 is the number of rounds [V for 3]. The firmware counts in one byte, so 0 and everything from 256 on
+  repeats without end (`profile::is_endless`) [V code]. The vendor app writes 0xFFFFFFFF for that, which does so [V].
+  We keep the number that is there.
+- The button of the macro, pressed again, stops it at once and releases its buttons [V]. With `cycles` 1 it does not:
+  that macro always runs to its end [V code]. The profile button on the controller stops a macro for good [V].
+- While one macro plays, the buttons of the others do nothing [V].
+- `profile activate` from the PC does not stop a macro that repeats without end. With a profile without macros it
+  pauses, and it goes on when its own profile is active again [V]. The rule: while the active profile has no macro
+  table (`marker` not enabled, as in a deleted one), the macro stands still, and it goes on when a profile with one
+  is active; a write does not stop it either [V code].
+- `interval` is the pause in ms after every round [V], with nothing pressed by the macro. 0 leaves about 1 ms [V code].
+- After a stop by the button the round counter is not cleared: the next macro with 2..255 rounds can play fewer, once.
+  After a stop in round 20 a macro with 3 rounds played one, and then three again [V].
+- Without a link the macro goes on until the controller switches itself off; it does not start again after that
+  [V code].
 
 ### Saving a macro
 
@@ -257,6 +267,7 @@ calibration lives on the second chip and is not touched. Result:
    vendor app and our versions up to 0.1.5 write the number of macros. When it reads a profile, the vendor
    app shows macros up to `total_cnt` too and skips records without a key, so a gap does it no harm. [V code]
    A hidden record ("Saving a macro") counts as a used one.
-4. Feature bits other than 0x1, 0x8, 0x80 are not confirmed on a controller; Turbo/Swap output values are untested. [H]
+4. Feature bits other than 0x1, 0x8, 0x80, 0x100 are not confirmed on a controller; Turbo/Swap output values are
+   untested. [H]
 5. Whether the LED effect is per slot or global; `20 01` reply semantics (byte 18 vs byte 6). [?]
 6. Partial writes outside the app's 12 writer shapes (e.g. a whole mapping record) are not used on purpose; the device was only tested with the app's shapes.

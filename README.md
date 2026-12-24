@@ -127,8 +127,7 @@ factory commands.
 
 `backup` and `restore`, or "Backup" on the page Maintenance in the app, save and restore all three profiles with
 their macros, which of them is active, and the lighting effect. The file ([docs/backup-file.md](docs/backup-file.md))
-is the same for both. It has no pairings, no calibration, no serial numbers or addresses. This was not tried on a
-controller yet.
+is the same for both. It has no pairings, no calibration, no serial numbers or addresses.
 
 - The controller has separate profiles for 2.4 GHz (also used with the cable) and Bluetooth. A backup has those of the
   position its switch is in: make one for each. Restoring one over the profiles of the other position is possible;
@@ -173,7 +172,7 @@ with the steps of the macros added). The controller picture (front, back and top
 generator in `crates/app/data/art`) lights the profile LEDs as the controller does (profile 2: LEDs 1 and 2).
 
 On the Buttons page of a profile on the controller, pressed buttons, triggers and sticks light up in the
-picture, except Share, which the daemon does not report. The picture turns to the view that has the pressed
+picture, except Share, which the controller does not report. The picture turns to the view that has the pressed
 button, or the stick that is moved at least halfway, unless a button is selected. The controller reports only the result of the active profile's
 mapping: a button that acts as another lights up as that one, a disabled one not at all, and one with a macro
 as what the macro presses.
@@ -186,8 +185,9 @@ of a button; a macro without a start button is kept (the vendor app removes it w
 profile). Reading and saving macros needs the controller's switch at 2.4G, also with the cable. Do not use
 a macro while it is being saved: if buttons stay pressed, press the profile button on the controller.
 A macro can also repeat until its button is pressed again; the profile button stops it too, but switching the
-profile in the app does not. After you stop a macro with its button, the next one with a fixed number of repeats
-can play fewer of them, once: the controller goes on counting where it was (from the firmware's code, not tried).
+profile in the app does not: at most it pauses the macro, which goes on when its profile is active again. After you
+stop a macro with its button, the next one with a fixed number of repeats can play fewer of them, once: the
+controller goes on counting where it was.
 Macros can be saved as and loaded from the vendor app's `.ini` files.
 
 Before a profile on the controller is lost, by Reset, Delete or by putting another one in its place, the app
@@ -233,9 +233,10 @@ needs the variable even with `--tag`, because cargo's checkout does not contain 
   power-on in 2.4 GHz mode; no command reads or changes it, and the app does not show it. The vendor
   command `05 01` is the position of the transport switch (2.4 GHz/USB or Bluetooth); the daemon uses
   it only to pick the profile bank.
-- X-input (dongle `2dc8:310b`) is the supported and tested mode. In D-input mode the dongle is
-  `2dc8:6012`; the daemon accepts it if it has the vendor config interface (usage page 0xFF7A), but
-  that is untested on hardware.
+- X-input (dongle `2dc8:310b`) is the supported mode. In D-input mode (hold B while switching on with Home) the
+  dongle is `2dc8:6012` and has only a gamepad interface: the daemon does not see the controller, so no battery and no
+  configuration. The mappings, combinations and macros of the active profile work there too. Home alone brings
+  X-input back.
 - Switch mode (dongle shows up as `057e:2009`, a Switch Pro Controller) is not supported: the
   daemon does not see the controller then, so no battery and no configuration.
 

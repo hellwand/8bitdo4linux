@@ -10,12 +10,12 @@ All notable changes to this project are documented in this file. The format foll
 
 - Buttons: what you press on the controller lights up in the picture, also the triggers, by how far they are
   pressed, and the direction of the sticks. The controller reports the result of the mapping, so a button
-  that acts as another lights up as that one. Share does not light up (#99).
+  that acts as another lights up as that one. Share does not light up: the controller does not report it (#99).
 - Back up the whole controller into one file and restore it: all three profiles with their macros, which one is
   active, and the lighting effect. In the app on the page Maintenance, on the command line with `backup` and
   `restore`. Before restoring, the file is checked and you see what will be replaced; what is replaced is kept on this
   computer first. After an interruption you are told which profiles are done, and restoring again repairs the rest.
-  Pairings and calibration are not in the file. Not tried on a controller yet (#100).
+  Pairings and calibration are not in the file (#100).
 - P1, P2, L4 and R4 can press several buttons together: choose "Several buttons…" in the list of functions, for
   example for A + B (#96).
 - Macro editor: "Repeat until the button is pressed again", also for the macros on this computer (#97).
