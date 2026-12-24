@@ -1953,7 +1953,7 @@ pub const MACROS_NEED_24G: &str =
     "Macros can only be read and saved while the switch on the controller is at 2.4G, also with the cable.";
 
 pub fn confirm_dialog(
-    window: &adw::ApplicationWindow,
+    window: &impl IsA<gtk::Window>,
     heading: &str,
     body: &str,
     action: &str,
@@ -1980,8 +1980,8 @@ pub fn confirm_dialog(
 
 /// Says what went wrong where a message at the bottom would cut the text off: it has one line. It stays when
 /// the controller goes away, see [`is_question`].
-pub fn problem_dialog(ctl: &Ctl, heading: &str, body: &str) {
-    let d = adw::MessageDialog::new(Some(&ctl.window), Some(heading), Some(body));
+pub fn problem_dialog(window: &impl IsA<gtk::Window>, heading: &str, body: &str) {
+    let d = adw::MessageDialog::new(Some(window), Some(heading), Some(body));
     d.add_response("close", "Close");
     d.present();
 }
@@ -2075,9 +2075,11 @@ impl KeepCopy {
                         then(ctl);
                     }
                 }
-                Err(m) => {
-                    problem_dialog(ctl, "Nothing was changed", &format!("The copy could not be saved.\n\nReason: {m}"))
-                }
+                Err(m) => problem_dialog(
+                    &ctl.window,
+                    "Nothing was changed",
+                    &format!("The copy could not be saved.\n\nReason: {m}"),
+                ),
             }
         });
     }
@@ -2613,7 +2615,7 @@ impl Library {
             match saved {
                 Ok((name, false)) => ctl.toast(&format!("Saved \"{name}\" to this computer.")),
                 Ok((name, true)) => problem_dialog(
-                    ctl,
+                    &ctl.window,
                     "Saved without the macros",
                     &format!("\"{name}\" is on this computer now, but its macros are missing. {MACROS_NEED_24G}"),
                 ),
@@ -2735,7 +2737,7 @@ fn put_on(ctl: &Rc<Ctl>, e: &library::Entry, slot: usize, done: impl Fn(&Rc<Ctl>
                             slot + 1,
                             e.message()
                         );
-                        problem_dialog(ctl, "Some macros are missing", &text);
+                        problem_dialog(&ctl.window, "Some macros are missing", &text);
                         ctl.load();
                     }
                     _ => {

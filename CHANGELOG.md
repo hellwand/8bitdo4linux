@@ -10,16 +10,19 @@ All notable changes to this project are documented in this file. The format foll
 
 - Page Firmware: the installed versions of the controller and the dongle, whether the firmware equals the original
   from 8BitDo (it is only read), and a check for a newer version with its release notes. The check asks 8BitDo's
-  server, only when you press the button, and sends nothing about you or the controller. Nothing is downloaded or
-  installed (#19).
+  server, only when you press the button, and sends nothing about you or the controller (#19).
+- Page Firmware: "Update" installs a newer version that the app knows, and the menu next to the installed version installs
+  one again or goes back to an older one. The app downloads 8BitDo's own file from 8BitDo's server, checks that it is the
+  known one, and says before what to connect and what to do if it fails. It can be cancelled until the
+  installation begins. **It was not tried on a real device yet**, only on a simulated one (#20).
 - Command line: `8bitdo4linux firmware` shows the firmware versions of the controller and the dongle, and
   `firmware --compare` tells whether they run 8BitDo's original firmware (controller 1.09 and 1.10, dongle 1.04 and
   1.06). It only reads. A match is no proof, and the controller's second chip is not covered
   (#19).
 - Command line: `8bitdo4linux firmware install <file>` installs an unmodified firmware file of 8BitDo on the controller
   (with the cable) or on the dongle (controller 1.09 and 1.10, dongle 1.04 and 1.06). Without `--confirm` it only checks
-  whether that is possible. **It was not tried on a real device yet**, only on a simulated one. Nothing is
-  downloaded (#20).
+  whether that is possible. **It was not tried on a real device yet**, only on a simulated one. The command
+  downloads nothing (#20).
 
 ## [0.3.0] - 2026-12-24
 

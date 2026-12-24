@@ -27,6 +27,14 @@
 //! finds the original.
 //! For tests only: `["mock","firmware","modified"]` is the result for the controller from then on,
 //! `["mock","version","unknown"]` has no version of the controller, except in the comparison, until `["mock","version","known"]`,
+//! `["mock","version","1.09"]` has that one installed, `["mock","version","dongle","1.04"]` the dongle.
+//! `firmware install` takes any file that has the header of a firmware file, and wants the controller on the cable
+//! (`["mock","cable"]`) or, for the dongle, away (`["mock","unplug"]`). Taking the controller away while it copies to it, or
+//! bringing it back while it copies to the dongle, stops it, as do `firmware cancel` and a client that is gone.
+//! `["mock","update","<state>"]` lets the next one end like that (`installed` if not set; the states are in
+//! docs/socket-protocol.md), `["mock","update","die"]` ends the mock after the install command,
+//! `["mock","early"]` answers the next `firmware cancel` as if it had come before the `firmware install` it is for,
+//! `["mock","installs"]` returns how often an install command was given.
 //! `["mock","cable"]` has it on the cable, `["mock","break","n"]` lets n more macro commands through, then one fails; an upload
 //! then leaves the macro incomplete. `["mock","input","<input event JSON>"]` streams that instead of the synthetic input,
 //! `["mock","watching"]` returns how many clients get the input,
@@ -103,8 +111,15 @@ pub struct Mock {
     pub refused: u64,
     /// Set by `mock firmware`.
     pub compared: String,
-    /// Set by `mock version`.
-    pub version: Option<&'static str>,
+    /// Set by `mock version` and by an update: of the controller and of the dongle.
+    pub versions: [String; 2],
+    pub version_known: bool,
+    pub update: Update,
+    /// Set by `mock update`.
+    pub update_ends: String,
+    pub installs: u64,
+    /// Set by `mock early`.
+    pub early: bool,
     /// Set by `mock cable`.
     pub cable: bool,
     /// Set by `mock several`.
@@ -113,6 +128,15 @@ pub struct Mock {
     pub pause: u64,
     /// So many writes are still to get lost.
     pub lost_writes: u64,
+}
+
+/// `Gate` of the daemon.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Update {
+    Idle,
+    Running,
+    Cancelled,
+    Installing,
 }
 
 /// Shorter than the daemon's, for the tests.
@@ -188,7 +212,12 @@ impl Mock {
             dinput: std::env::var_os("MOCK_DINPUT").is_some(),
             refused: 0,
             compared: "original".into(),
-            version: Some("1.10"),
+            versions: ["1.10".into(), "1.06".into()],
+            version_known: true,
+            update: Update::Idle,
+            update_ends: "installed".into(),
+            installs: 0,
+            early: false,
             cable: false,
             several: false,
             pause: std::env::var("MOCK_SLOW_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(120),
@@ -256,6 +285,10 @@ impl Mock {
         v
     }
 
+    fn version(&self) -> Option<&str> {
+        self.version_known.then_some(&self.versions[0])
+    }
+
     fn list(&self) -> Value {
         let slots: Vec<Value> = self
             .config
@@ -308,6 +341,9 @@ impl Mock {
         let live = matches!(last, Some("--live" | "--no-commit")) && std::env::var_os("MOCK_NO_LIVE").is_none();
         let plain: Vec<String> = args.iter().filter(|a| !live || Some(a.as_str()) != last).cloned().collect();
         std::thread::sleep(std::mem::take(&mut self.delay));
+        if self.update != Update::Idle && args.first().is_some_and(|a| a != "mock") {
+            return Err(("device_busy", "a firmware update is running".into()));
+        }
         if self.dinput && args.first().is_some_and(|a| a != "mock") {
             self.refused += 1;
             return Err(("read_only_mode", "settings are not available in D-input mode (mock)".into()));
@@ -701,14 +737,14 @@ impl Mock {
                 Ok(json!({"left": l, "right": r}))
             }
             ["firmware"] if known => Ok(json!({
-                "controller": {"version": self.version, "beta": false},
-                "dongle": (!self.cable).then(|| json!({"version": "1.06"}))
+                "controller": {"version": self.version(), "beta": false},
+                "dongle": (!self.cable).then(|| json!({"version": self.versions[1]}))
             })),
             ["firmware", "compare"] if known => {
                 std::thread::sleep(Duration::from_millis(1000));
                 Ok(json!({
-                    "controller": {"version": "1.10", "result": self.compared},
-                    "dongle": (!self.cable).then(|| json!({"version": "1.06", "result": "original"}))
+                    "controller": {"version": self.versions[0], "result": self.compared},
+                    "dongle": (!self.cable).then(|| json!({"version": self.versions[1], "result": "original"}))
                 }))
             }
             ["mock", "firmware", result] => {
@@ -716,9 +752,22 @@ impl Mock {
                 Ok(json!({}))
             }
             ["mock", "version", v @ ("known" | "unknown")] => {
-                self.version = (*v == "known").then_some("1.10");
+                self.version_known = *v == "known";
                 Ok(json!({}))
             }
+            ["mock", "version", rest @ .., v] => {
+                self.versions[rest.len()] = (*v).to_owned();
+                Ok(json!({}))
+            }
+            ["mock", "update", ends] => {
+                self.update_ends = (*ends).to_owned();
+                Ok(json!({}))
+            }
+            ["mock", "early"] => {
+                self.early = true;
+                Ok(json!({}))
+            }
+            ["mock", "installs"] => Ok(json!(self.installs)),
             ["mock", "cable"] => {
                 self.cable = true;
                 Ok(json!({}))
@@ -859,7 +908,7 @@ fn state(sh: &Shared) -> Value {
     let mut devices = vec![json!({
         "id": DEVICE_ID, "model": "ultimate2", "name": "8BitDo Ultimate 2 Wireless",
         "connection": if sh.mock.cable { "cable" } else { "dongle" }, "battery_percent": 100u64.saturating_sub(t / 5).max(1),
-        "charging": null, "firmware": sh.mock.version, "colour": 1, "hidraw": "/dev/hidraw13",
+        "charging": null, "firmware": sh.mock.version(), "colour": 1, "hidraw": "/dev/hidraw13",
         "profiles": sh.mock.profiles_summary(),
         "calibration": sh.mock.calibration_json(), "mock_commits": sh.mock.commits
     })];
@@ -984,6 +1033,28 @@ fn serve(stream: UnixStream, shared: Arc<Mutex<Shared>>) {
                     input = Some(spawn_input(out.try_clone().expect("clone"), shared.clone()));
                 }
             }
+            Some("firmware") if req.args.get(1).is_some_and(|a| a == "cancel") => {
+                let cancelled = !std::mem::take(&mut sh.mock.early) && sh.mock.update == Update::Running;
+                if cancelled {
+                    sh.mock.update = Update::Cancelled;
+                }
+                send(&mut out, &json!({"id": id, "ok": true, "result": {"cancelled": cancelled}}));
+            }
+            Some("firmware") if req.args.get(1).is_some_and(|a| a == "install") => {
+                let r = if sh.mock.update == Update::Idle {
+                    sh.mock.update = Update::Running;
+                    drop(sh);
+                    let r = install(&shared, &req.args[2..], id, &mut out);
+                    shared.lock().unwrap().mock.update = Update::Idle;
+                    r
+                } else {
+                    Err(("device_busy", "a firmware update is running".into()))
+                };
+                match r {
+                    Ok(v) => send(&mut out, &json!({"id": id, "ok": true, "result": v})),
+                    Err((code, msg)) => send(&mut out, &json!({"id": id, "ok": false, "error": msg, "code": code})),
+                };
+            }
             _ => {
                 let mut o2 = out.try_clone().expect("clone");
                 let res = sh.mock.handle(&req.args, &mut |mut p| {
@@ -1001,6 +1072,131 @@ fn serve(stream: UnixStream, shared: Arc<Mutex<Shared>>) {
     if let Some(stop) = input {
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
     }
+}
+
+/// `firmware install`, with the checks and texts of the daemon in short. The others can use `shared` meanwhile.
+fn install(shared: &Mutex<Shared>, args: &[String], id: u64, out: &mut UnixStream) -> Result<Value, Fail> {
+    let word = |at: usize| args[0].get(2 * at..2 * at + 4).and_then(|h| u16::from_str_radix(h, 16).ok());
+    let (Some(to), Some(pid)) = (word(0).map(u16::swap_bytes), word(12).map(u16::swap_bytes)) else {
+        return Err(bad("no firmware file"));
+    };
+    let dongle = pid == 0x6013;
+    let (it, n) = if dongle { ("dongle", 1) } else { ("controller", 0) };
+    let to = format!("{}.{:02}", to / 100, to % 100);
+    let flag = |f: &str| args.iter().any(|a| a == f);
+    let mock = || shared.lock().unwrap();
+    let step = Duration::from_millis(mock().mock.pause);
+    let from = mock().mock.versions[n].clone();
+    let mut report = |mut p: Value| {
+        (p["event"], p["id"]) = (json!("progress"), json!(id));
+        let there = send(out, &p);
+        let mut sh = mock();
+        if !there && sh.mock.update == Update::Running {
+            sh.mock.update = Update::Cancelled;
+        }
+        drop(sh);
+        std::thread::sleep(step);
+    };
+
+    let mut checks =
+        vec![json!({"check": "file", "ok": true, "text": format!("8BitDo's original firmware {to} for the {it}")})];
+    let mut check = |check: &str, ok: bool, text: String| checks.push(json!({"check": check, "ok": ok, "text": text}));
+    let gone = mock().mock.gone;
+    let cable = mock().mock.cable;
+    if !dongle && (gone || !cable) {
+        let text = "no controller found: connect exactly one with a USB cable; over the dongle it is never updated";
+        check("device", false, text.into());
+    } else {
+        if dongle {
+            check("controller off", gone, "a controller is connected to the dongle: switch it off".into());
+        }
+        for done in 1..=4 {
+            report(json!({"phase": "check", "done": done * 25, "total": 100}));
+        }
+        let original = dongle || mock().mock.compared == "original";
+        let text = format!("the installed firmware ({from}) is not a known original of 8BitDo");
+        check("installed firmware", original || flag("--allow-modified"), text);
+        check(
+            "version",
+            to > from || flag("--allow-same-or-older"),
+            format!("{to} is not newer than the installed {from}"),
+        );
+    }
+    let failed: Vec<&str> = checks.iter().filter(|c| c["ok"] == false).filter_map(|c| c["text"].as_str()).collect();
+    let ends =
+        |state: &str, text: String| Ok(json!({"state": state, "target": it, "from": from, "to": to, "text": text}));
+    if !flag("--confirm") {
+        let (ready, text) = (failed.is_empty(), "not possible; nothing was changed");
+        return Ok(json!({"state": "checked", "ready": ready, "checks": checks, "text": text}));
+    }
+    if !failed.is_empty() {
+        return Err(("update_refused", failed.join(". ")));
+    }
+
+    for (phase, steps) in [("transfer", 20), ("verify", 5)] {
+        for done in 1..=steps {
+            report(json!({"phase": phase, "done": done * 100 / steps, "total": 100}));
+            if mock().mock.update == Update::Cancelled {
+                return ends("cancelled", format!("cancelled; the {it} keeps its old firmware"));
+            }
+            if mock().mock.gone != dongle {
+                let why = if dongle { "a controller was switched on" } else { "the connection broke (No such device)" };
+                let text = format!(
+                    "nothing was installed, the {it} keeps its old firmware: {why}. Connect it again and start over; the \
+                     parts that are done are skipped"
+                );
+                return ends("stopped", text);
+            }
+        }
+    }
+    let state = {
+        let mut sh = mock();
+        sh.mock.update = Update::Installing;
+        sh.mock.installs += 1;
+        std::mem::replace(&mut sh.mock.update_ends, "installed".into())
+    };
+    for _ in 0..5 {
+        report(json!({"stage": "installing"}));
+    }
+    if state == "die" {
+        std::process::exit(0);
+    }
+    // The device restarts, and stays away if it did not come back.
+    mock().mock.gone = true;
+    for _ in 0..10 {
+        report(json!({"stage": "restarting"}));
+    }
+    mock().mock.gone = dongle || matches!(state.as_str(), "unknown" | "bootloader");
+    if state.starts_with("installed") {
+        for done in 1..=4 {
+            report(json!({"phase": "compare", "done": done * 25, "total": 100}));
+        }
+        let mut sh = mock();
+        sh.mock.versions[n].clone_from(&to);
+        if !dongle {
+            sh.mock.compared = "original".into();
+        }
+    }
+    let text = match state.as_str() {
+        "installed" if dongle => format!("firmware {to} is installed and was read back completely"),
+        "installed" => format!(
+            "firmware {to} is installed and was read back completely. Try both sticks, the triggers and the lights: their \
+             chip cannot be compared"
+        ),
+        "bootloader" => "the controller stays in its bootloader and does not work at the moment. The update may still wait \
+                         in it, and is installed when it leaves the bootloader. Do this: unplug the cable (that alone does \
+                         not end it), hold Home for about 12 seconds, let go, and connect it again without pressing LB or \
+                         RB. Then leave it alone for a minute, and compare its firmware with the original (page Firmware in \
+                         the app, or 8bitdo4linux firmware --compare). If it is in the bootloader again, it needs the \
+                         original firmware from a tool that can talk to the bootloader; this one cannot"
+            .to_owned(),
+        "damaged" => format!(
+            "the {it} runs, but its firmware is neither the old nor the new one. Do not switch it off. Install the file \
+             again now (on the command line with --allow-modified and --allow-same-or-older)"
+        ),
+        other => format!("the update ended as {other}"),
+    };
+    ends(&state, text)
 }
 
 /// Serves on `listener` forever (own threads).

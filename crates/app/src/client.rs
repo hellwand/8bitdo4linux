@@ -123,6 +123,8 @@ pub struct Progress {
     pub message: Option<String>,
     /// Named stage of a multi-stage command (`calibrate start`: "centering").
     pub stage: Option<String>,
+    /// What `done` and `total` count.
+    pub phase: Option<String>,
     pub done: Option<u64>,
     pub total: Option<u64>,
 }
@@ -177,6 +179,7 @@ pub fn parse_line(line: &str) -> Result<Frame, String> {
                 id: obj.get("id").and_then(Value::as_u64),
                 message: obj.get("message").and_then(Value::as_str).map(str::to_owned),
                 stage: obj.get("stage").and_then(Value::as_str).map(str::to_owned),
+                phase: obj.get("phase").and_then(Value::as_str).map(str::to_owned),
                 done: obj.get("done").and_then(Value::as_u64),
                 total: obj.get("total").and_then(Value::as_u64),
             }));

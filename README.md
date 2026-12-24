@@ -181,7 +181,7 @@ has no known way back. Until it was tried, better use 8BitDo's own page <https:/
 too.
 
 `firmware install <file>` takes an unmodified `.dat` file of 8BitDo: controller 1.09 or 1.10, dongle 1.04 or 1.06. Any
-other file is refused. It does not download anything. Without `--confirm` it only checks everything and shows the result.
+other file is refused. The command does not download anything; the desktop app does (page Firmware). Without `--confirm` it only checks everything and shows the result.
 
 - Controller: connect it with the USB cable. It is never updated over the dongle. Its battery needs 30 % or more: if the
   cable slips while the chip for sticks, triggers and lights is written, only the battery can finish that.
@@ -268,8 +268,14 @@ itself, and a second chip in the controller is not covered. "Check for a newer v
 (`support.8bitdo.com`) for its public list, with the release notes, and only when you press the button; nothing about
 you or the controller is sent.
 
-The app does not download or install firmware. 8BitDo's own page <https://web.8bitdo.com> can do that
-on Linux too: open it in a Chromium-based browser and connect the controller with the cable. Use it for the
+The page can also install firmware: "Update" if there is a newer version that the app knows, and the menu next to the
+installed version for one that is the same or older. **This was not tried on a real controller or dongle yet**, see
+["Installing firmware"](#installing-firmware) for what it needs and what can go wrong. The app downloads the file from
+`support.8bitdo.com`, only after you press "Install", and uses it only if it is exactly the known one. Cancelling or
+closing the window keeps the old firmware until the installation begins; from then on the window stays open until the result is
+there.
+
+8BitDo's own page <https://web.8bitdo.com> can update on Linux too: open it in a Chromium-based browser and connect the controller with the cable. Use it for the
 firmware only. We tried this once with the Ultimate 2 Wireless.
 
 To try it without hardware or root, run the mock daemon, which keeps a profile set in memory:

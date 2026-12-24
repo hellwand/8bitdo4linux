@@ -94,6 +94,9 @@ fn the_firmware_page_tells_versions_original_and_newer_ones() {
     assert!(app.shows("Release notes of 1.11 (2026-12-01)") && app.shows("1. <b>Fixed</b> & new in 1.11."));
     assert!(app.shows("Release notes of 1.06"));
     assert_eq!(asked(), 2, "one list each");
+    // Newer than the app: there is no file that it could tell from another one.
+    let update = |app: &App| app.find::<gtk::Button>(|b| b.label().is_some_and(|l| l == "Update\u{2026}")).is_some();
+    assert!(app.shows("does not know it yet") && !update(&app));
     assert!(app.shows("Differs from the original 1.10"), "that is still known");
 
     // A failed check leaves no old result.
@@ -137,6 +140,7 @@ fn the_firmware_page_tells_versions_original_and_newer_ones() {
     pump(500);
     assert!(app.shows("1.10") && app.shows("Dongle") && app.shows("Unknown"));
     assert!(!app.shows("Compare") && !app.shows("Original firmware"));
+    assert!(app.find::<gtk::MenuButton>(|b| b.tooltip_text().is_some_and(|t| t == "More")).is_none());
     app.click("Check");
     assert!(app.shows("1.11 available") && app.shows("The newest is 1.06"));
 }

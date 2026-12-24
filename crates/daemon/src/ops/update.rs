@@ -31,6 +31,9 @@ const RETURN_WAIT: Duration = Duration::from_secs(60);
 /// end, and nothing repairs a chip that is half written. The bootloader does not check it. The number is our judgement.
 const BATTERY_MIN: u8 = 30;
 const LOOK_EVERY: Duration = Duration::from_millis(500);
+/// The texts are shown by the command line and by the app.
+const COMPARE: &str =
+    "compare its firmware with the original (page Firmware in the app, or 8bitdo4linux firmware --compare)";
 
 /// `firmware install`.
 #[derive(Debug, Clone, PartialEq)]
@@ -277,7 +280,7 @@ impl Checks {
             !unsaved,
             if unsaved {
                 "there are settings that are not saved in the controller, and the update would lose them: connect it as \
-                 before and save them (8bitdo4linux settings commit)"
+                 before and save them (with Apply in the app, or 8bitdo4linux settings commit)"
             } else {
                 "nothing is waiting to be saved"
             },
@@ -379,7 +382,7 @@ impl Checks {
             (true, _) => format!("the installed firmware is 8BitDo's {from}"),
             (false, true) => format!("the installed firmware ({from}) is not a known original; allowed"),
             (false, false) => format!(
-                "the installed firmware ({from}) is not a known original of 8BitDo; to replace it add --allow-modified"
+                "the installed firmware ({from}) is not a known original of 8BitDo; the command line replaces it with --allow-modified"
             ),
         };
         self.add("installed firmware", original || want.allow_modified, text);
@@ -390,7 +393,7 @@ impl Checks {
         let hint = match (newer, allowed) {
             (true, _) => "",
             (false, true) => "; allowed",
-            (false, false) => "; to install it all the same add --allow-same-or-older",
+            (false, false) => "; the command line installs it all the same with --allow-same-or-older",
         };
         self.add("version", newer || allowed, what + hint);
         Ok(Some(before))
@@ -605,7 +608,7 @@ fn update(bus: &mut dyn Bus, ready: Ready, gate: &Gate, sink: &mut Sink) -> End 
                 "unclear",
                 format!(
                     "the new firmware is completely in the {it}, but it is not known whether it will be installed. Restart \
-                     it now: {how}. Leave it alone for a minute, then look with 8bitdo4linux firmware --compare"
+                     it now: {how}. Leave it alone for a minute, then {COMPARE}"
                 ),
             );
         }
@@ -670,8 +673,8 @@ fn after(
                 "bootloader",
                 format!(
                     "the {it} stays in its bootloader and does not work at the moment. The update may still wait in it, and \
-                     is installed when it leaves the bootloader. Do this: {}. Then leave it alone for a minute, and look \
-                     with 8bitdo4linux firmware --compare. If it is in the bootloader again, it needs the original firmware \
+                     is installed when it leaves the bootloader. Do this: {}. Then leave it alone for a minute, and \
+                     {COMPARE}. If it is in the bootloader again, it needs the original firmware \
                      from a tool that can talk to the bootloader; this one cannot",
                     leave_bootloader(file.target())
                 ),
@@ -690,7 +693,7 @@ fn after(
             "unknown",
             format!(
                 "the {it} did not come back within {} seconds. It may still be installing: leave it alone for two \
-                 minutes. Then restart it: {how}, and look with 8bitdo4linux firmware --compare",
+                 minutes. Then restart it: {how}, and {COMPARE}",
                 RETURN_WAIT.as_secs()
             ),
         );
@@ -731,7 +734,7 @@ fn after(
         "damaged",
         format!(
             "the {it} runs, but its firmware is neither the old nor the new one. Do not switch it off. Install the file \
-             again now, with --allow-modified and --allow-same-or-older"
+             again now (on the command line with --allow-modified and --allow-same-or-older)"
         ),
     )
 }

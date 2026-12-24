@@ -258,6 +258,44 @@ pub fn parse_firmware(v: &Value) -> Result<Firmware, String> {
     Firmware::deserialize(v).map_err(|e| format!("unexpected firmware reply: {e}"))
 }
 
+/// Checks whether `file` can be installed and, with `confirm`, installs it. The flags are the user's own words for it:
+/// also the same or an older version, also in place of a firmware that is not 8BitDo's.
+pub fn firmware_install(file: &[u8], confirm: bool, same_or_older: bool, modified: bool) -> Args {
+    let hex = file.iter().fold(String::with_capacity(2 * file.len()), |s, b| s + &format!("{b:02x}"));
+    let mut a = vec!["firmware".to_owned(), "install".to_owned(), hex];
+    let flags = [(confirm, "--confirm"), (same_or_older, "--allow-same-or-older"), (modified, "--allow-modified")];
+    a.extend(flags.iter().filter(|f| f.0).map(|f| f.1.to_owned()));
+    a
+}
+
+/// Stops the installation, if that is still possible.
+pub fn firmware_cancel() -> Args {
+    args(["firmware", "cancel"])
+}
+
+/// The reply to [`firmware_install`]: the result of the checks, or how it ended.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct InstallReply {
+    pub state: String,
+    pub text: String,
+    /// After the checks: it can be installed.
+    #[serde(default)]
+    pub ready: bool,
+    #[serde(default)]
+    pub checks: Vec<Check>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Check {
+    pub check: String,
+    pub ok: bool,
+    pub text: String,
+}
+
+pub fn parse_install(v: &Value) -> Result<InstallReply, String> {
+    InstallReply::deserialize(v).map_err(|e| format!("unexpected reply to firmware install: {e}"))
+}
+
 /// The optional `--device <id>` pair. The contract omits where it goes; assumption: appended.
 /// Only used when more than one controller is connected.
 pub fn with_device(mut a: Args, device: Option<&str>) -> Args {
@@ -448,6 +486,19 @@ mod tests {
             assert_eq!(parse_firmware(&v).unwrap().controller.result, Some(result));
         }
         assert!(parse_firmware(&json!({})).is_err());
+    }
+
+    /// Why: without a flag the daemon only checks or refuses, so each has to be there exactly when it is meant.
+    #[test]
+    fn install_asks_only_for_what_was_confirmed() {
+        assert_eq!(firmware_install(&[0, 0xAB], false, false, false), ["firmware", "install", "00ab"]);
+        assert_eq!(firmware_install(&[], true, false, false)[2..], ["", "--confirm"]);
+        assert_eq!(firmware_install(&[], true, true, false)[3..], ["--confirm", "--allow-same-or-older"]);
+        assert_eq!(firmware_install(&[], false, false, true)[3..], ["--allow-modified"]);
+        let r =
+            parse_install(&json!({"state": "checked", "text": "x", "checks": [{"check":"file","ok":true,"text":""}]}));
+        assert!(!r.unwrap().ready, "not said means no");
+        assert!(parse_install(&json!({"ready": true})).is_err());
     }
 
     #[test]

@@ -34,7 +34,7 @@ pub fn section(ctl: &Rc<Ctl>) -> adw::PreferencesGroup {
             }
         });
     };
-    add("Save to a file", "Back Up\u{2026}", back_up);
+    add("Save to a file", "Back Up\u{2026}", |c| back_up(c, c.window.upcast_ref(), |c| c.toast("Backup saved.")));
     add("Restore from a file", "Restore\u{2026}", choose);
     g
 }
@@ -85,15 +85,17 @@ fn read_all(ctl: &Rc<Ctl>, then: impl FnOnce(&Rc<Ctl>, Result<(Backup, Vec<Value
     });
 }
 
-fn back_up(ctl: &Rc<Ctl>) {
-    read_all(ctl, |ctl, read| {
+/// Asks where to, over `window`, and calls `saved` if there is a file then.
+pub fn back_up(ctl: &Rc<Ctl>, window: &gtk::Window, saved: impl Fn(&Rc<Ctl>) + 'static) {
+    let (window, saved) = (window.clone(), Rc::new(saved));
+    read_all(ctl, move |ctl, read| {
         let b = match read.and_then(|(b, _)| b.check().map(|()| b)) {
             Ok(b) => b,
-            Err(m) => return problem_dialog(ctl, "Nothing was saved", &m),
+            Err(m) => return problem_dialog(&window, "Nothing was saved", &m),
         };
         let missing = b.missing();
         if missing.is_empty() {
-            return save(ctl, &b);
+            return save(ctl, &window, &b, saved);
         }
         let names: Vec<String> = missing.iter().map(|(n, m)| format!("Profile {}: {m}", n + 1)).collect();
         let why = match b.store {
@@ -101,22 +103,26 @@ fn back_up(ctl: &Rc<Ctl>) {
             Store::Radio => "Saving them to the controller was interrupted. Write them again on the Macros page first.",
         };
         let body = format!("These macros would not be in the file:\n{}\n\n{why}", names.join("\n"));
-        let c = ctl.clone();
-        confirm_dialog(&ctl.window, "Back up without some macros?", &body, "Back Up", false, move || save(&c, &b));
+        let (c, w) = (ctl.clone(), window.clone());
+        confirm_dialog(&window, "Back up without some macros?", &body, "Back Up", false, move || {
+            save(&c, &w, &b, saved.clone());
+        });
     });
 }
 
-fn save(ctl: &Rc<Ctl>, b: &Backup) {
+fn save(ctl: &Rc<Ctl>, window: &gtk::Window, b: &Backup, saved: Rc<impl Fn(&Rc<Ctl>) + 'static>) {
     let name = format!("8bitdo4linux-backup-{}.json", library::today());
     let dialog = gtk::FileDialog::builder().title("Save the backup").initial_name(name).build();
-    let (c, text) = (ctl.clone(), b.to_text());
-    dialog.save(Some(&ctl.window), gio::Cancellable::NONE, move |res| {
+    let (c, w, text) = (ctl.clone(), window.clone(), b.to_text());
+    dialog.save(Some(window), gio::Cancellable::NONE, move |res| {
         let Ok(file) = res else { return };
-        let Some(path) = file.path() else { return c.toast("Can only save to a local folder.") };
+        let Some(path) = file.path() else {
+            return problem_dialog(&w, "The backup was not saved", "Can only save to a local folder.");
+        };
         // The dialog has asked before an old file is replaced. That stays until the new one is complete.
         match glib::file_set_contents(&path, text.as_bytes()) {
-            Ok(()) => c.toast("Backup saved."),
-            Err(e) => problem_dialog(&c, "The backup was not saved", &e.to_string()),
+            Ok(()) => saved(&c),
+            Err(e) => problem_dialog(&w, "The backup was not saved", &e.to_string()),
         }
     });
 }
@@ -137,9 +143,9 @@ fn choose(ctl: &Rc<Ctl>) {
             // The controller can be gone since, or be back with a new page.
             Ok(b) => c.when_idle(move |c| match c.now() {
                 Some(c) => c.when_idle(move |c| ask(c, b)),
-                None => problem_dialog(c, "Nothing was changed", "The controller is not connected."),
+                None => problem_dialog(&c.window, "Nothing was changed", "The controller is not connected."),
             }),
-            Err(m) => problem_dialog(&c, "This file cannot be restored", &m),
+            Err(m) => problem_dialog(&c.window, "This file cannot be restored", &m),
         }
     });
 }
@@ -186,7 +192,7 @@ fn ask(ctl: &Rc<Ctl>, file: Backup) {
         let planned = read.and_then(|(now, seen)| Ok((Restore::new(&now, &file)?, now, seen)));
         let (plan, now, seen) = match planned {
             Ok(p) => p,
-            Err(m) => return problem_dialog(ctl, "Nothing was changed", &m),
+            Err(m) => return problem_dialog(&ctl.window, "Nothing was changed", &m),
         };
         let list = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).build();
         for n in 0..now.slots.len() {
@@ -242,7 +248,7 @@ fn ask(ctl: &Rc<Ctl>, file: Backup) {
 fn start(ctl: &Rc<Ctl>, plan: Restore, lost: Vec<Kept>, seen: Vec<Value>) {
     ctl.run("Reading the controller", everything(), true, move |ctl, res| {
         let now: Result<Vec<Value>, _> = res.into_iter().collect();
-        let nothing = |why: &str| problem_dialog(ctl, "Nothing was changed", why);
+        let nothing = |why: &str| problem_dialog(&ctl.window, "Nothing was changed", why);
         match now {
             Ok(now) if now == seen => {}
             Ok(_) => return nothing("The controller has changed meanwhile. Restore the backup again."),
@@ -278,7 +284,11 @@ fn start(ctl: &Rc<Ctl>, plan: Restore, lost: Vec<Kept>, seen: Vec<Value>) {
                     let list: Vec<String> = slots.iter().map(|n| format!("profile {}", n + 1)).collect();
                     text += &format!("\n{what}: {}", list.join(", "));
                 }
-                problem_dialog(ctl, "The backup is not completely restored", &format!("{text}\n\nReason: {why}"));
+                problem_dialog(
+                    &ctl.window,
+                    "The backup is not completely restored",
+                    &format!("{text}\n\nReason: {why}"),
+                );
             }
             ctl.load();
         });

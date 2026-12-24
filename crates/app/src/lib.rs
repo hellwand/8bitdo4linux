@@ -9,6 +9,7 @@ pub mod commands;
 pub mod device;
 pub mod fields;
 pub mod firmware;
+pub mod firmware_update;
 pub mod leds;
 pub mod library;
 pub mod live;
