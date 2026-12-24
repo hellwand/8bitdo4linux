@@ -289,6 +289,12 @@ fn every_fault(make: impl Fn() -> Case + Sync) -> BTreeMap<String, usize> {
                         assert!(harmless || matches!(says.as_str(), "stopped" | "update_refused"), "{what}: {says}");
                     }
                     c.check(&says, &what);
+                    // Started again after that, the old firmware can still be updated.
+                    if c.device.borrow().runs(&c.old) && fault != (Fault::BadWrite { always: true }) {
+                        let again = c.install(&WANT);
+                        assert_eq!(self::says(&again), "installed", "{what}, then again: {again:?}");
+                        c.check("installed", &what);
+                    }
                     *ends.lock().unwrap().entry(says).or_default() += 1;
                 }
             });

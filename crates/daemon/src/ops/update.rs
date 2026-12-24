@@ -486,9 +486,9 @@ fn transfer(t: &mut dyn Transport, file: &UpdateFile, gate: &Gate, sink: &mut Si
 /// What is known after the install command.
 enum Recorded {
     Yes,
-    /// The record is not there, so nothing will happen.
+    /// The record is not there or damaged, so nothing will happen.
     No,
-    /// It could not be read, or it is damaged.
+    /// It could not be read, or it is another one.
     Unclear,
     /// The device went away. If the record was written, the restart installs the image.
     Gone,

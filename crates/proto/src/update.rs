@@ -295,9 +295,14 @@ impl Record {
         u32::from_le_bytes([self.0[at], self.0[at + 1], self.0[at + 2], self.0[at + 3]])
     }
 
-    /// Will the next restart install something? Also `true` for a damaged record, which nobody knows about.
+    /// Will the next restart install something? The bootloader asks the same. It takes a record with a wrong CRC for
+    /// an empty one: a power loss inside `c4` leaves such a one, and it stays until the next `c4`. [V code]
     pub fn is_waiting(&self) -> bool {
-        self.word(0x18) == WAITING
+        self.word(0x18) == WAITING && self.is_whole() && (1..=0x3_EFFF).contains(&self.word(0x20))
+    }
+
+    fn is_whole(&self) -> bool {
+        self.word(0x30) == u32::from(crc16_modbus(&self.0[..0x30]))
     }
 
     /// Is it complete, and about `file`?
@@ -307,7 +312,6 @@ impl Record {
             && self.word(0x1C) == file.target.checksum_base()
             && self.word(0x20) == file.target.image_len()
             && self.word(0x24) == 0
-            && self.word(0x30) == u32::from(crc16_modbus(&self.0[..0x30]))
     }
 }
 
@@ -504,14 +508,16 @@ mod tests {
 
     fn record(target: Target, version: u32) -> Vec<u8> {
         let mut r = vec![0u8; 0x34];
-        for (at, v) in [
-            (0x0C, version),
-            (0x18, 0xAEB1_4D6C),
-            (0x1C, if target == DONGLE { 0x13000 } else { 0x32000 }),
-            (0x20, if target == DONGLE { 0x9E00 } else { 0x23800 }),
-        ] {
+        for (at, v) in [(0x0C, version), (0x18, 0xAEB1_4D6C), (0x1C, if target == DONGLE { 0x13000 } else { 0x32000 })]
+        {
             r[at..at + 4].copy_from_slice(&u32::to_le_bytes(v));
         }
+        sized(r, if target == DONGLE { 0x9E00 } else { 0x23800 })
+    }
+
+    /// With this size, and the CRC for it.
+    fn sized(mut r: Vec<u8>, size: u32) -> Vec<u8> {
+        r[0x20..0x24].copy_from_slice(&size.to_le_bytes());
         let crc = crc16_modbus(&r[..0x30]);
         r[0x30..0x32].copy_from_slice(&crc.to_le_bytes());
         r
@@ -529,7 +535,11 @@ mod tests {
                 let mut r = right.clone();
                 r[bit / 8] ^= 1 << (bit % 8);
                 assert!(!parse(&r).installs(&file), "bit {bit}");
-                assert_eq!(parse(&r).is_waiting(), !(0x18..0x1C).contains(&(bit / 8)), "a damaged one counts");
+                assert!(!parse(&r).is_waiting(), "bit {bit}: the bootloader ignores it, and it would stay forever");
+            }
+            assert!(parse(&right).is_waiting() && parse(&record(target, 109)).is_waiting());
+            for (size, waits) in [(0, false), (1, true), (0x3_EFFF, true), (0x3_F000, false)] {
+                assert_eq!(parse(&sized(right.clone(), size)).is_waiting(), waits, "{size:#x}");
             }
             assert!(!parse(&record(target, 109)).installs(&file), "right, but for another version");
             assert!(!parse(&[0xFF; 0x34]).is_waiting());
