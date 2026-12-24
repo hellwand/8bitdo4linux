@@ -13,6 +13,7 @@ pub mod kept;
 pub mod macros;
 pub mod plan;
 pub mod profile;
+pub mod switch_off;
 pub mod ultimate2;
 pub mod update;
 

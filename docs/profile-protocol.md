@@ -156,6 +156,49 @@ dongle and, over the dongle, a controller [V]. We use channel 5 only: the dongle
   also check and install those, on the simulated device; without it these tests say "skipped" and pass.
 - There are no functions for the commands of the running firmware that enter the bootloader or write to an absolute address.
 
+## Extra functions (`update::modules`)
+
+For `firmware install --with`. **Not tried on a controller yet**; the changed code ran in an emulator, with its
+bootloader [V code]. A function is a `Module`: the places in the running image of controller 1.10 that it changes, with
+the bytes that 8BitDo has there and the new ones, and its entry in the directory. `build` is one function without I/O:
+8BitDo's file, known by its SHA-256, and a set of modules give a new file, always the same. `UpdateFile::parse_with`
+makes the packets of it and compares its checksums with the known ones.
+
+| address | bytes | |
+|---|---|---|
+| 0xB000 | 12, and 4 for each module | the directory: `8B4L-FW`, 0, layout 1, number of entries, 0, 0; then number, version and u16 address of each module |
+| 0xB040 | 80 | `switch-off`: its code and constants |
+| 0xF3D0 | 4 | `switch-off`: the call, in place of loading the counter and the limit 8999 |
+| 0x1CA60 | 8 | CRC-32 and byte sum of the image |
+
+- The places at 0xB000 are empty in the original. Version, headers and the second chip's image stay the same.
+- The directory is no proof. `firmware::builds` has the checksums of all blocks for the original and for every set of
+  modules, and `firmware::recognise` compares all of them.
+
+### The switch-off time (`switch_off`)
+
+Every 100 ms while it is linked the controller counts one step without a button, and switches off above a limit. The
+module takes the limit from the flash sector 0x78000, which 8BitDo's firmware does not use [V code]; it was empty on a
+controller [V].
+
+| offset | size | |
+|---|---|---|
+| 0 | 4 | `OFF1` |
+| 4 | 2 | limit: minutes * 600 - 1, or 0xFFFF for never |
+| 6 | 2 | the limit with all bits inverted |
+
+Anything else, and a limit below 599, counts as 8999: 15 minutes. The rest of the sector is 0xFF.
+
+| function | wire | |
+|---|---|---|
+| `read` | `<5\|6> 05`, len 32, offset 0x78000 | channel 6 behind the dongle: on 5 the dongle would answer from its own flash |
+| `checksum` | `<5\|6> c3`, offset 0x46000, length 0x1000 | the whole sector; empty: CRC 0xBFFE, sum 0xFF000 [V, cable] |
+| `erase` | `04 01`, arg 0x0306, len 4096 | bank 3, slot 6 of the macro commands is 0x78000 |
+| `write` | `03 01`, arg 0x0306, len = total = 32, CRC, data | the record and 24 x 0xFF |
+
+The packets are constants, and only the limit is filled in: slot 5 would be the pairings and slot 7 the controller's own
+address, and the firmware checks nothing. The builders for macros still refuse slot 6.
+
 ## Repairing a controller from its bootloader
 
 For `firmware recover`, module `update::boot`. **Not tried on a device yet**, but for `product`, `leave` and the reading, which a

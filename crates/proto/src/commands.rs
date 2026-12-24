@@ -90,7 +90,7 @@ impl Request {
     pub(crate) fn new(report: [u8; REPORT_LEN], ack: Ack) -> Request {
         Request { report, ack, timeout_ms: TIMEOUT_MS }
     }
-    fn slow(mut self) -> Request {
+    pub(crate) fn slow(mut self) -> Request {
         self.timeout_ms = SLOW_TIMEOUT_MS;
         self
     }

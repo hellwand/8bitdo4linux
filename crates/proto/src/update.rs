@@ -19,11 +19,13 @@ use sha2::{Digest, Sha256};
 use crate::commands::Request;
 use crate::crc16_modbus;
 use crate::firmware::{
-    BANK, BLOCK, Block, CHECKSUM_STEP, READ_MAX, Target, checksum_request, read, read_request, request,
+    BANK, BLOCK, Block, Build, CHECKSUM_STEP, READ_MAX, Target, builds, checksum_request, read, read_request, request,
 };
 use crate::frame::Header;
+use modules::Module;
 
 pub mod boot;
+pub mod modules;
 #[cfg(test)]
 mod synthetic;
 
@@ -53,7 +55,8 @@ pub struct Known {
     pub sha256: &'static str,
 }
 
-/// All files that may be installed: the vendor's, unmodified. A new version needs a new release of this tool.
+/// All files that may be installed: the vendor's, unmodified. A new version needs a new release of this tool. What is
+/// installed can have changes of ours in it, but those are only made here, see [`modules`].
 pub const VENDOR: [Known; 4] = [
     Known {
         target: Target::ControllerOnCable,
@@ -86,6 +89,8 @@ pub fn sha256(bytes: &[u8]) -> String {
 pub enum FileError {
     /// Not one of the known files.
     Unknown,
+    /// Extra functions do not fit into this one.
+    NoFunctions,
     /// A known file with something wrong in it. It cannot happen with [`VENDOR`].
     Invalid(&'static str),
 }
@@ -97,6 +102,9 @@ impl std::fmt::Display for FileError {
                 "this is not one of the original firmware files that can be installed: \
                  8BitDo's .dat files of controller 1.09 and 1.10 and dongle 1.04 and 1.06",
             ),
+            FileError::NoFunctions => {
+                f.write_str("extra functions can only be put into 8BitDo's firmware 1.10 of the controller")
+            }
             FileError::Invalid(what) => write!(f, "the firmware file is not valid: {what}"),
         }
     }
@@ -113,11 +121,12 @@ pub struct UpdateBlock {
     pub writes: Vec<Request>,
 }
 
-/// A checked firmware file.
+/// A checked firmware file, maybe with extra functions put into it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateFile {
     target: Target,
     version: u16,
+    functions: Vec<&'static Module>,
     image: Vec<u8>,
     blocks: Vec<UpdateBlock>,
 }
@@ -130,16 +139,31 @@ impl UpdateFile {
         Self::parse_as(file, &VENDOR)
     }
 
+    /// The vendor's file with these extra functions in it. What comes out has to be one of the known builds.
+    pub fn parse_with(file: &[u8], functions: &[&'static Module]) -> Result<UpdateFile, FileError> {
+        let new = Self::parse_as_with(file, &VENDOR, functions)?;
+        let same = |b: &Build| new.blocks.iter().zip(&b.blocks).all(|(a, b)| a.sums == b.sums);
+        let mut known = builds(new.target, new.version).into_iter().filter(|b| b.functions == new.functions);
+        if known.any(|b| same(&b)) { Ok(new) } else { Err(FileError::Invalid("the result is not the tested one")) }
+    }
+
     /// With another list than [`VENDOR`], for tests.
     pub fn parse_as(file: &[u8], known: &[Known]) -> Result<UpdateFile, FileError> {
-        let sha256 = sha256(file);
-        let known = known.iter().find(|k| k.sha256 == sha256).ok_or(FileError::Unknown)?;
+        Self::parse_as_with(file, known, &[])
+    }
+
+    /// As [`Self::parse_with`], but nothing compares the result.
+    pub fn parse_as_with(file: &[u8], list: &[Known], functions: &[&'static Module]) -> Result<UpdateFile, FileError> {
+        let known = known(file, list)?;
+        check(file, known.target, known.version).map_err(FileError::Invalid)?;
+        let file = &modules::build_as(file, list, functions)?;
         check(file, known.target, known.version).map_err(FileError::Invalid)?;
         let image = &file[HEADER_LEN..];
         let blocks = (0..).step_by(BLOCK as usize).zip(image.chunks(BLOCK as usize));
         let blocks = blocks.map(|(offset, data)| block(known.target, offset, data)).collect::<Option<_>>();
         let blocks = blocks.ok_or(FileError::Invalid("it does not fit"))?;
-        Ok(UpdateFile { target: known.target, version: known.version, image: image.to_vec(), blocks })
+        let functions = modules::ALL.into_iter().filter(|m| functions.contains(m)).collect();
+        Ok(UpdateFile { target: known.target, version: known.version, functions, image: image.to_vec(), blocks })
     }
 
     /// Never [`Target::ControllerOverDongle`].
@@ -149,6 +173,10 @@ impl UpdateFile {
     /// 110 = 1.10.
     pub fn version(&self) -> u16 {
         self.version
+    }
+    /// The extra functions that were put into it.
+    pub fn functions(&self) -> &[&'static Module] {
+        &self.functions
     }
     pub fn blocks(&self) -> &[UpdateBlock] {
         &self.blocks
@@ -164,12 +192,21 @@ impl UpdateFile {
     }
 }
 
+fn known<'a>(file: &[u8], list: &'a [Known]) -> Result<&'a Known, FileError> {
+    let sha256 = sha256(file);
+    list.iter().find(|k| k.sha256 == sha256).ok_or(FileError::Unknown)
+}
+
+fn word(bytes: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(bytes.get(at..at.checked_add(4)?)?.try_into().ok()?))
+}
+
+fn sum(bytes: &[u8]) -> u32 {
+    bytes.iter().map(|&b| u32::from(b)).sum()
+}
+
 /// Everything that can be wrong with a file, though its hash is known.
 fn check(file: &[u8], target: Target, version: u16) -> Result<(), &'static str> {
-    let word = |bytes: &[u8], at: usize| -> Option<u32> {
-        Some(u32::from_le_bytes(bytes.get(at..at.checked_add(4)?)?.try_into().ok()?))
-    };
-    let sum = |bytes: &[u8]| bytes.iter().map(|&b| u32::from(b)).sum::<u32>();
     let ensure = |ok: bool, what| if ok { Ok(()) } else { Err(what) };
 
     ensure(target != Target::ControllerOverDongle, "wrong target")?;
@@ -438,7 +475,7 @@ mod tests {
             assert!(r.report[want.len()..].iter().all(|&b| b == 0), "nothing behind it");
             assert_eq!(r.timeout_ms, 3000);
         };
-        let file = UpdateFile { target: DONGLE, version: 106, image: vec![], blocks: vec![] };
+        let file = UpdateFile { target: DONGLE, version: 106, functions: vec![], image: vec![], blocks: vec![] };
         starts(
             file.install(),
             &[0x81, 5, 0xC4, 0, 0, 0, 8, 0, 0x22, 0x1A, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0x9E, 0, 0, 0x6A],
