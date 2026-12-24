@@ -133,7 +133,7 @@ dongle and, over the dongle, a controller [V]. We use channel 5 only: the dongle
 | `UpdateBlock::checksum` | `c3`, data: u32 offset, u32 length, 4 x 0 | as in "Reading the firmware", here without the wrap |
 | `UpdateBlock::erase` | `04`, offset | erases one block of 0x1000 bytes |
 | `UpdateBlock::writes` | `03`, len = total <= 46, offset, data | writes; status 1 if the CRC is wrong |
-| `UpdateFile::install` | `c4`, data: u32 size, u32 version | writes the record "install this" |
+| `UpdateFile::install` | `c4`, len = total = 8, data: u32 size, u32 version | writes the record "install this" |
 | `restart` | `07`, len = total = 8 | answers, then restarts |
 | `Record::read` | `05` | the record, 0x34 bytes at 0x31000 (dongle 0x12000): version at 0x0C, 0xAEB14D6C at 0x18 if an update is waiting, bank at 0x1C, size at 0x20, CRC-16 of the first 0x30 bytes at 0x30 [V code] |
 

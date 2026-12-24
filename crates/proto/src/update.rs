@@ -142,7 +142,7 @@ impl UpdateFile {
         let mut data = [0u8; 8];
         data[..4].copy_from_slice(&self.target.image_len().to_le_bytes());
         data[4..].copy_from_slice(&u32::from(self.version).to_le_bytes());
-        patient(request(self.target, Header { cmd: 0xC4, len: 8, ..Header::default() }, &data))
+        patient(request(self.target, Header { cmd: 0xC4, len: 8, total: 8, ..Header::default() }, &data))
     }
 }
 
@@ -402,7 +402,7 @@ mod tests {
         let file = UpdateFile { target: DONGLE, version: 106, blocks: vec![] };
         starts(
             file.install(),
-            &[0x81, 5, 0xC4, 0, 0, 0, 8, 0, 0x22, 0x1A, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x9E, 0, 0, 0x6A],
+            &[0x81, 5, 0xC4, 0, 0, 0, 8, 0, 0x22, 0x1A, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0x9E, 0, 0, 0x6A],
         );
         starts(unlock(DONGLE), &[0x81, 5, 0xC1]);
         starts(restart(DONGLE), &[0x81, 5, 7, 0, 0, 0, 8, 0, 0, 0, 8]);
