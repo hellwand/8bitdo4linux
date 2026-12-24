@@ -379,8 +379,8 @@ impl Restore {
                 (Some(old), Some(new)) => !holds(old, new, macros),
                 _ => true,
             };
-            if !changed[n] {
-                // What the slot keeps is not left out.
+            if !changed[n] && !macros {
+                // What the slot keeps is not left out. With the switch at 2.4G a missing one has no steps there either.
                 let kept = old.as_ref().map_or(&[][..], |k| &k.missing);
                 left_out[n].retain(|m| !kept.contains(m));
             }

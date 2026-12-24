@@ -293,6 +293,21 @@ fn at_bt_profiles_are_restored_without_macros() {
     assert!(Restore::new(&now, &other).is_err(), "another model has other settings");
 }
 
+/// With the switch at 2.4G a missing macro is one whose saving broke off: neither the controller nor the file has
+/// its steps, so a restore that leaves the slot alone must not say that all is there.
+#[test]
+fn an_incomplete_macro_is_left_out_also_when_its_slot_stays() {
+    let mut now = sample();
+    now.slots[0].as_mut().unwrap().missing = vec!["broken".into()];
+    // A file made at BT names it too.
+    for store in [Store::Radio, Store::Bluetooth] {
+        let file = Backup { store, ..now.clone() };
+        let r = Restore::new(&now, &file).unwrap();
+        assert_eq!((r.changed, r.left_out_count()), ([false; 3], 1), "{store:?}");
+        assert_eq!(r.left_out[0], ["broken"]);
+    }
+}
+
 /// Macros that cannot be read are named, and one from a changed controller is not mixed in.
 #[test]
 fn reading_names_every_macro_it_leaves_out() {
