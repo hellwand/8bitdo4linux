@@ -80,7 +80,7 @@ Mappings, combinations and macros of the active profile act in D-input mode too 
 | `input_mode` | `05 01` | byte 18 = transport switch position: 1 = 2.4 GHz/USB, 0 = Bluetooth. Not the output mode (X-input/D-input/Switch), which is picked by a button held at power-on (hold B, press Home = D-input; Home alone = X-input [V]) and cannot be read or set by a command; it shows as the dongle's USB id (310b X-input, 6012 D-input, 057e:2009 Switch). Decides the profile bank at the next restart; not used for commits, see "Two profile stores". [V read, V meaning] |
 | `attached_pid` | ch5 `08` | PID in `[18..19]` [V] |
 | `colour_version` | ch5 `00 21 01` | `02 22 <fw> .. <colour at [6]>` [V] |
-| `linked` | `20 01` | byte 18 == 1 linked [V code]; the one captured reply (cable) has byte 18 = 0 |
+| `linked` | `20 01` | byte 18 == 1 linked, byte 6 is always 1 [V]; only the dongle answers |
 | `status` | `21 01` | see `ultimate2::parse_status` |
 | `macro_erase` | `04 01`, arg `(mode<<8)\|slot`, u32 4096 at `[6..9]`, offset j*4096 | ack [V], after about 4 s [V code]; the three macro commands are only built for bank 3, slot 0..2, index 0..3 ("Where macros are stored") |
 | `macro_write` | `03 01`, 32-byte chunks, CRC, total = padded len + j*4096 | ack [V]; writes to flash at once, no `commit` needed [V code] |

@@ -254,10 +254,6 @@ needs the variable even with `--tag`, because cargo's checkout does not contain 
   power-on in 2.4 GHz mode ("Modes of the controller" above); no command changes it. The vendor
   command `05 01` is the position of the transport switch (2.4 GHz/USB or Bluetooth); the daemon uses
   it only to pick the profile bank.
-- X-input (dongle `2dc8:310b`) is the supported mode. In D-input mode (hold B while switching on with Home) the
-  dongle is `2dc8:6012` and has only a gamepad interface: the daemon does not see the controller, so no battery and no
-  configuration. The mappings, combinations and macros of the active profile work there too. Home alone brings
-  X-input back.
 - In D-input mode there are no settings, no vibration test, no calibration, no backup and no firmware version: the
   controller has no interface for them there. The daemon knows this mode by the exact start of the report
   descriptor over the dongle and leaves any other device with that id alone.

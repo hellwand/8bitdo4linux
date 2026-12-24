@@ -468,8 +468,8 @@ pub fn linked() -> Request {
     simple(0x20, 0x01, 0, true)
 }
 
-/// Linked state of a `20 01` reply: byte 18 == 1. [V code; H: the one captured reply, over the
-/// cable, has byte 18 = 0 and byte 6 = 1]
+/// Linked state of a `20 01` reply: byte 18 == 1; byte 6 is always 1. [V: replies captured over the dongle
+/// while the controller restarted had byte 18 = 0, then 1]
 pub fn parse_linked(reply: &[u8]) -> Option<bool> {
     (reply.len() > 18 && is_reply(reply, 0x20, 0x01)).then(|| reply[18] == 1)
 }

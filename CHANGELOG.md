@@ -16,7 +16,6 @@ All notable changes to this project are documented in this file. The format foll
   `restore`. Before restoring, the file is checked and you see what will be replaced; what is replaced is kept on this
   computer first. After an interruption you are told which profiles are done, and restoring again repairs the rest.
   Pairings and calibration are not in the file (#100).
-  Pairings and calibration are not in the file. Not tried on a controller yet (#100).
 - D-input mode (switched on with B held): the controller shows up there too, with its battery, also in the desktop, and
   its live view, which has P1, P2, L4 and R4 as buttons of their own. The daemon only reads in this mode; settings need
   X-input mode, and the app and the command line say how to get back to it. `8bitdo4linux input --motion` adds
