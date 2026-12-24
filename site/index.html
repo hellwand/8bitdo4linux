@@ -222,7 +222,10 @@
           </ul>
           <p class="sub">
             No account and no cloud: the tools talk to the controller and to
-            apps on your own computer, nothing else.
+            apps on your own computer. The one exception is the app's check for
+            newer firmware: it asks 8BitDo's server for the public list of
+            versions, only when you press the button, and sends nothing about
+            you or the controller.
           </p>
         </div>
       </section>
@@ -391,8 +394,8 @@ sha256sum -c --ignore-missing SHA256SUMS</code></pre>
             </article>
           </div>
           <p class="sub">
-            To build from source you need Rust and, for the app, GTK4 and
-            libadwaita; see the
+            To build from source you need Rust and, for the app, GTK4,
+            libadwaita and libsoup 3; see the
             <a href="https://github.com/hellwand/8bitdo4linux#install-arch"
               >README</a
             >.
@@ -424,8 +427,8 @@ sha256sum -c --ignore-missing SHA256SUMS</code></pre>
               <ul class="plain">
                 <li>Linux with systemd; the daemon runs as a system service.</li>
                 <li>
-                  GTK4 and libadwaita 1.10 or newer for the desktop app. The
-                  daemon and the command line do not need them.
+                  GTK4, libadwaita 1.10 or newer and libsoup 3 for the desktop
+                  app. The daemon and the command line do not need them.
                 </li>
                 <li>
                   Access to the socket for root and for the user of the active
