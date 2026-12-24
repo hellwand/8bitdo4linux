@@ -665,6 +665,7 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
     let hint = gtk::Label::builder()
         .label("Orange dots mark buttons that differ from the factory setting.")
         .wrap(true)
+        .xalign(0.0)
         .css_classes(["dim-label", "caption"])
         .margin_start(12)
         .margin_end(12)
@@ -802,6 +803,7 @@ fn buttons(ctl: &Rc<Ctl>) -> gtk::Widget {
         live.picture(&art, move |b| show_in_art(&a, &t, b));
         let caption = gtk::Label::builder()
             .wrap(true)
+            .xalign(0.0)
             // Its natural width would widen the card in the medium layout.
             .max_width_chars(40)
             .css_classes(["dim-label", "caption"])
