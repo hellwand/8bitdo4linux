@@ -12,6 +12,7 @@
 use crate::art::Art;
 use crate::client::{self, Connection, Device, JobMsg, Mode, RpcError};
 use crate::commands::{self, Args, ProfileList};
+use crate::extra_lights::Extras;
 use crate::firmware::FirmwarePage;
 use crate::library::{self, Entry, Steps};
 use crate::live::Live;
@@ -20,6 +21,7 @@ use crate::pages;
 use crate::status::StatusBar;
 use adw::prelude::*;
 use eightbitdo_proto::profile::{Button, GamepadMode, LedEffect, Slot};
+use eightbitdo_proto::rings::{EFFECT, Rings};
 use gtk::glib;
 use serde::Deserialize;
 use serde_json::Value;
@@ -102,6 +104,8 @@ pub struct Known {
     unread: Cell<bool>,
     /// Somebody else changed the controller: what is shown has to be read again (see `refresh`).
     stale: Cell<bool>,
+    /// Of the firmware that runs: gone with an installation too.
+    pub extras: RefCell<Extras>,
 }
 
 impl Known {
@@ -172,6 +176,7 @@ impl Known {
         self.active_saved.set(None);
         self.unread.set(false);
         self.stale.set(false);
+        self.extras.take();
     }
 }
 
@@ -229,7 +234,13 @@ fn has_steps(cmds: &[Args]) -> bool {
     cmds.iter().any(|c| match (c[0].as_str(), c.get(1).map(String::as_str)) {
         ("macro", Some(what)) => what != "read",
         ("profile", Some(what)) => what == "set",
-        (what, sub) => what == "reset" || (what, sub) == ("firmware", Some("compare")),
+        (what, sub) => {
+            what == "reset"
+                || matches!(
+                    (what, sub),
+                    ("firmware", Some("compare")) | ("settings", Some("switch-off" | "home-led" | "rings"))
+                )
+        }
     })
 }
 
@@ -249,19 +260,24 @@ type CmdHook = Box<dyn Fn(&Rc<Ctl>) -> Result<Vec<Args>, String>>;
 #[derive(Default, Clone)]
 struct Undo {
     records: serde_json::Map<String, Value>,
-    led: Option<LedEffect>,
+    led: Option<Args>,
 }
 
 impl Undo {
-    /// A write that failed again changes nothing about what was there before the first one.
-    fn note(&mut self, stored: &Shown, sent: &[Args]) {
+    /// A write that failed again changes nothing about what was there before the first one. `rings`: the ring light that
+    /// is stored; it has a command of its own.
+    fn note(&mut self, stored: &Shown, sent: &[Args], rings: Option<Rings>) {
         let slot = serde_json::to_value(&stored.0).unwrap_or(Value::Null);
         for c in sent {
             let words: Vec<&str> = c.iter().map(String::as_str).collect();
             let records = match words.as_slice() {
                 ["settings", "set", _, patch] => serde_json::from_str(patch).unwrap_or_default(),
                 ["settings", "led", _] => {
-                    self.led = self.led.or(stored.1);
+                    let old = stored.1.map(|led| match rings {
+                        Some(r) if led == EFFECT => commands::rings_set(&r),
+                        _ => commands::led_set(led),
+                    });
+                    self.led = self.led.take().or(old);
                     continue;
                 }
                 ["macro", ..] => serde_json::Map::from_iter([("macros".to_owned(), Value::Null)]),
@@ -278,7 +294,7 @@ impl Undo {
     fn commands(&self) -> Vec<Args> {
         let records = Some(&self.records).filter(|r| !r.is_empty());
         let set = records.map(|r| commands::settings_set(CURRENT_SLOT, &Value::Object(r.clone())));
-        set.into_iter().chain(self.led.map(commands::led_set)).collect()
+        set.into_iter().chain(self.led.clone()).collect()
     }
 }
 
@@ -462,7 +478,7 @@ impl EditPage {
             if !p.dirty.get() {
                 return;
             }
-            if c.busy.get() {
+            if c.busy.get() || c.asking.get() {
                 return p.schedule_write(if c.live() { LIVE_PACE } else { 200 });
             }
             c.write_quietly(p.clone());
@@ -584,6 +600,12 @@ pub struct Ctl {
     pub model: String,
     /// The controller's, if known (set by [`DeviceView::update`]).
     pub firmware: RefCell<Option<String>>,
+    /// The controller is on the cable.
+    pub on_cable: Cell<bool>,
+    /// Counts what may have changed a setting of an extra function (set by [`DeviceView::update`]).
+    pub extra_rev: Cell<Option<u64>>,
+    /// Called when an installation has ended. The page may still be the one from before it.
+    pub firmware_listeners: RefCell<Vec<Box<dyn Fn()>>>,
     /// More than one controller connected: requests then carry `--device <id>`.
     pub multi: Cell<bool>,
     /// There is a controller that takes commands. A profile that is only on this computer stays open without one.
@@ -609,6 +631,8 @@ pub struct Ctl {
     /// Called whenever the unsaved-changes state may have changed (see [`Ctl::update_chrome`]).
     pub chrome_listeners: RefCell<Vec<Box<dyn Fn()>>>,
     pub busy: Cell<bool>,
+    /// A long question runs beside the requests, see [`Ctl::ask_beside`].
+    asking: Cell<bool>,
     /// The macro that the editor has just saved, until the pages are filled again.
     pub saved_macro: Cell<Option<usize>>,
     /// The running requests belong to this page, which stays usable meanwhile.
@@ -920,6 +944,31 @@ impl Ctl {
         });
     }
 
+    /// A question that takes a second or more, while the page stays usable. The daemon does one thing after the other, so
+    /// this waits for what a page saves by itself, and such a page waits for this: its write would look stuck.
+    pub async fn ask_beside(&self, cmd: Args) -> Result<Value, RpcError> {
+        let saving = || self.edit_pages.borrow().iter().any(|p| p.dirty.get() && p.saves_itself());
+        while self.connected.get() && (self.busy.get() || saving()) {
+            glib::timeout_future(Duration::from_millis(100)).await;
+        }
+        let gone = || Err(RpcError::Transport("no reply".into()));
+        if !self.connected.get() {
+            return gone(); // it could reach the next controller
+        }
+        self.asking.set(true);
+        let cmd = commands::with_device(cmd, self.device_arg().as_deref());
+        let rx = client::spawn_job(self.path.clone(), vec![cmd], true);
+        let mut reply = None;
+        while let Ok(msg) = rx.recv().await {
+            if let JobMsg::Done(mut r) = msg {
+                reply = r.pop();
+                break;
+            }
+        }
+        self.asking.set(false);
+        reply.unwrap_or_else(gone)
+    }
+
     /// Shows a daemon message in the banner above the pages.
     fn show_load_error(self: &Rc<Self>, msg: &str) {
         // Edits still have to be moved onto what the controller holds (see `apply_page`); without
@@ -987,6 +1036,31 @@ impl Ctl {
             c.notify_listeners();
             c.update_chrome();
         });
+    }
+
+    /// The lighting effect that a page is about to write, as its command.
+    pub fn chosen_effect(self: &Rc<Self>) -> Option<Args> {
+        self.dirty_pages().iter().find_map(|p| p.build_commands(self).ok()?.into_iter().find(is_effect))
+    }
+
+    /// The controller has got `led` as its lighting effect, but not from a page: Revert must not bring back the one from
+    /// before. `replaces`: the choice from before that, which must not be written any more. Everything else that is not
+    /// saved stays.
+    pub fn effect_set(self: &Rc<Self>, led: LedEffect, replaces: Option<&Args>) {
+        for p in self.dirty_pages() {
+            p.undo.borrow_mut().led = None;
+            p.tried.borrow_mut().iter_mut().for_each(|sent| sent.retain(|c| !is_effect(c)));
+            let chosen = p.build_commands(self).ok().and_then(|cmds| cmds.into_iter().find(is_effect));
+            if let Some(c) = chosen.filter(|c| Some(c) == replaces) {
+                // As if the page had been filled with it: then it is no edit (see `rebase`).
+                let base = p.base.borrow().clone();
+                if let Some(new) = with_commands(&base, &[c]) {
+                    *p.base.borrow_mut() = new;
+                }
+            }
+        }
+        *self.led.borrow_mut() = Some(led);
+        self.after_load();
     }
 
     /// Takes over what was just written, as if it had been read.
@@ -1583,7 +1657,8 @@ impl Ctl {
                 // A refused command wrote nothing.
                 let refused = |r: &Result<_, RpcError>| matches!(r, Err(e) if e.code() == Some("bad_args"));
                 let written = res.iter().position(refused).unwrap_or(sent.len());
-                page.undo.borrow_mut().note(&ctl.shown(), &sent[..written]);
+                let rings = ctl.known.extras.borrow().stored_rings();
+                page.undo.borrow_mut().note(&ctl.shown(), &sent[..written], rings);
                 page.tried.borrow_mut().push(sent[..written].to_vec());
                 ctl.known.stale.set(ctl.known.stale.get() || macros);
                 *page.error.borrow_mut() = format!("saved: {}", e.message());
@@ -1672,6 +1747,10 @@ fn news(known: Option<u64>, rev: Option<u64>, led: Option<LedEffect>, shown: Opt
     }
 }
 
+fn is_effect(cmd: &Args) -> bool {
+    cmd[..2] == ["settings", "led"]
+}
+
 /// `shown` after the commands of a page; `None` if a patch does not fit the profile.
 fn with_commands(shown: &Shown, cmds: &[Args]) -> Option<Shown> {
     let (mut profile, mut led) = shown.clone();
@@ -1686,6 +1765,7 @@ fn with_commands(shown: &Shown, cmds: &[Args]) -> Option<Shown> {
             ["settings", "led", name] => {
                 led = model::LED_CHOICES.iter().map(|c| c.0).find(|e| commands::led_set(*e)[2] == *name);
             }
+            ["settings", "rings", "set", ..] => led = Some(EFFECT),
             _ => {}
         }
     }
@@ -1904,6 +1984,9 @@ impl DeviceView {
             dev_id: RefCell::default(),
             model: dev.map(|d| d.model.clone()).unwrap_or_default(),
             firmware: RefCell::default(),
+            on_cable: Cell::default(),
+            extra_rev: Cell::default(),
+            firmware_listeners: RefCell::default(),
             multi: Cell::new(multi),
             connected: Cell::new(dev.is_some() && !dinput),
             dinput: Cell::new(dinput),
@@ -1918,6 +2001,7 @@ impl DeviceView {
             listeners: RefCell::new(Vec::new()),
             chrome_listeners: RefCell::new(Vec::new()),
             busy: Cell::new(false),
+            asking: Cell::new(false),
             saved_macro: Cell::new(None),
             quiet: Cell::new(None),
             bar,
@@ -2188,6 +2272,10 @@ impl DeviceView {
         if let Some(d) = d {
             *self.ctl.dev_id.borrow_mut() = d.id.clone();
             self.ctl.firmware.borrow_mut().clone_from(&d.firmware);
+            self.ctl.on_cable.set(d.connection == Connection::Cable);
+            if self.ctl.extra_rev.replace(d.extra_rev) != d.extra_rev {
+                self.ctl.notify_listeners();
+            }
         }
         if let (Some(d), Some((overview, title, firmware))) = (d, &self.device) {
             let name = display_name(d);
@@ -2461,7 +2549,8 @@ mod tests {
     #[test]
     fn long_operations_are_named() {
         let set = commands::profile_set(0, &model::default_slot(0));
-        for c in [commands::reset(), commands::macro_delete(0, 1), set, commands::firmware_compare()] {
+        let time = commands::switch_off_set(None);
+        for c in [commands::reset(), commands::macro_delete(0, 1), set, commands::firmware_compare(), time] {
             assert!(has_steps(&[c]));
         }
         let read = commands::macro_read(0, 1);
@@ -2488,20 +2577,24 @@ mod tests {
         let set = |v| commands::settings_set(CURRENT_SLOT, &v);
         let mut undo = Undo::default();
         assert!(undo.commands().is_empty());
-        undo.note(&shown(&old), &[set(serde_json::json!({"rumble": {"left": 0.1}}))]);
+        undo.note(&shown(&old), &[set(serde_json::json!({"rumble": {"left": 0.1}}))], None);
         // Tried again after reading what the first one has left there, with a macro to be added.
         let mut torn = old.clone();
         torn.rumble.left = 0.1;
         let upload = vec!["macro".to_owned(), "upload".to_owned(), String::new()];
         let again = [set(serde_json::json!({"rumble": {"left": 0.2}, "map": {}})), upload];
-        undo.note(&shown(&torn), &again);
-        undo.note(&shown(&torn), &[commands::led_set(LedEffect::Off)]);
+        undo.note(&shown(&torn), &again, None);
+        undo.note(&shown(&torn), &[commands::led_set(LedEffect::Off)], None);
         let all = undo.commands();
         assert_eq!(all[1], commands::led_set(LedEffect::Hotwheel));
         let patch: Value = serde_json::from_str(&all[0][3]).unwrap();
         let old = serde_json::to_value(&old).unwrap();
         let records = ["rumble", "map", "macros"].map(|k| (k.to_owned(), old[k].clone()));
         assert_eq!(patch, Value::Object(serde_json::Map::from_iter(records)));
+        // "off" in place of the ring light would leave the rings dark.
+        let (mut undo, r) = (Undo::default(), Rings::standard(eightbitdo_proto::rings::Kind::Comet));
+        undo.note(&(None, Some(EFFECT)), &[commands::led_set(LedEffect::Dynamic)], Some(r));
+        assert_eq!(undo.commands(), [commands::rings_set(&r)]);
     }
 
     /// After Apply on Buttons (its flag is cleared first) the reload must not overwrite the

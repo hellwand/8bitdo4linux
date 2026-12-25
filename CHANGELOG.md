@@ -27,6 +27,27 @@ All notable changes to this project are documented in this file. The format foll
   more, from its bootloader (hold LB and RB while you plug the cable in). Without a file it starts a controller again that
   is in the bootloader with its firmware intact. Without `--confirm` it only looks. For the controller only, not for the
   dongle. **Not tried on a device yet** (#111).
+- App: "Extra functions" on the page Firmware puts the functions described below into 8BitDo's firmware 1.10, or takes
+  them out again. With the switch-off time in it, the page Maintenance has "Switch off after", which is saved at once.
+  With the other two, the page Lighting has "Ring light" (effect, speed, brightness, colors, off) and "Home LED"
+  (brightness), each with its own "Save", and says if there is a newer version of them. It is not 8BitDo's firmware any
+  more, and the way back if the controller does not start with it was not tried yet (#91).
+- Command line: extra functions for the controller. `8bitdo4linux firmware install <file> --with switch-off` puts a
+  small change of this project into 8BitDo's firmware 1.10, on your computer, and installs it. After that
+  `8bitdo4linux settings switch-off set 30` chooses after how many minutes without a button the controller switches
+  off: 1 to 109, or `never` (8BitDo's firmware: always 15). Installing the file without `--with` takes it out again.
+  It was installed on one controller and works with the cable, over 2.4 GHz and over Bluetooth. This is not 8BitDo's
+  firmware any more, and if the controller does not start with it, the way back is `firmware recover`, which was not
+  tried yet. The value is not part of a backup, and `reset` leaves it (#91).
+- Command line: two more extra functions, alone or together with the others. `--with home-led`, then `settings
+  home-led set 40`, sets the brightness of the Home LED in percent, down to dark. `--with rings`, then `settings rings
+  set rainbow|comet|sparks|battery|sticks` with `--speed`, `--brightness`, `--color` and `--color2`, shows new effects
+  on the lights around the sticks; `settings rings off` brings the controller's own effect back. Both were installed
+  on one controller, in version 2, and work with the cable and over Bluetooth; over 2.4 GHz only the older version 1
+  was tried. A controller with version 1 is recognised, and version 2 can be installed over it; the settings stay
+  (#91).
+- Command line: `8bitdo4linux settings extra repair --confirm` erases a setting of an extra function of which only a part
+  was written, because the power went, and keeps the others. Until then none of them can be changed (#91).
 
 ## [0.3.0] - 2026-12-24
 

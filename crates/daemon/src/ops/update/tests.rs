@@ -6,8 +6,9 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use eightbitdo_proto::update::Known;
+use eightbitdo_proto::update::modules::{self, HOME_LED, RINGS, SWITCH_OFF};
 
-use super::sim::{Device, Fault, Sim, image};
+use super::sim::{Device, Fault, SETTINGS, Sim, image};
 use super::*;
 
 const CABLE: Target = Target::ControllerOnCable;
@@ -38,9 +39,10 @@ const STATES: [&str; 9] = [
     "bootloader",
 ];
 
+type Made = (Arc<Vec<u8>>, Arc<UpdateFile>);
+
 /// A made-up file and what the check makes of it. Kept, because the check takes longer than an update here.
-pub(super) fn made_up(target: Target, version: u16) -> (Arc<Vec<u8>>, Arc<UpdateFile>) {
-    type Made = (Arc<Vec<u8>>, Arc<UpdateFile>);
+pub fn made_up(target: Target, version: u16) -> Made {
     static MADE: Mutex<BTreeMap<(u16, u16), Made>> = Mutex::new(BTreeMap::new());
     let make = || {
         let bytes = synthetic::file(target.pid(), version, u32::from(version));
@@ -51,7 +53,52 @@ pub(super) fn made_up(target: Target, version: u16) -> (Arc<Vec<u8>>, Arc<Update
     MADE.lock().unwrap().entry((target.pid(), version)).or_insert_with(make).clone()
 }
 
-const WANT: Install = Install { file: vec![], confirm: true, allow_same_or_older: false, allow_modified: false };
+/// As [`Device::functions`].
+pub static TIME_ONLY: [&modules::Module; 1] = [&SWITCH_OFF];
+
+/// The made-up controller file 1.10 with the switch-off time in it.
+pub fn extended() -> Made {
+    with_functions(&TIME_ONLY)
+}
+
+/// The made-up controller file 1.10 with these functions in it.
+pub fn with_functions(set: &[&'static modules::Module]) -> Made {
+    static MADE: Mutex<BTreeMap<Vec<&str>, Made>> = Mutex::new(BTreeMap::new());
+    let make = || {
+        let original = made_up(CABLE, 110).0;
+        let known = [Known { target: CABLE, version: 110, sha256: update::sha256(&original).leak() }];
+        let file = UpdateFile::parse_as_with(&original, &known, set).unwrap();
+        let writes = file.blocks().iter().flat_map(|b| &b.writes);
+        let image = writes.flat_map(|w| w.report[18..18 + usize::from(w.report[6])].to_vec());
+        (Arc::new(original[..28].iter().copied().chain(image).collect()), Arc::new(file))
+    };
+    MADE.lock().unwrap().entry(set.iter().map(|m| m.name).collect()).or_insert_with(make).clone()
+}
+
+/// The same in version 1, which nothing makes any more: the entries in the directory, and the byte sum. The rest is only
+/// there for the real functions.
+pub fn older(set: &[&'static modules::Module]) -> Arc<Vec<u8>> {
+    let mut file = with_functions(set).0.to_vec();
+    let image = &mut file[28..];
+    let main = u32::from_le_bytes(image[0x18..0x1C].try_into().unwrap()) as usize;
+    let mut sum = u32::from_le_bytes(image[main..main + 4].try_into().unwrap());
+    for i in 0..set.len() {
+        let version = &mut image[0x6000 + 12 + 4 * i + 1];
+        sum -= u32::from(*version) - 1;
+        *version = 1;
+    }
+    image[main..main + 4].copy_from_slice(&sum.to_le_bytes());
+    Arc::new(file)
+}
+
+const WANT: Install = Install {
+    file: vec![],
+    functions: vec![],
+    confirm: true,
+    allow_same_or_older: false,
+    allow_modified: false,
+    stock_led: None,
+};
 
 impl Case {
     /// An update from the first version to the second one.
@@ -64,6 +111,46 @@ impl Case {
     fn between(target: Target, from: u16, to: u16) -> Case {
         let c = Case::with(target, made_up(target, from).0, made_up(target, to));
         c.device.borrow_mut().original = Some(from);
+        c
+    }
+
+    /// Puts the switch-off time into 1.10.
+    fn adding() -> Case {
+        let c = Case::with(CABLE, made_up(CABLE, 110).0, extended());
+        c.device.borrow_mut().original = Some(110);
+        c
+    }
+
+    /// Takes it out again.
+    fn removing() -> Case {
+        let c = Case::with(CABLE, extended().0, made_up(CABLE, 110));
+        (c.device.borrow_mut().original, c.device.borrow_mut().functions) = (Some(110), &TIME_ONLY);
+        c
+    }
+
+    /// From one set of functions to another one, with the ring light on if the first one has it.
+    fn changing(from: &'static [&'static modules::Module], to: &[&'static modules::Module]) -> Case {
+        let c = Case::with(CABLE, with_functions(from).0, with_functions(to));
+        {
+            let mut d = c.device.borrow_mut();
+            (d.original, d.functions) = (Some(110), from);
+            if from.contains(&&RINGS) {
+                d.effect = 7;
+            }
+        }
+        c
+    }
+
+    /// The same from version 1 of `from`.
+    fn updating(from: &'static [&'static modules::Module], to: &[&'static modules::Module]) -> Case {
+        let c = Case::with(CABLE, older(from), with_functions(to));
+        {
+            let mut d = c.device.borrow_mut();
+            (d.original, d.functions, d.older) = (Some(110), from, true);
+            if from.contains(&&RINGS) {
+                d.effect = 7;
+            }
+        }
         c
     }
 
@@ -113,6 +200,8 @@ impl Case {
             "unclear" | "unknown" => assert!(recorded, "{what}: nothing was installed, and that is known"),
             other => panic!("{what}: {other}"),
         }
+        // Without its function the ring light would be dark until somebody finds out why.
+        assert!(!ran_new || self.file.functions().contains(&&RINGS) || d.effect != 7, "{what}: dark rings");
     }
 }
 
@@ -329,13 +418,196 @@ fn no_fault_at_any_packet_leaves_a_dead_device_or_a_wrong_answer() {
     }
 }
 
-/// The same from an empty bank: about 48 000 updates. `cargo test --release -- --ignored every_packet`
+/// The same with extra functions, in both directions and without any flag: the way back must be as safe as the way there.
+#[test]
+fn no_fault_at_any_packet_harms_a_change_of_the_extra_functions() {
+    for make in [Case::adding, Case::removing] {
+        let ends = every_fault(|| make().nearly_staged());
+        for state in ["installed", "stopped", "update_refused", "waiting", "unclear", "unknown"] {
+            assert!(ends.contains_key(state), "no fault ended as {state}: {ends:?}");
+        }
+    }
+}
+
+/// The ring light has to be off for it, and stays off without its function. Both ways, and also if both have it.
+#[test]
+fn no_fault_at_any_packet_leaves_dark_rings_or_a_wrong_answer() {
+    static ALL: [&modules::Module; 3] = modules::ALL;
+    static NO_TIME: [&modules::Module; 2] = [&HOME_LED, &RINGS];
+    let changes: [(&'static [&'static modules::Module], &[&'static modules::Module]); 4] =
+        [(&ALL, &[]), (&ALL, &TIME_ONLY), (&TIME_ONLY, &ALL), (&NO_TIME, &ALL)];
+    for (from, to) in changes {
+        every_fault(|| Case::changing(from, to).nearly_staged());
+    }
+    // From version 1 to the new one, and to the original.
+    for to in [&ALL[..], &[]] {
+        every_fault(|| Case::updating(&ALL, to).nearly_staged());
+    }
+}
+
+/// Between all sets, and always with a word about the ring light if it was on: the user has to know why it is off now.
+#[test]
+fn every_set_of_functions_replaces_every_other_one() {
+    let sets: Vec<_> = firmware::builds(CABLE, 110).iter().map(|b| b.has).collect();
+    let new: Vec<_> = sets.iter().filter(|has| !has.older).collect();
+    assert_eq!((sets.len(), new.len()), (14, 8));
+    // Version 1 is also replaced by the new one of the same functions. None of it needs a flag.
+    for (from, to) in sets.iter().flat_map(|a| new.iter().map(move |b| (a, *b))).filter(|(a, b)| a != b) {
+        let make = if from.older { Case::updating } else { Case::changing };
+        let (mut c, from, to) = (make(from.functions, to.functions).nearly_staged(), from.functions, to.functions);
+        let r = c.install(&Install { stock_led: Some(LedEffect::Off), ..WANT }).unwrap();
+        let (text, what) = (r["text"].as_str().unwrap(), format!("{from:?} to {to:?}: {r}"));
+        assert_eq!(r["state"], "installed", "{what}");
+        assert!(to.iter().all(|m| text.contains(m.title)), "{what}");
+        let (had, has) = (from.contains(&&RINGS), to.contains(&&RINGS));
+        assert_eq!(text.contains("The ring light was switched off"), had, "{what}");
+        assert_eq!(text.contains("settings rings set <effect>"), had && has, "{what}");
+        let (effect, writes) = (c.device.borrow().effect, c.device.borrow().effect_writes);
+        assert_eq!((effect, writes), if had { (6, 1) } else { (3, 0) }, "what was there before, written once: {what}");
+        c.check("installed", &what);
+    }
+}
+
+/// Nobody has tried an installation while the ring light draws, so it does not begin, and nothing is written.
+#[test]
+fn nothing_is_installed_while_the_ring_light_stays_on() {
+    let mut c = Case::changing(&modules::ALL, &[]);
+    c.device.borrow_mut().keeps_effect = true;
+    let r = c.install(&WANT).unwrap();
+    let text = r["text"].as_str().unwrap();
+    assert!(
+        r["state"] == "stopped" && text.contains("ring light") && text.contains("keeps its old firmware"),
+        "{text}"
+    );
+    assert!(c.device.borrow().got.iter().all(|g| !matches!(g, (5, 0xC1 | 0x04 | 0x03 | 0xC4 | 0x07))));
+    // If it is off, nothing is written into the second chip for it.
+    let mut c = Case::changing(&modules::ALL, &[]).nearly_staged();
+    c.device.borrow_mut().effect = 4;
+    assert_eq!(c.state(), "installed");
+    assert_eq!((c.device.borrow().effect, c.device.borrow().effect_writes), (4, 0));
+}
+
+/// As the command line does it.
+fn switch_on(c: &Case) -> Result<Value, OpError> {
+    use eightbitdo_proto::rings::Kind;
+    let bus = &mut Sim(c.device.clone());
+    let node = bus.nodes().remove(0);
+    let mut t = bus.open(&node).unwrap();
+    let want = extra::RingsWant { kind: Kind::Comet, speed: None, brightness: None, color: None, color2: None };
+    extra::rings_set(&mut *t, want, &mut None).map(|o| o.result)
+}
+
+/// The firmware that waits may not have the function: switched on now, the rings are dark after the next restart.
+#[test]
+fn the_ring_light_stays_off_while_an_update_waits() {
+    for (to, has) in [(&[][..], false), (&TIME_ONLY[..], false), (&[&HOME_LED, &RINGS][..], true)] {
+        let mut c = Case::changing(&modules::ALL, to).nearly_staged();
+        c.device.borrow_mut().ignores_restart = true;
+        let r = c.install(&WANT).unwrap();
+        assert_eq!(r["state"], "waiting", "{r}");
+        assert_eq!(r["text"].as_str().unwrap().contains("settings rings set"), has, "{r}");
+        for over_dongle in [false, true] {
+            c.device.borrow_mut().behind_dongle = over_dongle;
+            let e = switch_on(&c).unwrap_err();
+            assert!(e.code == "device_busy" && e.msg.contains("nothing was changed"), "{}", e.msg);
+        }
+        c.device.borrow_mut().behind_dongle = false;
+        assert!(c.device.borrow().got.iter().all(|g| *g != (4, 0x03) && *g != (4, 0x04)));
+        c.device.borrow_mut().power_on();
+        assert!(c.device.borrow().runs(&c.new) && c.device.borrow().effect != 7);
+    }
+}
+
+/// It may be another build of ours, or 8BitDo's own software took the function out and left the effect behind.
+#[test]
+fn the_ring_light_is_switched_off_whatever_firmware_is_there() {
+    let want = Install { allow_same_or_older: true, allow_modified: true, ..WANT };
+    for known in [false, true] {
+        let mut c = if known { Case::removing() } else { Case::changing(&modules::ALL, &[]) }.nearly_staged();
+        c.device.borrow_mut().effect = 7;
+        if !known {
+            c.device.borrow_mut().original = None;
+        }
+        let r = c.install(&want).unwrap();
+        assert!(r["state"] == "installed" && r["text"].as_str().unwrap().contains("was switched off"), "{r}");
+        let d = c.device.borrow();
+        assert_eq!((d.effect, d.effect_writes), (2, 1));
+        let at = |cmd| d.got.iter().position(|g| *g == cmd).unwrap();
+        assert!(at((4, 0x40)) < at((5, 0xC1)), "before the transfer");
+    }
+}
+
+/// The installation is the only way to repair the second chip, which cannot say then which effect it has.
+#[test]
+fn a_second_chip_that_does_not_answer_does_not_stop_its_repair() {
+    let mut c = Case::new(CABLE).nearly_staged();
+    c.device.borrow_mut().second_chip = false;
+    assert_eq!(c.state(), "installed");
+}
+
+/// 1.10 with other functions is neither "the same" nor a modified firmware, and the user is told what replaces what.
+#[test]
+fn extra_functions_are_put_in_and_taken_out_without_a_flag() {
+    let both = "1.10 with extra functions: switch-off time";
+    for (mut c, file, installed, version, text) in [
+        (Case::adding(), both, "8BitDo's 1.10", format!("{both} replaces 1.10"), both),
+        (
+            Case::removing(),
+            "original firmware 1.10",
+            both,
+            format!("1.10 replaces {both}"),
+            "firmware 1.10 is installed",
+        ),
+    ] {
+        let dry = c.install(&Install { confirm: false, ..WANT }).unwrap();
+        let says = |check: &str| {
+            let all = dry["checks"].as_array().unwrap();
+            all.iter().find(|c| c["check"] == check).unwrap()["text"].as_str().unwrap().to_owned()
+        };
+        assert!(says("file").contains(file) && says("installed firmware").ends_with(installed), "{dry}");
+        assert!(dry["ready"] == true && says("version") == version, "{dry}");
+        let r = c.install(&WANT).unwrap();
+        assert!(r["state"] == "installed" && r["text"].as_str().unwrap().contains(text), "{r}");
+        c.check("installed", "a change of functions");
+    }
+    // From version 1 to the new one, and the user is told which of them are older.
+    let c = &mut Case::updating(&modules::ALL, &modules::ALL);
+    let new = "1.10 with extra functions: switch-off time, Home LED, ring light";
+    let old = "1.10 with extra functions: switch-off time, Home LED (older version), ring light (older version)";
+    let dry = c.install(&Install { confirm: false, ..WANT }).unwrap();
+    let texts: Vec<_> = dry["checks"].as_array().unwrap().iter().map(|c| c["text"].as_str().unwrap()).collect();
+    assert!(dry["ready"] == true && texts.contains(&&*format!("{new} replaces {old}")), "{dry}");
+    // The same functions again are the same version again.
+    let c = Case::with(CABLE, extended().0, extended());
+    (c.device.borrow_mut().original, c.device.borrow_mut().functions) = (Some(110), &TIME_ONLY);
+    assert!(refused(&c, Ok(&c.file), false).contains("--allow-same-or-older"));
+}
+
+/// The second chip is only written if the version changes. That is the part of an update which nothing repairs, so it is
+/// not mixed with a firmware that nobody has tried.
+#[test]
+fn extra_functions_need_the_same_version_in_the_controller() {
+    let mut c = Case::with(CABLE, made_up(CABLE, 109).0, extended());
+    c.device.borrow_mut().original = Some(109);
+    assert!(refused(&c, Ok(&c.file), false).contains("they need the installed firmware 1.10"));
+    let e = c.install(&Install { allow_same_or_older: true, allow_modified: true, ..WANT }).unwrap_err();
+    assert!(e.msg.contains("they need the installed firmware 1.10"), "no flag helps: {}", e.msg);
+
+    // What is not known at all stays "modified", also with the marker in it.
+    let c = Case::removing();
+    c.device.borrow_mut().original = None;
+    assert!(refused(&c, Ok(&c.file), false).contains("--allow-modified"));
+}
+
+/// The same from an empty bank: more than 100 000 updates. `cargo test --release -- --ignored every_packet`
 #[test]
 #[ignore = "slow without --release"]
 fn no_fault_at_every_packet_of_a_whole_update() {
     for target in [DONGLE, CABLE] {
         eprintln!("{target:?}: {:?}", every_fault(|| Case::new(target)));
     }
+    eprintln!("extra functions in: {:?}", every_fault(Case::adding));
+    eprintln!("extra functions out: {:?}", every_fault(Case::removing));
 }
 
 /// In time it keeps the old firmware, and later it is refused, with nothing in between.
@@ -411,6 +683,31 @@ fn what_the_device_does_after_the_restart_is_told() {
     assert!(state == "not_installed" && text.contains("old firmware"), "{text}");
     let (state, text) = end(|d| d.ignores_restart = true);
     assert!(state == "waiting" && text.contains("next restart"), "{text}");
+}
+
+/// Only a change of the version writes the second chip, and extra functions are refused then. "This one again" alone
+/// would send the user into that refusal.
+#[test]
+fn the_way_to_repair_the_second_chip_can_be_followed_with_extra_functions() {
+    let mut c = Case::adding().nearly_staged();
+    c.device.borrow_mut().second_chip_dies = true;
+    let r = c.install(&WANT).unwrap();
+    assert_eq!(r["state"], "installed_incomplete");
+    let text = r["text"].as_str().unwrap();
+    assert!(text.ends_with("the other version and then this one again, first without extra functions, then with them"));
+
+    let device = c.device;
+    device.borrow_mut().second_chip_dies = false;
+    let want = Install { allow_same_or_older: true, allow_modified: true, ..WANT };
+    let install = |(_, file): Made| {
+        install(&mut Sim(device.clone()), Ok(&file), &want, false, &started(), &mut |_, _, _| {})
+            .map(|r| r["state"].clone())
+            .map_err(|e| e.code)
+    };
+    assert_eq!(install(made_up(CABLE, 109)), Ok(json!("installed")));
+    assert_eq!(install(extended()), Err("update_refused"));
+    assert_eq!(install(made_up(CABLE, 110)), Ok(json!("installed")));
+    assert_eq!(install(extended()), Ok(json!("installed")));
 }
 
 /// What ran before can be what a failed installation left. "Keeps its old firmware" would send the user away, and the
@@ -562,4 +859,131 @@ fn the_vendors_files_can_be_installed() {
             c.check("installed", "a whole update");
         }
     }
+}
+
+/// With the vendor's file and the real checksums: put in, used, taken out, put in again.
+#[test]
+fn the_extra_functions_can_be_installed_and_used() {
+    let Some(dir) = std::env::var_os("EIGHTBITDO4LINUX_FIRMWARE_DIR") else {
+        eprintln!("skipped: EIGHTBITDO4LINUX_FIRMWARE_DIR is not set");
+        return;
+    };
+    let files = files_in(&dir);
+    let file = vendors_1_10(&files);
+    let device = Rc::new(RefCell::new(Device::new(CABLE, file)));
+    let install = |functions: &[&'static modules::Module]| {
+        let file = UpdateFile::parse_with(file, functions).unwrap();
+        let r = install(&mut Sim(device.clone()), Ok(&file), &WANT, false, &started(), &mut |_, _, _| {}).unwrap();
+        assert_eq!(r["state"], "installed", "{r}");
+        let bus = &mut Sim(device.clone());
+        let node = bus.nodes().remove(0);
+        bus.open(&node).unwrap()
+    };
+    let runs = |t: &mut dyn Transport| crate::ops::firmware::compare(t).unwrap()["controller"]["result"].clone();
+    let limit = || device.borrow().limit();
+
+    let mut t = install(&[&SWITCH_OFF]);
+    assert_eq!((runs(&mut *t), limit()), (json!("extended"), 8999), "nothing is stored yet");
+    crate::ops::extra::switch_off_set(&mut *t, eightbitdo_proto::switch_off::SwitchOff::after(1)).unwrap();
+    assert_eq!(limit(), 599);
+    let mut t = install(&[]);
+    assert_eq!((runs(&mut *t), limit()), (json!("original"), 8999), "8BitDo's firmware does not look at it");
+    assert_eq!(crate::ops::extra::switch_off_get(&mut *t).unwrap_err().code, "no_function");
+    let mut t = install(&[&SWITCH_OFF]);
+    let time = crate::ops::extra::switch_off_get(&mut *t).unwrap();
+    assert_eq!((time, limit()), (json!({"minutes": 1, "stored": true}), 599), "it stayed there");
+    // Every set, with the checksums that it really has.
+    for functions in firmware::builds(CABLE, 110)
+        .iter()
+        .filter(|b| !b.has.older)
+        .map(|b| b.has.functions)
+        .filter(|f| **f != [&SWITCH_OFF])
+    {
+        assert_eq!(runs(&mut *install(functions)), if functions.is_empty() { "original" } else { "extended" });
+        assert_eq!(limit(), if functions.contains(&&SWITCH_OFF) { 599 } else { 8999 }, "{functions:?}");
+    }
+    // Outside of the two banks and that sector.
+    let (now, before) = (device.borrow(), Device::new(CABLE, file));
+    for range in [0..0x5000, 0x56000..SETTINGS, SETTINGS + 0x1000..0x80000] {
+        assert!(now.flash(range.clone()) == before.flash(range));
+    }
+}
+
+fn files_in(dir: &std::ffi::OsStr) -> Vec<Vec<u8>> {
+    let files = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path());
+    files.filter(|p| p.extension().is_some_and(|e| e == "dat")).map(|p| std::fs::read(p).unwrap()).collect()
+}
+
+fn vendors_1_10(files: &[Vec<u8>]) -> &[u8] {
+    let is_right = |f: UpdateFile| (f.target(), f.version()) == (CABLE, 110);
+    files.iter().find(|f| UpdateFile::parse(f).is_ok_and(is_right)).expect("controller 1.10")
+}
+
+/// The same from the real version 1 of the functions, if somebody has those images: recognised by what is in the flash,
+/// replaced without a flag, all settings kept, and the way back to the original.
+#[test]
+fn the_real_version_1_is_replaced_and_its_settings_stay() {
+    use crate::ops::{extra, firmware::compare};
+    let Some(dir) = std::env::var_os("EIGHTBITDO4LINUX_FIRMWARE_DIR") else {
+        eprintln!("skipped: EIGHTBITDO4LINUX_FIRMWARE_DIR is not set");
+        return;
+    };
+    let files = files_in(&dir);
+    let file = vendors_1_10(&files);
+    let old = std::path::Path::new(&dir).join("version-1");
+    let old = if old.is_dir() { files_in(old.as_os_str()) } else { vec![] };
+    for old in &old {
+        let device = Rc::new(RefCell::new(Device::new(CABLE, old)));
+        let open = || {
+            let bus = &mut Sim(device.clone());
+            let node = bus.nodes().remove(0);
+            bus.open(&node).unwrap()
+        };
+        let runs = compare(&mut *open()).unwrap()["controller"].clone();
+        assert!(runs["older"].as_array().is_some_and(|o| !o.is_empty()), "{runs}");
+        let has = |name: &str| runs["functions"].as_array().unwrap().contains(&json!(name));
+        if has("switch-off") {
+            extra::switch_off_set(&mut *open(), eightbitdo_proto::switch_off::SwitchOff::after(30)).unwrap();
+        }
+        if has("home-led") {
+            extra::home_led_set(&mut *open(), eightbitdo_proto::home_led::HomeLed::new(40)).unwrap();
+        }
+        if has("rings") {
+            let kind = eightbitdo_proto::rings::Kind::Comet;
+            let want = extra::RingsWant { kind, speed: None, brightness: None, color: None, color2: None };
+            extra::rings_set(&mut *open(), want, &mut None).unwrap();
+        }
+        let shown = || {
+            let d = device.borrow();
+            (d.limit(), d.home_led(), d.rings().map(<[u8]>::to_vec))
+        };
+        let before = shown();
+        let functions: Vec<_> = modules::ALL.into_iter().filter(|m| has(m.name)).collect();
+        for set in [&functions[..], &[]] {
+            let new = UpdateFile::parse_with(file, set).unwrap();
+            let want = Install { stock_led: Some(LedEffect::Custom), ..WANT };
+            let sim = &mut Sim(device.clone());
+            let r = install(sim, Ok(&new), &want, false, &started(), &mut |_, _, _| {}).unwrap();
+            assert_eq!(r["state"], "installed", "{r}");
+            let now = compare(&mut *open()).unwrap()["controller"].clone();
+            if set.is_empty() {
+                assert!(now["result"] == "original" && device.borrow().effect != 7, "{now}");
+                assert_eq!(shown(), (8999, 2000, None));
+                continue;
+            }
+            assert!(now["functions"] == runs["functions"] && now["older"] == json!([]), "{now}");
+            if has("rings") {
+                assert_eq!(device.borrow().effect, 4, "off for the installation");
+                device.borrow_mut().effect = 7;
+            }
+            assert_eq!(shown(), before);
+        }
+    }
+    eprintln!("{} images of version 1 were there and replaced", old.len());
+}
+
+fn started() -> Gate {
+    let gate = Gate::default();
+    assert!(gate.start());
+    gate
 }

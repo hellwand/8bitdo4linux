@@ -548,6 +548,9 @@ pub const LED_CHOICES: &[(LedEffect, &str, &str)] = &[
     (LedEffect::Off, "Off", "No lighting."),
 ];
 
+/// Title and hint for an effect that is not offered here. The controller only gets one from the extra function "ring light".
+pub const OTHER_EFFECT: (&str, &str) = ("Ring light", "Any other effect switches it off.");
+
 /// What "Steers" offers. "Off" is a real stored value too, but no choice: the switch covers it.
 pub const TARGET_CHOICES: &[(MotionTarget, &str)] =
     &[(MotionTarget::RightStick, "Right stick"), (MotionTarget::LeftStick, "Left stick")];
@@ -706,7 +709,7 @@ impl Lighting {
     }
 }
 
-/// The effect as the Lighting page shows it (codes it does not know appear as Off).
+/// The effect among those of [`LED_CHOICES`]; codes that are not in it appear as Off.
 pub fn shown_effect(led: Option<LedEffect>) -> LedEffect {
     led.filter(|l| LED_CHOICES.iter().any(|(e, _, _)| e == l)).unwrap_or(LedEffect::Off)
 }

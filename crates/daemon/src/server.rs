@@ -497,6 +497,7 @@ mod tests {
                 colour: None,
                 hidraw: "/dev/hidraw13".into(),
                 profiles: None,
+                extra_rev: 0,
                 calibration: None,
             })
             .collect();

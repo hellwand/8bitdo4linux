@@ -7,12 +7,16 @@ pub mod backup;
 pub mod commands;
 mod crc;
 pub mod dinput;
+pub mod extra;
 pub mod firmware;
 pub mod frame;
+pub mod home_led;
 pub mod kept;
 pub mod macros;
 pub mod plan;
 pub mod profile;
+pub mod rings;
+pub mod switch_off;
 pub mod ultimate2;
 pub mod update;
 

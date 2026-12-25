@@ -16,6 +16,10 @@ pub fn file(pid: u16, version: u16, seed: u32) -> Vec<u8> {
     let put = |at: usize, v: u32, image: &mut [u8]| image[at..at + 4].copy_from_slice(&v.to_le_bytes());
     let sum = |bytes: &[u8]| bytes.iter().map(|&b| u32::from(b)).sum::<u32>();
     noise(0..main, &mut image);
+    if pid == 0x6012 {
+        // What the extra functions replace: the empty places as in 1.10.
+        image[0x6000..0x8000].fill(0);
+    }
     image[2..4].copy_from_slice(&version.to_le_bytes());
     image[8..12].copy_from_slice(b"KNLT");
     image[12..14].copy_from_slice(&0x504u16.to_le_bytes()); // the size of the code for the RAM, in 16 bytes

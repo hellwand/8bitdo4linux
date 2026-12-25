@@ -156,6 +156,81 @@ dongle and, over the dongle, a controller [V]. We use channel 5 only: the dongle
   also check and install those, on the simulated device; without it these tests say "skipped" and pass.
 - There are no functions for the commands of the running firmware that enter the bootloader or write to an absolute address.
 
+## Extra functions (`update::modules`)
+
+For `firmware install --with`. `build` puts in `switch-off` in version 1, `home-led` and `rings` in version 2. All
+three were installed on one controller and work with the cable and over Bluetooth [V]. Over 2.4 GHz the switch-off time
+works too [V]; of the other two only version 1 was tried there. A function is a `Module`: the places in the running image of
+controller 1.10 that it changes, and its entry in the directory. `build` is one function without I/O: 8BitDo's file,
+known by its SHA-256, and a set of modules give a new file, always the same, whose SHA-256 has to be the known one of
+that set. `UpdateFile::parse_with` makes the packets of it and compares its checksums with the known ones.
+
+| address | bytes | |
+|---|---|---|
+| 0xB000 | 12, and 4 for each module | the directory: `8B4L-FW`, 0, layout 1, number of entries, 0, 0; then number, version and u16 address of each module |
+| 0xB040 | 80 | `switch-off`: its code and constants |
+| 0xF3D0 | 4 | `switch-off`: the call, in place of loading the counter and the limit 8999 |
+| 0xB100 | 256 | `home-led`: its code and constants |
+| 0xF736, 0xFBAC | 4 each | `home-led`: the calls, every 200 ms and before the controller switches off |
+| 0xC000 | 1044 | `rings`: its code and constants |
+| 0xD986, 0xFD92 | 4 each | `rings`: the calls, in the main loop and before each message to the second chip |
+| 0x1CA60 | 8 | CRC-32 and byte sum of the image |
+
+- The places at 0xB000, 0xB100 and 0xC000 are empty in the original. The numbers of the modules are 1, 2 and 8. Version,
+  headers and the second chip's image stay the same.
+- The directory is no proof. `firmware::builds` has the checksums of all blocks for the original and for every set of
+  modules, and `firmware::recognise` compares all of them. It also knows the six sets with version 1 of `home-led` or
+  `rings` (224 and 796 bytes in the same places). Records of version 1 are valid in version 2.
+- `home-led`, version 2: if the record reads as erased, the last brightness stays for 2 s, so that the LED does not
+  flash while a setting is saved. This needs a chip register that gives back what was written into it, which only the
+  controller can show; if it does not, the LED flashes as with version 1.
+- `rings`, version 2: the effect `sticks`; the comet changes the ring on the side where they are next to each other; and
+  less green in colors with more red than green. The record keeps the color that was chosen.
+
+### Their settings (`extra`, `switch_off`, `home_led`, `rings`)
+
+They are in the flash sector 0x78000, which 8BitDo's firmware does not use [V code]; it was empty on a controller [V].
+Each module has 32 bytes at 0x20 * (number - 1): a record, then 0xFF. The rest of the sector is 0xFF. Without a valid
+record a module does what the original does.
+
+| offset | size | `switch-off`, at 0x78000 |
+|---|---|---|
+| 0 | 4 | `OFF1` |
+| 4 | 2 | limit: minutes * 600 - 1, or 0xFFFF for never. The controller counts one step without a button every 100 ms while it is linked, and switches off above it; a limit below 599 is not valid |
+| 6 | 2 | the limit with all bits inverted |
+
+| offset | size | `home-led`, at 0x78020 |
+|---|---|---|
+| 0 | 4 | `HOME` |
+| 4 | 2 | brightness: percent * 20. 0 is dark while linked or on the cable; while searching or pairing it is at least 1 % |
+| 6 | 2 | the brightness with all bits inverted |
+
+| offset | size | `rings`, at 0x780E0 |
+|---|---|---|
+| 0 | 4 | `RNG1` |
+| 4 | 1 | effect: 1 rainbow, 2 comet, 3 sparks, 4 battery, 5 sticks (only version 2; version 1 sends nothing then) |
+| 5 | 1 | speed, 0 to 255. Means nothing for 4 and 5 |
+| 6 | 1 | brightness, 0 to 255 |
+| 7 | 1 | 0 |
+| 8 | 3 | first color: G, R, B |
+| 11 | 3 | second color: G, R, B |
+| 14 | 2 | the sum of the bytes 4 to 13, with all bits inverted |
+
+| function | wire | |
+|---|---|---|
+| `read` | `<5\|6> 05`, len 32, offset 0x78000 + place | channel 6 behind the dongle: on 5 the dongle would answer from its own flash |
+| `checksum` | `<5\|6> c3`, offset 0x46000, length 0x1000 | the whole sector; empty: CRC 0xBFFE, sum 0xFF000 [V, cable] |
+| `erase` | `04 01`, arg 0x0306, len 4096 | bank 3, slot 6 of the macro commands is 0x78000. It takes the records of all modules |
+| `write` | `03 01`, arg 0x0306, len = total = 32, CRC, offset = place, data | one record and 0xFF |
+
+The packets are constants, and only the place (one of three) and the record are filled in: slot 5 would be the pairings
+and slot 7 the controller's own address, and the firmware checks nothing. The builders for macros still refuse slot 6.
+
+`rings` draws only while the second chip has the lighting effect 7 (`40 00 07`, read with `41`), in which that chip
+draws nothing itself [V].
+The second chip keeps the effect over power-off, and each `40` writes a page of its flash, also with the same value. So
+it is sent only if `41` says another one. The star button leads from 7 to 2.
+
 ## Repairing a controller from its bootloader
 
 For `firmware recover`, module `update::boot`. **Not tried on a device yet**, but for `product`, `leave` and the reading, which a

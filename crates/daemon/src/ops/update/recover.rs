@@ -349,7 +349,8 @@ fn leave(bus: &mut dyn Bus, f: Found, gate: &Gate, sink: &mut Sink) -> End {
     let is = firmware_string(version);
     match come_back(bus, (CONTROLLER, version), &node, sink) {
         Some(b) if b.running == before && b.chip => {
-            end("left", format!("the controller has left its bootloader and runs 8BitDo's firmware {is}"))
+            let text = format!("the controller has left its bootloader and runs 8BitDo's firmware {is}{}", dark(&b));
+            end("left", text)
         }
         Some(b) if b.running == before => end(
             "left_incomplete",

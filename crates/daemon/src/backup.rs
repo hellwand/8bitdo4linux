@@ -9,7 +9,8 @@ use std::time::SystemTime;
 use clap::Args;
 use eightbitdo_proto::backup::{Backup, Restore, Store, quoted};
 use eightbitdo_proto::kept::{Kept, Reading, any_endless};
-use eightbitdo_proto::profile::STOP_ENDLESS;
+use eightbitdo_proto::profile::{LedEffect, STOP_ENDLESS};
+use eightbitdo_proto::rings;
 use nix::errno::Errno;
 use nix::fcntl::{AT_FDCWD, RenameFlags, renameat2};
 
@@ -115,6 +116,10 @@ fn active_text(active: Option<usize>) -> String {
     active.map_or_else(|| "none".into(), |n| format!("slot {n}"))
 }
 
+fn led_text(led: LedEffect) -> String {
+    if led == rings::EFFECT { "ring light".into() } else { format!("{led:?}") }
+}
+
 /// Says which macros a backup lacks, and why.
 fn warn_missing(b: &Backup) {
     for (slot, name) in b.missing() {
@@ -139,7 +144,10 @@ pub fn backup(socket: &Path, a: BackupArgs) -> Result<(), String> {
     for (n, s) in b.slots.iter().enumerate() {
         println!("  slot {n}: {}", describe(s.as_ref()));
     }
-    println!("  active: {}   LED effect: {:?}", active_text(b.active), b.led);
+    println!("  active: {}   LED effect: {}", active_text(b.active), led_text(b.led));
+    if let LedEffect::Other(_) = b.led {
+        println!("  the ring light is not in the file: restoring it sets the LED effect to Off");
+    }
     println!("not in the file: pairings, calibration, and the profiles for the other position of the switch");
     warn_missing(&b);
     Ok(())
@@ -263,7 +271,7 @@ fn show(now: &Backup, file: &Backup, plan: &Restore) {
         need_24g |= !plan.lost[n].is_empty() || !out_of_reach.is_empty();
     }
     println!("  active: {}", change_text(active_text(now.active), active_text(file.active)));
-    println!("  LED effect: {}", change_text(format!("{:?}", now.led), format!("{:?}", file.led)));
+    println!("  LED effect: {}", change_text(led_text(now.led), led_text(file.led)));
     if need_24g {
         println!("{NEED_24G}");
     }

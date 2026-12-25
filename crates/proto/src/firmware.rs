@@ -11,6 +11,7 @@
 
 use crate::commands::{Ack, CH_DONGLE, Request};
 use crate::frame::{Header, REPORT_LEN, build_out};
+use crate::update::modules::{self, Contents};
 
 /// Channel of the controller behind the dongle. Its replies carry [`CH_DONGLE`]. [V]
 const CH_BEHIND_DONGLE: u8 = 0x06;
@@ -68,10 +69,13 @@ impl Target {
 }
 
 pub(crate) fn request(target: Target, header: Header, data: &[u8]) -> Request {
-    let cmd = header.cmd;
-    let report = build_out(Header { channel: target.channel(), ..header }, data);
+    from_report(build_out(Header { channel: target.channel(), ..header }, data))
+}
+
+/// A packet of the channels 5 and 6.
+pub(crate) fn from_report(report: [u8; REPORT_LEN]) -> Request {
     // The reply has the command where the request has the (unused) argument; the rest is in the same place.
-    let mut header = [cmd; 14];
+    let mut header = [report[2]; 14];
     header[1] = 0;
     header[2..].copy_from_slice(&report[6..18]);
     Request::new(report, Ack::Flash { header })
@@ -141,6 +145,36 @@ pub fn original(target: Target, version: u16) -> Option<Vec<Block>> {
         blocks.push(Block { address: end, len: target.end() - end, sums: EMPTY_REST });
     }
     Some(blocks)
+}
+
+/// A firmware that we know by its checksums: 8BitDo's, or 8BitDo's with extra functions of this project in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Build {
+    pub has: Contents,
+    pub blocks: Vec<Block>,
+}
+
+/// All that we know of `version`, the original first. Empty for a version we have no values of.
+pub fn builds(target: Target, version: u16) -> Vec<Build> {
+    let Some(blocks) = original(target, version) else { return Vec::new() };
+    let ours = target != Target::Dongle && version == modules::VERSION;
+    let older = modules::OLDER_BUILDS.iter().map(|p| (p, true));
+    let with = modules::BUILDS.iter().map(|p| (p, false)).chain(older).filter(|_| ours).map(|(p, older)| {
+        let sums = |b: &Block| p.blocks.iter().find(|(at, _)| *at == b.address).map_or(b.sums, |(_, sums)| *sums);
+        Build {
+            has: Contents { functions: p.functions, older },
+            blocks: blocks.iter().map(|b| Block { sums: sums(b), ..*b }).collect(),
+        }
+    });
+    let with: Vec<_> = with.collect();
+    [vec![Build { has: Contents::default(), blocks }], with].concat()
+}
+
+/// The extra functions of the firmware whose blocks have these checksums, none for the original. `None`: we do not know
+/// it. Only this tells what runs: a marker in the image says nothing about the rest of it.
+pub fn recognise(target: Target, version: u16, sums: &[(u16, u32)]) -> Option<Contents> {
+    let known = builds(target, version).into_iter().find(|b| b.blocks.iter().map(|b| b.sums).eq(sums.iter().copied()));
+    known.map(|b| b.has)
 }
 
 /// 0x800 bytes of erased flash (0xFF).
@@ -348,6 +382,31 @@ mod tests {
         let rest = original(Target::ControllerOnCable, 110).unwrap()[36];
         assert_eq!((rest.address, rest.len), (0x28800, 0x800));
         assert_eq!(rest.sums, (crc16_modbus(&[0xFF; 0x800]), 0x800 * 0xFF));
+    }
+
+    /// The functions are only offered for a firmware that has them completely: one other block, also one that no function
+    /// changes, is enough for "not known".
+    #[test]
+    fn only_all_blocks_together_are_a_known_firmware() {
+        let all = builds(Target::ControllerOverDongle, 110);
+        assert_eq!(all.len(), 14, "the original, every set of three functions, and the older versions");
+        for build in &all {
+            let sums: Vec<_> = build.blocks.iter().map(|b| b.sums).collect();
+            assert_eq!(recognise(Target::ControllerOnCable, 110, &sums), Some(build.has));
+            assert_eq!(recognise(Target::ControllerOnCable, 109, &sums), None);
+            assert_eq!(recognise(Target::ControllerOnCable, 110, &sums[..36]), None, "not all of it was read");
+            for i in 0..sums.len() {
+                for other in [(sums[i].0 ^ 1, sums[i].1), (sums[i].0, sums[i].1 + 1)] {
+                    let mut bad = sums.clone();
+                    bad[i] = other;
+                    assert_eq!(recognise(Target::ControllerOnCable, 110, &bad), None, "block {i}");
+                }
+            }
+        }
+        // Half of a function: some blocks from the one, some from the other.
+        let mut half: Vec<_> = all[0].blocks.iter().map(|b| b.sums).collect();
+        half[6] = all[1].blocks[6].sums;
+        assert_eq!(recognise(Target::ControllerOnCable, 110, &half), None);
     }
 
     /// Values of one device for the other would call every original modified.

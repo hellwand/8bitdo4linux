@@ -37,6 +37,8 @@ pub struct DeviceState {
     pub hidraw: String,
     /// Null until a profile operation has read the controller's configuration.
     pub profiles: Option<ProfilesSummary>,
+    /// Counts the commands that may have changed a setting of an extra function, also those that failed.
+    pub extra_rev: u32,
     /// Open calibration session, else null.
     pub calibration: Option<CalibrationState>,
 }

@@ -2,7 +2,9 @@
 //! reply parsers, GTK-free. Slots are 0-based on the wire; the UI shows them as 1..3.
 
 use eightbitdo_proto::macros::{MacroFile, MacroStep, MacroUpload};
-use eightbitdo_proto::profile::{GamepadMode, LedEffect, MacroBindings, Marker, Name, Slot};
+use eightbitdo_proto::profile::{Colour, GamepadMode, LedEffect, MacroBindings, Marker, Name, Slot};
+use eightbitdo_proto::rings::{Kind, Percent, Rings};
+use eightbitdo_proto::update::modules::Module;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -241,12 +243,20 @@ pub struct FirmwarePart {
     /// Only after [`firmware_compare`].
     #[serde(default)]
     pub result: Option<Comparison>,
+    /// The names of the extra functions in it, for [`Comparison::Extended`].
+    #[serde(default)]
+    pub functions: Vec<String>,
+    /// Those of them that are there in an older version than the one that can be installed.
+    #[serde(default)]
+    pub older: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Comparison {
     Original,
+    /// The original with extra functions of this project.
+    Extended,
     Modified,
     /// Nothing to compare this version with.
     Unknown,
@@ -258,11 +268,18 @@ pub fn parse_firmware(v: &Value) -> Result<Firmware, String> {
     Firmware::deserialize(v).map_err(|e| format!("unexpected firmware reply: {e}"))
 }
 
-/// Checks whether `file` can be installed and, with `confirm`, installs it. The flags are the user's own words for it:
+/// Checks whether `file` can be installed and, with `confirm`, installs it. The daemon puts `functions` into it. The flags are the user's own words for it:
 /// also the same or an older version, also in place of a firmware that is not 8BitDo's.
-pub fn firmware_install(file: &[u8], confirm: bool, same_or_older: bool, modified: bool) -> Args {
+pub fn firmware_install(
+    file: &[u8],
+    functions: &[&Module],
+    confirm: bool,
+    same_or_older: bool,
+    modified: bool,
+) -> Args {
     let hex = file.iter().fold(String::with_capacity(2 * file.len()), |s, b| s + &format!("{b:02x}"));
     let mut a = vec!["firmware".to_owned(), "install".to_owned(), hex];
+    a.extend(functions.iter().flat_map(|m| ["--with".to_owned(), m.name.to_owned()]));
     let flags = [(confirm, "--confirm"), (same_or_older, "--allow-same-or-older"), (modified, "--allow-modified")];
     a.extend(flags.iter().filter(|f| f.0).map(|f| f.1.to_owned()));
     a
@@ -294,6 +311,95 @@ pub struct Check {
 
 pub fn parse_install(v: &Value) -> Result<InstallReply, String> {
     InstallReply::deserialize(v).map_err(|e| format!("unexpected reply to firmware install: {e}"))
+}
+
+/// Only with the extra function for it; it is not in the profiles.
+pub fn switch_off_get() -> Args {
+    args(["settings", "switch-off", "get"])
+}
+
+/// `Some(None)`: never. `None`: the standard, with nothing stored.
+pub fn switch_off_set(minutes: Option<Option<u16>>) -> Args {
+    match minutes {
+        Some(m) => args(["settings", "switch-off", "set", &m.map_or_else(|| "never".to_owned(), |m| m.to_string())]),
+        None => args(["settings", "switch-off", "default"]),
+    }
+}
+
+/// The reply to both.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct SwitchOffTime {
+    /// `None`: never. It has to be there, or an odd answer would be taken for that.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub minutes: Option<u16>,
+}
+
+pub fn parse_switch_off(v: &Value) -> Result<SwitchOffTime, String> {
+    SwitchOffTime::deserialize(v).map_err(|e| format!("unexpected reply about the switch-off time: {e}"))
+}
+
+/// Only with the extra function for it, like [`rings_get`]; neither is in the profiles.
+pub fn home_led_get() -> Args {
+    args(["settings", "home-led", "get"])
+}
+
+/// 100 is the standard, with nothing stored.
+pub fn home_led_set(percent: u8) -> Args {
+    match percent {
+        100 => args(["settings", "home-led", "default"]),
+        p => args(["settings", "home-led", "set", &p.to_string()]),
+    }
+}
+
+/// The reply to both: the brightness in percent.
+pub fn parse_home_led(v: &Value) -> Result<u8, String> {
+    let percent = v.get("percent").and_then(Value::as_u64).filter(|p| *p <= 100);
+    percent.map(|p| p as u8).ok_or_else(|| format!("unexpected reply about the Home LED: {v}"))
+}
+
+pub fn rings_get() -> Args {
+    args(["settings", "rings", "get"])
+}
+
+/// Stores it and switches it on.
+pub fn rings_set(r: &Rings) -> Args {
+    let (speed, brightness) = (r.speed.get().to_string(), r.brightness.get().to_string());
+    let (color, color2) = (format!("{:06x}", r.color.0), format!("{:06x}", r.color2.0));
+    let mut a = args(["settings", "rings", "set", r.kind.name(), "--speed", &speed, "--brightness", &brightness]);
+    a.extend(args(["--color", &color, "--color2", &color2]));
+    a
+}
+
+/// Brings back an effect of the controller itself. What is stored stays.
+pub fn rings_off() -> Args {
+    args(["settings", "rings", "off"])
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RingLight {
+    /// `None` if nothing is stored, and in the reply to [`rings_off`].
+    pub rings: Option<Rings>,
+    /// The lighting effect of the controller. The ring light shows only with [`eightbitdo_proto::rings::EFFECT`].
+    pub led: LedEffect,
+    /// What can be set; only from [`rings_get`].
+    pub effects: Vec<Kind>,
+}
+
+/// The reply to [`rings_get`], [`rings_set`] and [`rings_off`].
+pub fn parse_rings(v: &Value) -> Result<RingLight, String> {
+    let bad = || format!("unexpected reply about the ring light: {v}");
+    let percent = |k: &str| v[k].as_u64().and_then(|p| Percent::new(u8::try_from(p).ok()?));
+    let colour = |k: &str| u32::from_str_radix(v[k].as_str()?, 16).ok().filter(|c| *c <= 0xFF_FFFF).map(Colour);
+    let stored = || {
+        let kind = Kind::by_name(v["effect"].as_str()?)?;
+        let (speed, brightness) = (percent("speed")?, percent("brightness")?);
+        Some(Rings { kind, speed, brightness, color: colour("color")?, color2: colour("color2")? })
+    };
+    let rings = if v["stored"] == true { Some(stored().ok_or_else(bad)?) } else { None };
+    let led = v.get("led").and_then(|l| LedEffect::deserialize(l).ok()).ok_or_else(bad)?;
+    // A newer daemon may know others.
+    let names = v["effects"].as_array().into_iter().flatten().filter_map(Value::as_str);
+    Ok(RingLight { rings, led, effects: names.filter_map(Kind::by_name).collect() })
 }
 
 /// The optional `--device <id>` pair. The contract omits where it goes; assumption: appended.
@@ -416,6 +522,7 @@ mod tests {
     use super::*;
     use eightbitdo_proto::macros::MacroFile;
     use eightbitdo_proto::profile::{Config, Output};
+    use eightbitdo_proto::update::modules::SWITCH_OFF;
 
     fn fixture() -> Config {
         Config::from_slice(include_bytes!("../../proto/tests/fixtures/img_17_R_972.bin")).unwrap()
@@ -476,6 +583,7 @@ mod tests {
         assert_eq!(parse_firmware(&json!({"controller": {}, "dongle": null})).unwrap().dongle, None);
         for (name, result) in [
             ("original", Comparison::Original),
+            ("extended", Comparison::Extended),
             ("modified", Comparison::Modified),
             ("unknown", Comparison::Unknown),
             ("failed", Comparison::Failed),
@@ -491,14 +599,49 @@ mod tests {
     /// Why: without a flag the daemon only checks or refuses, so each has to be there exactly when it is meant.
     #[test]
     fn install_asks_only_for_what_was_confirmed() {
-        assert_eq!(firmware_install(&[0, 0xAB], false, false, false), ["firmware", "install", "00ab"]);
-        assert_eq!(firmware_install(&[], true, false, false)[2..], ["", "--confirm"]);
-        assert_eq!(firmware_install(&[], true, true, false)[3..], ["--confirm", "--allow-same-or-older"]);
-        assert_eq!(firmware_install(&[], false, false, true)[3..], ["--allow-modified"]);
+        assert_eq!(firmware_install(&[0, 0xAB], &[], false, false, false), ["firmware", "install", "00ab"]);
+        assert_eq!(firmware_install(&[], &[], true, false, false)[2..], ["", "--confirm"]);
+        assert_eq!(firmware_install(&[], &[], true, true, false)[3..], ["--confirm", "--allow-same-or-older"]);
+        assert_eq!(firmware_install(&[], &[], false, false, true)[3..], ["--allow-modified"]);
+        let with = firmware_install(&[], &[&SWITCH_OFF], true, false, false);
+        assert_eq!(with[3..], ["--with", "switch-off", "--confirm"]);
         let r =
             parse_install(&json!({"state": "checked", "text": "x", "checks": [{"check":"file","ok":true,"text":""}]}));
         assert!(!r.unwrap().ready, "not said means no");
         assert!(parse_install(&json!({"ready": true})).is_err());
+    }
+
+    /// Why: "never" is `null`, and an answer without the value must not look like it.
+    #[test]
+    fn the_switch_off_time_is_asked_set_and_read() {
+        assert_eq!(switch_off_set(Some(Some(30)))[1..], ["switch-off", "set", "30"]);
+        assert_eq!(switch_off_set(Some(None))[1..], ["switch-off", "set", "never"]);
+        assert_eq!(switch_off_set(None)[1..], ["switch-off", "default"]);
+        let minutes = |v| parse_switch_off(&v).map(|t| t.minutes);
+        assert_eq!(minutes(json!({"minutes": 30, "stored": true})), Ok(Some(30)));
+        assert_eq!(minutes(json!({"minutes": null, "stored": true})), Ok(None));
+        assert!(minutes(json!({"stored": true})).is_err());
+    }
+
+    #[test]
+    fn the_extra_lights_are_asked_set_and_read() {
+        assert_eq!(home_led_set(0)[1..], ["home-led", "set", "0"]);
+        assert_eq!(home_led_set(100)[1..], ["home-led", "default"]);
+        assert_eq!(parse_home_led(&json!({"percent": 40, "stored": true})), Ok(40));
+        assert!(parse_home_led(&json!({"percent": 101})).is_err() && parse_home_led(&json!({})).is_err());
+
+        let comet = Rings::standard(Kind::Comet);
+        let words = "rings set comet --speed 20 --brightness 100 --color ff6000 --color2 000010";
+        assert_eq!(rings_set(&comet)[1..].join(" "), words);
+        let mut v = json!({"on": true, "stored": true, "effect": "comet", "speed": 20, "brightness": 100,
+            "color": "ff6000", "color2": "000010", "led": {"Other": 7}, "effects": ["rainbow", "comet", "a later one"]});
+        let effects = vec![Kind::Rainbow, Kind::Comet];
+        assert_eq!(parse_rings(&v), Ok(RingLight { rings: Some(comet), led: LedEffect::Other(7), effects }));
+        // Shown as another one, the next click would overwrite it.
+        v["effect"] = json!("a later one");
+        assert!(parse_rings(&v).is_err());
+        let off = parse_rings(&json!({"on": false, "led": "Dynamic"})).unwrap();
+        assert_eq!((off.rings, off.led), (None, LedEffect::Dynamic));
     }
 
     #[test]

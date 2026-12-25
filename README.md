@@ -115,6 +115,9 @@ Everyone else gets one `access_denied` error line.
 8bitdo4linux settings set 0 '{"hotwheel":{"speed":9}}' --live        # use it at once, save it 5 s after the last such change
 8bitdo4linux settings set 0 '{"hotwheel":{"speed":9}}' --no-commit   # use it until power-off; `settings commit` saves it
 8bitdo4linux settings led get|dynamic|hotwheel|custom|off
+8bitdo4linux settings switch-off get|set 30|set never|default   # when the controller switches itself off; needs an extra function, see "Extra functions"
+8bitdo4linux settings home-led get|set 40|default   # brightness of the Home LED in percent; needs an extra function, see "Extra functions"
+8bitdo4linux settings rings get|set comet --speed 20 --color ff6000|off   # effects for the stick rings; needs an extra function, see "Extra functions"
 8bitdo4linux macro upload 0 1 jump P1 jump.ini   # slot index name trigger file; `macro read 0 1`
 8bitdo4linux macro delete 0 1     # slot index
 8bitdo4linux rumble test 128 128 500   # left, right (0-255), ms
@@ -124,6 +127,7 @@ Everyone else gets one `access_denied` error line.
 8bitdo4linux firmware --compare    # is it 8BitDo's original firmware? (only reads; see "Firmware")
 8bitdo4linux firmware install file.dat              # checks whether this 8BitDo firmware could be installed, changes nothing
 8bitdo4linux firmware install file.dat --confirm    # installs it, see "Installing firmware"
+8bitdo4linux firmware install file.dat --with switch-off   # the same with an extra function of ours in it (--with can be repeated); see "Extra functions"
 8bitdo4linux firmware recover [file.dat] [--confirm]   # for a controller that does not start any more, see "Repairing a controller"
 8bitdo4linux reset [--yes]         # all profiles, macros, motion and lighting; NOT the stick calibration
 8bitdo4linux backup all.json       # all profiles with their macros, the active one and the LED effect; never replaces a file
@@ -143,15 +147,16 @@ session: the controller may stay in calibration mode until saved or power-cycled
 cable and the 2.4 GHz dongle. Alternative on the controller itself: hold LB+RB+View+Menu for 8 s
 (the status LED blinks), rotate the sticks, press the triggers, press the combo again briefly.
 
-`reset` returns slots, macros, motion and lighting to the never-written state of a new controller
-(details in docs/profile-protocol.md); it uses only normal profile writes, never the firmware's
-factory commands.
+`reset` returns slots, macros, motion and lighting to the never-written state of a new controller (details in
+docs/profile-protocol.md); it uses only normal profile writes, never the firmware's factory commands. The settings of
+["Extra functions"](#extra-functions) stay: `settings switch-off default` and `settings home-led default` remove theirs,
+and the lighting effect that `reset` sets ends the ring light.
 
 ## Backup
 
-`backup` and `restore`, or "Backup" on the page Maintenance in the app, save and restore all three profiles with
-their macros, which of them is active, and the lighting effect. The file ([docs/backup-file.md](docs/backup-file.md))
-is the same for both. It has no pairings, no calibration, no serial numbers or addresses.
+`backup` and `restore`, or "Backup" on the page Maintenance in the app, save and restore all three profiles with their
+macros, which of them is active, and the lighting effect. The file ([docs/backup-file.md](docs/backup-file.md)) is the
+same for both. It has no pairings, no calibration, no settings of extra functions, no serial numbers or addresses.
 
 - The controller has separate profiles for 2.4 GHz (also used with the cable) and Bluetooth. A backup has those of the
   position its switch is in: make one for each. Restoring one over the profiles of the other position is possible;
@@ -189,8 +194,8 @@ other file is refused. The command does not download anything; the desktop app d
 - Dongle: plug it in and leave the controller switched off.
 - Make a backup of your profiles, save settings that you are only trying, and close other programs that talk to the controller,
   like Steam or 8BitDo's page. The computer must not go to sleep.
-- The same or an older version needs `--allow-same-or-older`. If the installed firmware is not a known original,
-  `--allow-modified` is needed.
+- The same or an older version needs `--allow-same-or-older`. If the installed firmware is not a known original
+  (or one with [extra functions](#extra-functions)), `--allow-modified` is needed.
 
 The new firmware goes into a free part of the memory while the old one runs, and is read back completely. Until then
 Ctrl-C, a pulled cable or a crash leave the old firmware as it is, and the next try goes on from there. When
@@ -202,6 +207,75 @@ with `firmware --compare`.
 If the controller does not start any more after that, see the next part. For the dongle no such way is known.
 
 If the message says that the firmware is damaged, do not switch the device off, and install the file again at once.
+
+### Extra functions
+
+With an extra function the controller does not run 8BitDo's firmware any more, but 8BitDo's with small changes of this
+project in it. Install it only if you accept that risk: if the controller does not start with it, the way back is
+["Repairing a controller"](#repairing-a-controller), and that was not tried on a controller yet.
+
+All three were installed on one controller and work with the cable and over Bluetooth. Over 2.4 GHz the switch-off time
+works too; of `home-led` and `rings` only the older version 1 was tried there.
+
+| `--with` | version | what it adds |
+|---|---|---|
+| `switch-off` | 1 | the time after which the controller switches itself off: 1 to 109 minutes, or never. 8BitDo's firmware: always 15 |
+| `home-led` | 2 | the brightness of the Home LED, 0 to 100 % |
+| `rings` | 2 | effects for the lights around the sticks: `rainbow`, `comet`, `sparks` (each button starts a wave), `battery` (a ring as full as the battery), `sticks` (each side shows where its stick is, or else its trigger or buttons) |
+
+    8bitdo4linux firmware install controller-1.10.dat --with switch-off --with home-led             # checks, changes nothing
+    8bitdo4linux firmware install controller-1.10.dat --with switch-off --with home-led --confirm   # installs it
+    8bitdo4linux settings switch-off set 30                      # from then on without installing anything
+    8bitdo4linux settings home-led set 40
+    8bitdo4linux settings rings set comet --speed 20 --brightness 100 --color ff6000 --color2 000010   # with `rings`
+    8bitdo4linux settings rings off
+
+- You need 8BitDo's own file of controller 1.10, and the controller has to run 1.10 already. The change is made on your
+  computer, and the result is always the same: one of seven known files, for each combination one. Everything under
+  "Installing firmware" holds here too.
+- What you do not name with `--with` is taken out. To take all out, install the same file without `--with`.
+- `firmware --compare` then says "8BitDo's 1.10 with extra functions: switch-off time, Home LED". 8BitDo's software only
+  sees 1.10, and replaces the functions when it installs a firmware.
+- A function that is there in version 1 is called "older version" and goes on working. To get version 2, install the
+  same functions again; no other flag is needed, and their settings stay.
+- The settings are for the controller: for all profiles, 2.4 GHz and Bluetooth. They are set over the cable or the
+  dongle, not over Bluetooth. Until you set one, and after `default`, it is as with 8BitDo's firmware.
+- They are not in a backup, and `reset` does not remove them. They also stay when 8BitDo's firmware is installed, which
+  does not look at them, and count again when the function is installed again.
+- All are in one place in the controller that can only be erased as a whole. To change one, all are read, erased,
+  written again and read back. If that fails, the message says which value counts now and how to set again what is lost.
+  If there is something in that place that this tool did not write, nothing is written.
+- If the power goes in the middle of such a write, half a setting can stay there, and then no setting of any extra
+  function can be changed. `8bitdo4linux settings extra repair` shows what is still whole, and with `--confirm` it keeps
+  that and erases the rest.
+- While they are saved, the switch-off time is 15 minutes for a moment. So over the dongle, a controller that was not
+  used for longer than that switches off just then, and all of these settings are lost until you set them again. Press a
+  button right before you change one, or use the cable, with which the controller stays on.
+- `firmware recover` knows only 8BitDo's own firmware. It calls one with extra functions "not a known original", and
+  replaces it.
+
+Switch-off time: a new one counts at once, so a controller that was not used for longer than that switches off. "Never"
+still ends with an empty battery, with Home, and when the link is lost. With the cable the controller stays on anyway.
+
+Home LED: 0 is dark while the controller is connected. While it searches or pairs, the LED always has at least 1 %.
+
+Ring light:
+
+- Speed and brightness are 0 to 100, colors are RRGGBB. What you leave out stays, or is the standard of the effect if
+  another one was stored. `rainbow` has its own colors.
+- `sticks` needs version 2 of the function. The speed means nothing for it and for `battery`.
+- Version 2 sends less green in colors with more red than green, because orange looked yellowish on the controller. The
+  stored color stays the one that you chose.
+- For this the chip that draws the lights is set to an effect in which it draws nothing itself. It replaces the lighting
+  effect of the controller until `settings rings off`, `settings led` or the star button on the controller.
+- `settings rings off` brings back the effect from before, or "Dynamic" if the daemon was restarted since then.
+- An installation switches the ring light off first, and you switch it on again if the function is still there. While
+  an installed firmware waits for the restart of the controller, the ring light cannot be switched on.
+- If the function is taken out while the ring light is on, by 8BitDo's software or by `firmware recover`, the rings stay
+  dark. They are not broken: `settings rings off` or the star button brings them back.
+- A backup has a ring light that is on as the lighting effect "Off". Restoring any backup switches the ring light off.
+- This function runs all the time. If it ever froze the controller, holding Home for about 12 seconds should switch it
+  off. Try it on the cable first.
 
 ### Repairing a controller
 
@@ -225,6 +299,8 @@ Until then do not start the controller without LB and RB: a damaged one may look
 - If only the sticks, the triggers and the lights do not work, or if the controller still does not start with the version
   that it had, install the *other* version first and then the one that you want. Their chip is only written if the version
   changes.
+- If only the lights around the sticks stay dark and the controller had the extra function `rings`, press the star button
+  or use `8bitdo4linux settings rings off`.
 - A dongle has the same USB id there. The command recognizes it and changes nothing in it.
 
 ## Desktop app
@@ -303,6 +379,20 @@ installed version for one that is the same or older. **It was not tried on a rea
 `support.8bitdo.com`, only after you press "Install", and uses it only if it is exactly the known one. Cancelling or
 closing the window keeps the old firmware until the installation begins; from then on the window stays open until the result is
 there.
+
+"Extra functions" on the same page puts changes of this project into 8BitDo's firmware 1.10. Read ["Extra
+functions"](#extra-functions) first. Press "Compare" in that group, turn on what you want and press "Install". Turning
+all off and installing again brings back 8BitDo's original. With an older version of a function in the controller,
+"Install" puts the newer one in.
+
+If the controller has them, "Ring light" and "Home LED" are on the page Lighting of every profile. They are for all
+profiles, and unlike the rest of that page they are not saved by themselves: nothing is sent before you press "Save" or
+"Switch On". "Switch Off" brings back the lighting effect from before, and choosing one of 8BitDo's effects on that page
+switches the ring light off too.
+
+If the controller has the switch-off time, the page Maintenance shows "Switch off after": 5 to 90 minutes or never, saved as soon as you choose it. Any other
+time from 1 to 109 minutes can be set on the command line; the page shows it when you open it again. Over the dongle the
+app asks you to press a button first if the controller could switch off while the time is saved.
 
 8BitDo's own page <https://web.8bitdo.com> can update on Linux too: open it in a Chromium-based browser and connect the controller with the cable. Use it for the
 firmware only. We tried this once with the Ultimate 2 Wireless.

@@ -26,6 +26,13 @@
 //! MOCK_NO_FIRMWARE=1 does not know `firmware` (a daemon up to 0.3.0). Otherwise the comparison takes a second and
 //! finds the original.
 //! For tests only: `["mock","firmware","modified"]` is the result for the controller from then on,
+//! `"extended"` is the firmware with the extra function for the switch-off time, or with those that are named behind it;
+//! `"older"` instead has the ones that have one in an older version. `firmware install --with` puts them in, and one without
+//! it takes them out. Only then `settings switch-off`, `home-led` and `rings` work.
+//! `["mock","lights","lose"]` lets the next change of the Home LED or the ring light fail with nothing stored, `"foreign"`
+//! has something else in their places, until `""`.
+//! `["mock","switch-off","lose"]` lets the next change of the time fail with the standard left, `"foreign"` has something
+//! else in its place, `"fail"` lets the next reading fail.
 //! `["mock","version","unknown"]` has no version of the controller, except in the comparison, until `["mock","version","known"]`,
 //! `["mock","version","1.09"]` has that one installed, `["mock","version","dongle","1.04"]` the dongle.
 //! `firmware install` takes any file that has the header of a firmware file, and wants the controller on the cable
@@ -33,8 +40,10 @@
 //! bringing it back while it copies to the dongle, stops it, as do `firmware cancel` and a client that is gone.
 //! `["mock","update","<state>"]` lets the next one end like that (`installed` if not set; the states are in
 //! docs/socket-protocol.md), `["mock","update","die"]` ends the mock after the install command,
+//! `["mock","update","quick"]` installs, and the controller is back before anybody saw it go,
 //! `["mock","early"]` answers the next `firmware cancel` as if it had come before the `firmware install` it is for,
 //! `["mock","installs"]` returns how often an install command was given.
+//! `["mock","ring-light"]` switches the ring light on, as the command line does it with the extra function,
 //! `["mock","cable"]` has it on the cable, `["mock","break","n"]` lets n more macro commands through, then one fails; an upload
 //! then leaves the macro incomplete. `["mock","input","<input event JSON>"]` streams that instead of the synthetic input,
 //! `["mock","watching"]` returns how many clients get the input,
@@ -55,8 +64,9 @@
 use eightbitdo_proto::macros::{MAX_STEPS, MacroUpload};
 use eightbitdo_proto::plan::{self, Diff};
 use eightbitdo_proto::profile::{
-    Button, ButtonMap, Config, GamepadMode, LedEffect, MACROS_PER_SLOT, Marker, Name, Output, SLOT_COUNT, Slot,
+    Button, ButtonMap, Colour, Config, GamepadMode, LedEffect, MACROS_PER_SLOT, Marker, Name, Output, SLOT_COUNT, Slot,
 };
+use eightbitdo_proto::rings::{EFFECT, Kind, Percent, Rings};
 use eightbitdo_proto::update::RESCUE;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -112,6 +122,21 @@ pub struct Mock {
     pub refused: u64,
     /// Set by `mock firmware`.
     pub compared: String,
+    /// Extra functions in it, and whether those with an older version are there in that one.
+    pub functions: Vec<String>,
+    pub older: bool,
+    /// Counts the commands that may have changed a setting of them.
+    pub extra_rev: u64,
+    pub home_led: Option<u8>,
+    pub rings: Option<Rings>,
+    /// The effect before the ring light.
+    pub led_before: LedEffect,
+    /// Set by `mock lights`.
+    pub lights_fault: String,
+    /// The switch-off time: `None` if none is stored, `Some(null)` for never.
+    pub switch_off: Option<Value>,
+    /// Set by `mock switch-off`.
+    pub switch_off_fault: String,
     /// Set by `mock version` and by an update: of the controller and of the dongle.
     pub versions: [String; 2],
     pub version_known: bool,
@@ -213,6 +238,15 @@ impl Mock {
             dinput: std::env::var_os("MOCK_DINPUT").is_some(),
             refused: 0,
             compared: "original".into(),
+            functions: vec![],
+            older: false,
+            home_led: None,
+            extra_rev: 0,
+            rings: None,
+            led_before: LedEffect::Dynamic,
+            lights_fault: String::new(),
+            switch_off: None,
+            switch_off_fault: String::new(),
             versions: ["1.10".into(), "1.06".into()],
             version_known: true,
             update: Update::Idle,
@@ -337,6 +371,140 @@ impl Mock {
         Ok(json!({"plan": kind, "writes": writes, "verified": verified}))
     }
 
+    fn need(&self, function: &str) -> Result<(), Fail> {
+        if self.compared == "extended" && self.versions[0] == "1.10" && self.functions.iter().any(|f| f == function) {
+            return Ok(());
+        }
+        Err(("no_function", "the firmware in the controller has no such extra function (mock)".into()))
+    }
+
+    /// What `mock lights` has set; `lose` holds for one change.
+    fn lights_fault(&mut self, get: bool) -> Result<bool, Fail> {
+        match self.lights_fault.as_str() {
+            "foreign" => {
+                let text = "the place for this setting in the controller holds something that this tool did not write. \
+                            Nothing was changed";
+                Err(("foreign_value", text.into()))
+            }
+            "lose" if !get => {
+                self.lights_fault.clear();
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// `settings home-led`.
+    fn home_led(&mut self, what: &[&str]) -> Result<Value, Fail> {
+        self.need("home-led")?;
+        let new = match what {
+            ["get"] => self.home_led,
+            ["default"] => None,
+            ["set", p] => Some(p.parse().ok().filter(|p| *p <= 100).ok_or_else(|| bad("0 to 100"))?),
+            _ => return Err(bad("usage: settings home-led get | set <0-100> | default")),
+        };
+        if self.lights_fault(what == ["get"])? {
+            self.home_led = None;
+            return Err(("device_error", "the controller did not answer. No brightness is stored now".into()));
+        }
+        self.home_led = new;
+        Ok(json!({"percent": self.home_led.unwrap_or(100), "stored": self.home_led.is_some()}))
+    }
+
+    /// `settings rings`.
+    fn rings(&mut self, what: &[&str]) -> Result<Value, Fail> {
+        if what == ["off"] {
+            if self.led == EFFECT {
+                self.led = self.led_before;
+            }
+            return Ok(json!({"on": false, "led": self.led}));
+        }
+        self.need("rings")?;
+        let lost = self.lights_fault(what == ["get"])?;
+        if let ["set", kind, flags @ ..] = what {
+            let usage = || bad("usage: settings rings set <effect> [--speed <0-100>] ...");
+            let kind = Kind::by_name(kind).ok_or_else(usage)?;
+            if !Kind::shown_by(self.older).contains(&kind) {
+                return Err(("older_function", "the ring light in the controller is an older version (mock)".into()));
+            }
+            let mut r = self.rings.filter(|r| r.kind == kind).unwrap_or(Rings::standard(kind));
+            for f in flags.chunks(2) {
+                let [flag, v] = f else { return Err(usage()) };
+                let percent = || v.parse().ok().and_then(Percent::new).ok_or_else(usage);
+                let colour = || u32::from_str_radix(v, 16).map(Colour).map_err(|_| usage());
+                match *flag {
+                    "--speed" => r.speed = percent()?,
+                    "--brightness" => r.brightness = percent()?,
+                    "--color" => r.color = colour()?,
+                    "--color2" => r.color2 = colour()?,
+                    _ => return Err(usage()),
+                }
+            }
+            if lost {
+                self.rings = None;
+                return Err(("device_error", "the controller did not answer. No ring light is stored now".into()));
+            }
+            self.rings = Some(r);
+            if self.led != EFFECT {
+                self.led_before = std::mem::replace(&mut self.led, EFFECT);
+            }
+        } else if what != ["get"] {
+            return Err(bad("usage: settings rings get | set <effect> | off"));
+        }
+        let mut v = json!({"on": false, "stored": false, "led": self.led});
+        if let Some(r) = self.rings {
+            v = json!({
+                "on": self.led == EFFECT, "stored": true, "effect": r.kind.name(), "speed": r.speed.get(),
+                "brightness": r.brightness.get(), "color": format!("{:06x}", r.color.0),
+                "color2": format!("{:06x}", r.color2.0), "led": self.led,
+            });
+        }
+        if what == ["get"] {
+            v["effects"] = Kind::shown_by(self.older).iter().map(|k| k.name()).collect();
+        }
+        Ok(v)
+    }
+
+    /// The functions that are there in an older version.
+    fn older(&self) -> Vec<&str> {
+        self.functions.iter().map(String::as_str).filter(|f| self.older && *f != "switch-off").collect()
+    }
+
+    /// `settings switch-off`, with the texts of the daemon in short.
+    fn switch_off(&mut self, what: &[&str]) -> Result<Value, Fail> {
+        self.need("switch-off")?;
+        match self.switch_off_fault.as_str() {
+            "foreign" => {
+                let text = "the place for the switch-off time in the controller holds something that this tool did not \
+                            write. Nothing was changed. Most likely the controller switches off after its standard time, \
+                            15 minutes";
+                return Err(("foreign_value", text.into()));
+            }
+            "fail" if what == ["get"] => {
+                self.switch_off_fault.clear();
+                return Err(("device_error", "the controller refused to read the value (mock)".into()));
+            }
+            "lose" if what != ["get"] => {
+                (self.switch_off, self.switch_off_fault) = (None, String::new());
+                let text = "the switch-off time was not changed as wanted: the controller did not answer. No time is stored \
+                            now: the controller switches off after its standard time, 15 minutes. Try it again";
+                return Err(("device_error", text.into()));
+            }
+            _ => {}
+        }
+        match what {
+            ["get"] => {}
+            ["default"] => self.switch_off = None,
+            ["set", "never"] => self.switch_off = Some(Value::Null),
+            ["set", m] => match m.parse::<u16>() {
+                Ok(m @ 1..=109) => self.switch_off = Some(json!(m)),
+                _ => return Err(bad("the switch-off time must be 1 to 109 full minutes, or never")),
+            },
+            _ => return Err(bad("usage: settings switch-off get | set <minutes>|never | default")),
+        }
+        Ok(json!({"minutes": self.switch_off.clone().unwrap_or(json!(15)), "stored": self.switch_off.is_some()}))
+    }
+
     pub fn handle(&mut self, args: &[String], progress: &mut dyn FnMut(Value)) -> Result<Value, Fail> {
         let last = args.iter().rfind(|a| a.starts_with("--") && *a != "--device").map(String::as_str);
         let live = matches!(last, Some("--live" | "--no-commit")) && std::env::var_os("MOCK_NO_LIVE").is_none();
@@ -360,6 +528,8 @@ impl Mock {
             (Some("settings"), Some(_)) => plain.get(2).is_none_or(|a| a != "get"),
             _ => false,
         };
+        let extra = matches!(what, (Some("settings"), Some("switch-off" | "home-led" | "rings")));
+        self.extra_rev += u64::from(extra && writes);
         if writes && let Some(n) = &mut self.cut_after {
             if *n == 0 {
                 self.gone |= std::mem::take(&mut self.gone_with_cut);
@@ -743,13 +913,33 @@ impl Mock {
             })),
             ["firmware", "compare"] if known => {
                 std::thread::sleep(Duration::from_millis(1000));
+                let mut controller = json!({"version": self.versions[0], "result": self.compared});
+                if self.compared == "extended" {
+                    (controller["functions"], controller["older"]) = (json!(self.functions), json!(self.older()));
+                }
                 Ok(json!({
-                    "controller": {"version": self.versions[0], "result": self.compared},
+                    "controller": controller,
                     "dongle": (!self.cable).then(|| json!({"version": self.versions[1], "result": "original"}))
                 }))
             }
-            ["mock", "firmware", result] => {
-                self.compared = (*result).to_owned();
+            ["settings", "switch-off", what @ ..] if known => self.switch_off(what),
+            ["settings", "home-led", what @ ..] if known => self.home_led(what),
+            ["settings", "rings", what @ ..] if known => self.rings(what),
+            ["mock", "lights", fault] => {
+                self.lights_fault = (*fault).to_owned();
+                Ok(json!({}))
+            }
+            ["mock", "switch-off", fault] => {
+                self.switch_off_fault = (*fault).to_owned();
+                Ok(json!({}))
+            }
+            ["mock", "firmware", result, functions @ ..] => {
+                self.older = *result == "older";
+                self.compared = if self.older { "extended" } else { result }.to_owned();
+                self.functions = functions.iter().map(|f| (*f).to_owned()).collect();
+                if self.compared == "extended" && functions.is_empty() {
+                    self.functions = vec!["switch-off".to_owned()];
+                }
                 Ok(json!({}))
             }
             ["mock", "version", v @ ("known" | "unknown")] => {
@@ -769,6 +959,10 @@ impl Mock {
                 Ok(json!({}))
             }
             ["mock", "installs"] => Ok(json!(self.installs)),
+            ["mock", "ring-light"] => {
+                self.led = EFFECT;
+                Ok(Value::Null)
+            }
             ["mock", "cable"] => {
                 self.cable = true;
                 Ok(json!({}))
@@ -910,7 +1104,7 @@ fn state(sh: &Shared) -> Value {
         "id": DEVICE_ID, "model": "ultimate2", "name": "8BitDo Ultimate 2 Wireless",
         "connection": if sh.mock.cable { "cable" } else { "dongle" }, "battery_percent": 100u64.saturating_sub(t / 5).max(1),
         "charging": null, "firmware": sh.mock.version(), "colour": 1, "hidraw": "/dev/hidraw13",
-        "profiles": sh.mock.profiles_summary(),
+        "profiles": sh.mock.profiles_summary(), "extra_rev": sh.mock.extra_rev,
         "calibration": sh.mock.calibration_json(), "mock_commits": sh.mock.commits
     })];
     if sh.mock.dinput {
@@ -1085,6 +1279,8 @@ fn install(shared: &Mutex<Shared>, args: &[String], id: u64, out: &mut UnixStrea
     let (it, n) = if dongle { ("dongle", 1) } else { ("controller", 0) };
     let to = format!("{}.{:02}", to / 100, to % 100);
     let flag = |f: &str| args.iter().any(|a| a == f);
+    let functions: Vec<String> = args.windows(2).filter(|a| a[0] == "--with").map(|a| a[1].clone()).collect();
+    let with = !functions.is_empty();
     let mock = || shared.lock().unwrap();
     let step = Duration::from_millis(mock().mock.pause);
     let from = mock().mock.versions[n].clone();
@@ -1114,12 +1310,21 @@ fn install(shared: &Mutex<Shared>, args: &[String], id: u64, out: &mut UnixStrea
         for done in 1..=4 {
             report(json!({"phase": "check", "done": done * 25, "total": 100}));
         }
-        let original = dongle || mock().mock.compared == "original";
+        let original = dongle || mock().mock.compared != "modified";
         let text = format!("the installed firmware ({from}) is not a known original of 8BitDo");
         check("installed firmware", original || flag("--allow-modified"), text);
+        if with && from != to {
+            check("extra functions", false, "they need the installed firmware 1.10".into());
+        }
+        let other = {
+            let m = &mock().mock;
+            m.compared != if with { "extended" } else { "original" }
+                || m.functions != functions
+                || !m.older().is_empty()
+        };
         check(
             "version",
-            to > from || flag("--allow-same-or-older"),
+            to > from || to == from && other || flag("--allow-same-or-older"),
             format!("{to} is not newer than the installed {from}"),
         );
     }
@@ -1134,7 +1339,7 @@ fn install(shared: &Mutex<Shared>, args: &[String], id: u64, out: &mut UnixStrea
         return Err(("update_refused", failed.join(". ")));
     }
 
-    let keeps = if dongle || mock().mock.compared == "original" {
+    let keeps = if dongle || mock().mock.compared != "modified" {
         "keeps its old firmware"
     } else {
         "keeps the firmware that it had, which is not a known original. If an installation has damaged it, do not switch it \
@@ -1160,6 +1365,9 @@ fn install(shared: &Mutex<Shared>, args: &[String], id: u64, out: &mut UnixStrea
         let mut sh = mock();
         sh.mock.update = Update::Installing;
         sh.mock.installs += 1;
+        if sh.mock.led == EFFECT {
+            sh.mock.led = sh.mock.led_before;
+        }
         std::mem::replace(&mut sh.mock.update_ends, "installed".into())
     };
     for _ in 0..5 {
@@ -1169,7 +1377,9 @@ fn install(shared: &Mutex<Shared>, args: &[String], id: u64, out: &mut UnixStrea
         std::process::exit(0);
     }
     // The device restarts, and stays away if it did not come back.
-    mock().mock.gone = true;
+    let quick = state == "quick";
+    let state = if quick { "installed".to_owned() } else { state };
+    mock().mock.gone = !quick;
     for _ in 0..10 {
         report(json!({"stage": "restarting"}));
     }
@@ -1181,7 +1391,8 @@ fn install(shared: &Mutex<Shared>, args: &[String], id: u64, out: &mut UnixStrea
         let mut sh = mock();
         sh.mock.versions[n].clone_from(&to);
         if !dongle {
-            sh.mock.compared = "original".into();
+            sh.mock.compared = if with { "extended" } else { "original" }.into();
+            (sh.mock.functions, sh.mock.older) = (functions, false);
         }
     }
     if state == "damaged" {

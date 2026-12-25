@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
 use eightbitdo_proto::macros::{MacroFile, MacroUpload};
-use eightbitdo_proto::profile::{Output, is_endless};
-use eightbitdo_proto::update::UpdateFile;
+use eightbitdo_proto::profile::{LedEffect, Output, is_endless};
+use eightbitdo_proto::rings::EFFECT;
+use eightbitdo_proto::update::{UpdateFile, modules};
 use serde_json::Value;
 
 use crate::client::Client;
@@ -80,9 +81,117 @@ pub enum SettingsCmd {
     },
     /// Save what the controller uses now to its flash (after `set --live` or `--no-commit`)
     Commit(#[command(flatten)] Common),
+    /// After how many minutes without a button the controller switches off (needs the extra function "switch-off")
+    ///
+    /// One value for the controller: all profiles, 2.4 GHz and Bluetooth. It needs 8BitDo's firmware 1.10 with the extra
+    /// function (`firmware install --help`), and stays when another firmware is installed, which ignores it. A new time counts at
+    /// once: a controller that was not used for longer switches off.
+    ///
+    /// Over the dongle, press a button right before you set the time: 15 minutes count while it is saved, and a controller
+    /// that was not used for longer switches off then and loses the time.
+    #[command(subcommand)]
+    SwitchOff(SwitchOffCmd),
+    /// How bright the Home LED is (needs the extra function "home-led")
+    ///
+    /// One value for the controller, like `switch-off`. Over the dongle, press a button right before you set it: the
+    /// switch-off time does not count while it is saved.
+    #[command(subcommand)]
+    HomeLed(HomeLedCmd),
+    /// Effects for the lights around the sticks (needs the extra function "rings")
+    ///
+    /// One value for the controller, like `switch-off`. While it is on, it replaces the lighting effect of the profiles;
+    /// `off`, `settings led` and the star button on the controller bring that back.
+    #[command(subcommand)]
+    Rings(RingsCmd),
+    /// The place in the controller that holds the settings of all extra functions
+    #[command(subcommand)]
+    Extra(ExtraCmd),
     /// LED effect: get | dynamic | hotwheel | custom | off
     Led {
         what: String,
+        #[command(flatten)]
+        common: Common,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum SwitchOffCmd {
+    /// Show the time
+    Get(#[command(flatten)] Common),
+    /// Set it: 1 to 109 minutes, or `never`
+    ///
+    /// `never` still ends with an empty battery, with Home and when the link is lost.
+    ///
+    /// Over the dongle, press a button right before: a controller that was not used for more than 15 minutes switches off
+    /// while the time is saved, and the time is lost. With the cable it stays on.
+    Set {
+        /// 1 to 109, or never
+        time: String,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Back to the standard, 15 minutes
+    Default(#[command(flatten)] Common),
+}
+
+#[derive(Subcommand)]
+pub enum HomeLedCmd {
+    /// Show the brightness
+    Get(#[command(flatten)] Common),
+    /// Set it: 0 to 100 percent
+    ///
+    /// 0 is dark while the controller is connected. While it searches or pairs, the LED always has at least 1 percent.
+    Set {
+        /// 0 to 100
+        percent: String,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Back to the standard, as with 8BitDo's firmware
+    Default(#[command(flatten)] Common),
+}
+
+#[derive(Subcommand)]
+pub enum RingsCmd {
+    /// Show what is stored and whether it is on
+    Get(#[command(flatten)] Common),
+    /// Store an effect and switch it on: rainbow | comet | sparks | battery | sticks
+    ///
+    /// What you leave out stays as it is, or is the standard of this effect if another one was stored. `sparks` starts a
+    /// wave with each button, `battery` lights as much of each ring as the battery has, `sticks` shows on each side where
+    /// the stick is, or else the trigger or the buttons; it needs version 2 of the function.
+    Set {
+        /// rainbow, comet, sparks, battery or sticks
+        effect: String,
+        /// 0 to 100
+        #[arg(long)]
+        speed: Option<String>,
+        /// 0 to 100
+        #[arg(long)]
+        brightness: Option<String>,
+        /// First color, RRGGBB (rainbow has its own)
+        #[arg(long)]
+        color: Option<String>,
+        /// Second color, RRGGBB: the lights that do not have the first one
+        #[arg(long)]
+        color2: Option<String>,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Back to the controller's own lighting effect; what is stored stays
+    Off(#[command(flatten)] Common),
+}
+
+#[derive(Subcommand)]
+pub enum ExtraCmd {
+    /// Erase what is not whole, and keep the other settings
+    ///
+    /// If the power goes while a setting is saved, a part of it can stay there, and then no setting of any extra function
+    /// can be changed any more. This shows what would be kept, and does it with --confirm.
+    Repair {
+        /// Do it; without it nothing is changed
+        #[arg(long)]
+        confirm: bool,
         #[command(flatten)]
         common: Common,
     },
@@ -168,8 +277,23 @@ pub enum FirmwareCmd {
     /// The controller has to be connected with the cable and charged to 50 % or more, the dongle needs the controller
     /// switched off. Ctrl-C keeps the old firmware until the installation starts; from then on nothing can stop it.
     /// Tried on a controller, not on a dongle yet.
+    ///
+    /// --with puts an extra function of this project into 8BitDo's file, on this computer. It can be given several
+    /// times: `switch-off` is the time after which the controller switches itself off (then: `settings switch-off set
+    /// 30`), `home-led` the brightness of the Home LED (`settings home-led set 40`), `rings` are effects for the
+    /// lights around the sticks (`settings rings set comet`). What you do not name is taken out. Only for the
+    /// controller, with 8BitDo's 1.10 as the file and 1.10 already installed. The result is not 8BitDo's firmware any
+    /// more. All three were installed on one controller and work with the cable and over Bluetooth. Over 2.4 GHz the
+    /// switch-off time works too; of `home-led` and `rings` only the older version 1 was tried there. If the
+    /// controller does not start with it, the way back is `firmware recover`, which was not tried on a controller
+    /// yet. To get version 2 in place of version 1, install it in the same way. To take all out, install the same
+    /// file without --with.
     Install {
+        /// 8BitDo's file, unmodified
         file: PathBuf,
+        /// Put this extra function into it: switch-off, home-led or rings; several times for several
+        #[arg(long, value_name = "FUNCTION")]
+        with: Vec<String>,
         /// Only check, change nothing (the default)
         #[arg(long, conflicts_with = "confirm")]
         dry_run: bool,
@@ -257,6 +381,43 @@ pub fn settings(socket: &Path, cmd: SettingsCmd) -> Result<(), String> {
         SettingsCmd::Commit(c) => {
             run(socket, vec![s("settings"), s("commit")], &c, |_| println!("saved to the controller's flash"))
         }
+        SettingsCmd::SwitchOff(cmd) => {
+            let (args, common) = match cmd {
+                SwitchOffCmd::Get(c) => (vec![s("get")], c),
+                SwitchOffCmd::Set { time, common } => (vec![s("set"), time], common),
+                SwitchOffCmd::Default(c) => (vec![s("default")], c),
+            };
+            let args = [vec![s("settings"), s("switch-off")], args].concat();
+            run(socket, args, &common, |v| println!("{}", switch_off_text(v)))
+        }
+        SettingsCmd::HomeLed(cmd) => {
+            let (args, common) = match cmd {
+                HomeLedCmd::Get(c) => (vec![s("get")], c),
+                HomeLedCmd::Set { percent, common } => (vec![s("set"), percent], common),
+                HomeLedCmd::Default(c) => (vec![s("default")], c),
+            };
+            let args = [vec![s("settings"), s("home-led")], args].concat();
+            run(socket, args, &common, |v| println!("{}", home_led_text(v)))
+        }
+        SettingsCmd::Rings(cmd) => {
+            let (args, common) = match cmd {
+                RingsCmd::Get(c) => (vec![s("get")], c),
+                RingsCmd::Set { effect, speed, brightness, color, color2, common } => {
+                    let flags =
+                        [("--speed", speed), ("--brightness", brightness), ("--color", color), ("--color2", color2)];
+                    let flags = flags.into_iter().filter_map(|(name, v)| v.map(|v| [s(name), v]));
+                    ([s("set"), effect].into_iter().chain(flags.flatten()).collect(), common)
+                }
+                RingsCmd::Off(c) => (vec![s("off")], c),
+            };
+            let args = [vec![s("settings"), s("rings")], args].concat();
+            run(socket, args, &common, |v| println!("{}", rings_text(v)))
+        }
+        SettingsCmd::Extra(ExtraCmd::Repair { confirm, common }) => {
+            let mut args = vec![s("settings"), s("extra"), s("repair")];
+            args.extend(confirm.then(|| s("--confirm")));
+            run(socket, args, &common, |v| println!("{}", repair_text(v)))
+        }
         SettingsCmd::Led { what, common } => run(socket, vec![s("settings"), s("led"), what], &common, render_led),
     }
 }
@@ -335,6 +496,75 @@ fn render_saved(v: &Value) {
     println!("calibration saved ({})", t(&v["target"]));
 }
 
+fn switch_off_text(v: &Value) -> String {
+    match (v["minutes"].as_u64(), v["stored"] == true) {
+        (Some(1), true) => s("the controller switches off after 1 minute"),
+        (Some(m), true) => format!("the controller switches off after {m} minutes"),
+        (Some(m), false) => format!("the controller switches off after {m} minutes, the standard"),
+        (None, _) => s("the controller does not switch off by itself, only with an empty battery or a lost link"),
+    }
+}
+
+fn home_led_text(v: &Value) -> String {
+    let standard = if v["stored"] == true { "" } else { ", the standard" };
+    format!("the Home LED has {} % brightness{standard}", v["percent"])
+}
+
+fn rings_text(v: &Value) -> String {
+    let led = format!("the controller shows its own lighting effect: {}", led_name(&v["led"]));
+    // `off` does not read what is stored.
+    let Some(stored) = v["stored"].as_bool() else { return format!("the ring light is off; {led}") };
+    if !stored && is_ring_light(&v["led"]) {
+        return s(
+            "no ring light is stored, but the controller is set to it: the lights around the sticks are dark, or \
+                  their last picture stays. \"settings rings set <effect>\" stores one, and \"settings rings off\" brings \
+                  the controller's own lighting effect back",
+        );
+    }
+    if !stored {
+        return format!("no ring light is stored; {led}");
+    }
+    let what = format!(
+        "{}, speed {}, brightness {} %, colors {} and {}",
+        t(&v["effect"]),
+        v["speed"],
+        v["brightness"],
+        t(&v["color"]),
+        t(&v["color2"])
+    );
+    if v["on"] == true { format!("the ring light is on: {what}") } else { format!("stored: {what}. It is off; {led}") }
+}
+
+/// A lighting effect. The one for the ring light has no name among those of the controller.
+fn led_name(v: &Value) -> String {
+    if is_ring_light(v) { s("ring light of the extra function \"rings\"") } else { t(v) }
+}
+
+fn is_ring_light(led: &Value) -> bool {
+    serde_json::from_value(led.clone()).is_ok_and(|e: LedEffect| e == EFFECT)
+}
+
+fn repair_text(v: &Value) -> String {
+    if v["damaged"] != true {
+        return s("the settings of the extra functions are not damaged; nothing was changed");
+    }
+    let list = |v: &Value, title: fn(&str) -> &str| {
+        let all: Vec<_> = v.as_array().into_iter().flatten().filter_map(Value::as_str).map(title).collect();
+        if all.is_empty() { None } else { Some(all.join("; ")) }
+    };
+    let lost = list(&v["lost"], |name| modules::by_name(name).map_or(name, |m| m.title));
+    let lost = lost.unwrap_or_else(|| s("something next to the settings"));
+    let kept = list(&v["kept"], |c| c).unwrap_or_else(|| s("nothing"));
+    if v["repaired"] == true {
+        format!("repaired. Erased: {lost}. Kept: {kept}")
+    } else {
+        format!(
+            "damaged, or not written by this tool: {lost}. It would be erased. Kept would be: {kept}. Nothing was changed. \
+             Add --confirm to do it"
+        )
+    }
+}
+
 /// Reads a firmware file and gives it as hex.
 fn firmware_file(file: &Path) -> Result<String, String> {
     let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", file.display());
@@ -349,8 +579,17 @@ fn firmware_file(file: &Path) -> Result<String, String> {
 
 fn update(socket: &Path, cmd: FirmwareCmd) -> Result<(), String> {
     let (args, confirm, json, note, hint) = match cmd {
-        FirmwareCmd::Install { file, confirm, allow_same_or_older, allow_modified, json, .. } => {
+        FirmwareCmd::Install { file, with, confirm, allow_same_or_older, allow_modified, json, .. } => {
+            let names = modules::ALL.map(|m| m.name).join(", ");
+            let named = |w: &String| {
+                modules::by_name(w).ok_or_else(|| format!("there is no extra function \"{w}\", only: {names}"))
+            };
+            let functions = with.iter().map(named).collect::<Result<Vec<_>, _>>()?;
             let mut args = vec![s("firmware"), s("install"), firmware_file(&file)?];
+            if !with.is_empty() && !json {
+                eprintln!("{}\n", modules::warning(&functions));
+            }
+            args.extend(with.into_iter().flat_map(|w| [s("--with"), w]));
             let flags = [
                 (confirm, "--confirm"),
                 (allow_same_or_older, "--allow-same-or-older"),
@@ -435,6 +674,16 @@ fn firmware_text(v: &Value) -> String {
         None if v["beta"] == true => format!("{version} (beta)"),
         None => s(version),
         Some("original") => format!("matches the original {version}"),
+        Some("extended") => {
+            let older = |n: &Value| v["older"].as_array().is_some_and(|o| o.contains(n));
+            // A newer daemon may know others.
+            let name = |v: &Value| {
+                let title = v.as_str().map(|n| modules::by_name(n).map_or(n, |m| m.title))?;
+                Some(s(title) + if older(v) { modules::OLDER } else { "" })
+            };
+            let functions: Vec<_> = v["functions"].as_array().into_iter().flatten().filter_map(name).collect();
+            format!("8BitDo's {version} with extra functions: {}", functions.join(", "))
+        }
         Some("modified") => format!("differs from the original {version}"),
         Some("unknown") => format!("{version}, no original known here to compare with"),
         Some(_) => format!("{version}, not compared: reading it failed"),
@@ -603,8 +852,8 @@ fn render_write(v: &Value) {
 
 fn render_led(v: &Value) {
     match v.get("verified") {
-        Some(ok) => println!("LED effect: {} (verified: {})", t(&v["effect"]), yes_no(ok)),
-        None => println!("LED effect: {}", t(&v["effect"])),
+        Some(ok) => println!("LED effect: {} (verified: {})", led_name(&v["effect"]), yes_no(ok)),
+        None => println!("LED effect: {}", led_name(&v["effect"])),
     }
 }
 
@@ -649,6 +898,14 @@ mod tests {
         let device = |result| firmware_text(&json!({"version": "1.10", "result": result}));
         assert_eq!(device("original"), "matches the original 1.10");
         assert_eq!(device("modified"), "differs from the original 1.10");
+        let ours = json!({"version": "1.10", "result": "extended", "functions": ["switch-off", "new"]});
+        assert_eq!(firmware_text(&ours), "8BitDo's 1.10 with extra functions: switch-off time, new");
+        let old =
+            json!({"version": "1.10", "result": "extended", "functions": ["switch-off", "rings"], "older": ["rings"]});
+        assert_eq!(
+            firmware_text(&old),
+            "8BitDo's 1.10 with extra functions: switch-off time, ring light (older version)"
+        );
         for (result, says) in [("unknown", "no original known"), ("failed", "reading it failed")] {
             let text = device(result);
             assert!(text.contains(says) && !text.contains("the original"), "{text}");
@@ -670,6 +927,54 @@ mod tests {
         assert!(update_text(&v, "Add --confirm").contains("--confirm"));
         let ended = json!({"state": "stopped", "text": "nothing was installed"});
         assert_eq!(update_text(&ended, "Add --confirm"), "nothing was installed\n");
+    }
+
+    /// Why: "never" and the standard come without a stored number, and must not look like 0 or like a value of the user.
+    #[test]
+    fn the_switch_off_time_says_where_it_comes_from() {
+        let text = |minutes: Value, stored| switch_off_text(&json!({"minutes": minutes, "stored": stored}));
+        assert!(text(json!(15), false).ends_with("15 minutes, the standard"));
+        assert!(text(json!(15), true).ends_with("after 15 minutes"));
+        assert!(text(json!(1), true).ends_with("after 1 minute"));
+        assert!(text(Value::Null, true).contains("does not switch off by itself"));
+    }
+
+    /// Why: "stored" is not "on". The star button on the controller switches the ring light off, and nothing is broken then.
+    #[test]
+    fn the_ring_light_and_the_home_led_say_what_is_there() {
+        let mut v = json!({"on": true, "stored": true, "effect": "comet", "speed": 20, "brightness": 100,
+            "color": "ff6000", "color2": "000010", "led": {"Other": 7}});
+        assert_eq!(rings_text(&v), "the ring light is on: comet, speed 20, brightness 100 %, colors ff6000 and 000010");
+        (v["on"], v["led"]) = (json!(false), json!("Hotwheel"));
+        let text = rings_text(&v);
+        assert!(text.starts_with("stored: comet") && text.contains("off") && text.ends_with("Hotwheel"), "{text}");
+        assert!(
+            rings_text(&json!({"on": false, "stored": false, "led": "Off"})).starts_with("no ring light is stored")
+        );
+        assert!(rings_text(&json!({"on": false, "led": "Dynamic"})).starts_with("the ring light is off"));
+        // The rings are dark then, and the user has to know how to get out of that.
+        let dark = rings_text(&json!({"on": false, "stored": false, "led": {"Other": 7}}));
+        assert!(dark.contains("dark") && dark.contains("settings rings off") && !dark.contains("its own"), "{dark}");
+        assert!(led_name(&json!({"Other": 7})).contains("ring light") && led_name(&json!("Off")) == "Off");
+        let home = |percent, stored| home_led_text(&json!({"percent": percent, "stored": stored}));
+        assert!(
+            home(100, false).ends_with("100 % brightness, the standard") && home(0, true).ends_with("0 % brightness")
+        );
+    }
+
+    /// Why: it erases something for good, so what goes and what stays has to be right before `--confirm`.
+    #[test]
+    fn a_repair_says_what_goes_and_what_stays() {
+        let mut v = json!({"damaged": true, "repaired": false, "lost": ["rings"], "kept": ["home-led set 40"]});
+        let text = repair_text(&v);
+        for part in ["ring light. It would be erased", "home-led set 40", "Nothing was changed", "--confirm"] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        v["repaired"] = json!(true);
+        assert_eq!(repair_text(&v), "repaired. Erased: ring light. Kept: home-led set 40");
+        (v["lost"], v["kept"]) = (json!([]), json!([]));
+        assert_eq!(repair_text(&v), "repaired. Erased: something next to the settings. Kept: nothing");
+        assert!(repair_text(&json!({"damaged": false})).contains("not damaged"));
     }
 
     #[test]

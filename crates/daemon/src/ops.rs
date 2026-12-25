@@ -11,13 +11,16 @@ use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
 
 use eightbitdo_proto::commands::{self, CalTarget, ObjectReader, Request, UnknownBank};
+use eightbitdo_proto::home_led::HomeLed;
 use eightbitdo_proto::macros::{self, MacroUpload, steps_from_wire};
 use eightbitdo_proto::plan::{self, Diff, PlanKind};
 use eightbitdo_proto::profile::{
-    Config, GamepadMode, LedEffect, MACROS_PER_SLOT, MacroRecord, Marker, OBJECT_LEN, RecordKind, Rumble, SLOT_COUNT,
-    Slot, slot_marker_offset,
+    Colour, Config, GamepadMode, LedEffect, MACROS_PER_SLOT, MacroRecord, Marker, OBJECT_LEN, RecordKind, Rumble,
+    SLOT_COUNT, Slot, slot_marker_offset,
 };
-use eightbitdo_proto::update::UpdateFile;
+use eightbitdo_proto::rings;
+use eightbitdo_proto::switch_off::SwitchOff;
+use eightbitdo_proto::update::{UpdateFile, modules};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use serde_json::{Value, json};
 
@@ -235,6 +238,20 @@ pub enum Op {
     SettingsCommit,
     LedGet,
     LedSet(LedEffect),
+    /// The switch-off time, only with the extra function for it (see [`extra`]).
+    SwitchOffGet,
+    /// `None`: the standard.
+    SwitchOffSet(Option<SwitchOff>),
+    /// The brightness of the Home LED, the same way.
+    HomeLedGet,
+    HomeLedSet(Option<HomeLed>),
+    /// The ring light, the same way.
+    RingsGet,
+    RingsSet(extra::RingsWant),
+    /// To the effect from before, which the worker remembers.
+    RingsOff,
+    /// Erases what is not whole among these settings, with `true`; else it only looks.
+    ExtraRepair(bool),
     MacroUpload(Box<MacroUpload>),
     MacroRead(u8, u8),
     /// Removes a macro from its profile.
@@ -283,6 +300,10 @@ impl Op {
                 | Op::ProfileActive
                 | Op::ProfileGet(_)
                 | Op::LedGet
+                | Op::SwitchOffGet
+                | Op::HomeLedGet
+                | Op::RingsGet
+                | Op::ExtraRepair(false)
                 | Op::MacroRead(..)
                 | Op::RumbleTest { .. }
                 | Op::RumbleHold { .. }
@@ -409,6 +430,40 @@ pub fn parse(args: &[String]) -> Result<Option<Op>, OpError> {
                 }
             }
         }
+        ["settings", "switch-off", rest @ ..] => match rest {
+            ["get"] => Op::SwitchOffGet,
+            ["default"] => Op::SwitchOffSet(None),
+            ["set", "never"] => Op::SwitchOffSet(Some(SwitchOff::NEVER)),
+            ["set", minutes] => {
+                let time = minutes.parse().ok().and_then(SwitchOff::after);
+                let max = SwitchOff::MAX_MINUTES;
+                let bad =
+                    || OpError::bad_args(format!("the switch-off time must be 1 to {max} full minutes, or never"));
+                Op::SwitchOffSet(Some(time.ok_or_else(bad)?))
+            }
+            _ => return Err(OpError::bad_args("usage: settings switch-off get | set <minutes>|never | default")),
+        },
+        ["settings", "home-led", rest @ ..] => match rest {
+            ["get"] => Op::HomeLedGet,
+            ["default"] => Op::HomeLedSet(None),
+            ["set", percent] => {
+                let light = percent.parse().ok().and_then(HomeLed::new);
+                let bad = || OpError::bad_args("the brightness of the Home LED must be 0 to 100 (percent)");
+                Op::HomeLedSet(Some(light.ok_or_else(bad)?))
+            }
+            _ => return Err(OpError::bad_args("usage: settings home-led get | set <0-100> | default")),
+        },
+        ["settings", "rings", rest @ ..] => match rest {
+            ["get"] => Op::RingsGet,
+            ["off"] => Op::RingsOff,
+            ["set", kind, flags @ ..] => Op::RingsSet(rings_want(kind, flags)?),
+            _ => return Err(OpError::bad_args(RINGS_USAGE)),
+        },
+        ["settings", "extra", rest @ ..] => match rest {
+            ["repair"] => Op::ExtraRepair(false),
+            ["repair", "--confirm"] => Op::ExtraRepair(true),
+            _ => return Err(OpError::bad_args("usage: settings extra repair [--confirm]")),
+        },
         ["macro", "upload", ..] => {
             arity(3)?;
             Op::MacroUpload(Box::new(json_arg("macro JSON", a[2])?))
@@ -454,9 +509,15 @@ pub fn parse(args: &[String]) -> Result<Option<Op>, OpError> {
         ["firmware", "compare"] => Op::FirmwareCompare,
         ["firmware", "install", file, flags @ ..] => {
             let file = firmware_file(file)?;
-            let mut want = update::Install { file, confirm: false, allow_same_or_older: false, allow_modified: false };
-            for flag in flags {
+            let mut want = update::Install { file, ..update::Install::default() };
+            let mut flags = flags.iter();
+            while let Some(flag) = flags.next() {
                 match *flag {
+                    "--with" => {
+                        let name = flags.next().copied().unwrap_or_default();
+                        let unknown = || OpError::bad_args(format!("there is no extra function \"{name}\""));
+                        want.functions.push(modules::by_name(name).ok_or_else(unknown)?);
+                    }
                     "--confirm" => want.confirm = true,
                     "--allow-same-or-older" => want.allow_same_or_older = true,
                     "--allow-modified" => want.allow_modified = true,
@@ -493,6 +554,32 @@ pub fn parse(args: &[String]) -> Result<Option<Op>, OpError> {
         }
         _ => return Ok(None),
     }))
+}
+
+const RINGS_USAGE: &str = "usage: settings rings get | set rainbow|comet|sparks|battery|sticks [--speed <0-100>] \
+                           [--brightness <0-100>] [--color <RRGGBB>] [--color2 <RRGGBB>] | off";
+
+fn rings_want(kind: &str, flags: &[&str]) -> Result<extra::RingsWant, OpError> {
+    let usage = || OpError::bad_args(RINGS_USAGE);
+    let kind = rings::Kind::by_name(kind).ok_or_else(usage)?;
+    let mut want = extra::RingsWant { kind, speed: None, brightness: None, color: None, color2: None };
+    let percent = |s: &str| s.parse().ok().and_then(rings::Percent::new).ok_or_else(usage).map(Some);
+    let color = |s: &str| {
+        let digits = s.strip_prefix('#').unwrap_or(s);
+        let whole = digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit());
+        let n = u32::from_str_radix(digits, 16).ok().filter(|_| whole);
+        n.map(|n| Some(Colour(n))).ok_or_else(usage)
+    };
+    for pair in flags.chunks(2) {
+        match *pair {
+            ["--speed", v] => want.speed = percent(v)?,
+            ["--brightness", v] => want.brightness = percent(v)?,
+            ["--color", v] => want.color = color(v)?,
+            ["--color2", v] => want.color2 = color(v)?,
+            _ => return Err(usage()),
+        }
+    }
+    Ok(want)
 }
 
 /// A firmware file as hex. The size first: nothing that large is one.
@@ -1027,6 +1114,14 @@ pub fn run(op: &Op, known: Option<&Config>, t: &mut dyn Transport, sink: &mut Si
         Op::CalibrateSave(Some(target)) => calibrate::save(t, *target, sink),
         Op::CalibrateSave(None) => Err(OpError { code: "internal", msg: "calibrate save without a target".into() }),
         Op::CalibrateAbort | Op::Firmware | Op::FirmwareInstall(_) | Op::FirmwareRecover(_) => Ok(Outcome::default()),
+        Op::SwitchOffGet => Ok(Outcome { result: extra::switch_off_get(t)?, ..Outcome::default() }),
+        Op::SwitchOffSet(time) => Ok(Outcome { result: extra::switch_off_set(t, *time)?, ..Outcome::default() }),
+        Op::HomeLedGet => Ok(Outcome { result: extra::home_led_get(t)?, ..Outcome::default() }),
+        Op::HomeLedSet(light) => Ok(Outcome { result: extra::home_led_set(t, *light)?, ..Outcome::default() }),
+        Op::RingsGet => extra::rings_get(t),
+        Op::RingsSet(want) => extra::rings_set(t, *want, &mut None),
+        Op::RingsOff => extra::rings_off(t, None),
+        Op::ExtraRepair(confirm) => Ok(Outcome { result: extra::repair(t, *confirm)?, ..Outcome::default() }),
         Op::FirmwareCompare => Ok(Outcome { result: firmware::compare(t)?, ..Outcome::default() }),
         Op::Reset => reset(t, sink),
     }
@@ -1208,6 +1303,7 @@ fn read_macro_records(t: &mut dyn Transport, base: &Config, slot: u8, sink: &mut
 }
 
 mod calibrate;
+pub mod extra;
 pub mod firmware;
 #[cfg(test)]
 pub mod tests;

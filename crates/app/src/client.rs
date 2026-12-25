@@ -55,6 +55,9 @@ pub struct Device {
     /// notice changes, e.g. the active slot switched on the controller.
     #[serde(default)]
     pub profiles: Option<Value>,
+    /// Counts the commands that may have changed a setting of an extra function.
+    #[serde(default)]
+    pub extra_rev: Option<u64>,
     /// Calibration session in progress (`null` when none).
     #[serde(default)]
     pub calibration: Option<Calibration>,

@@ -49,6 +49,8 @@ pub struct Backup {
     pub firmware: Option<String>,
     pub store: Store,
     pub active: Option<usize>,
+    /// `Other` only if it was read from a controller: a ring light that is on. It is not in the file, but restoring any
+    /// effect has to switch it off.
     pub led: LedEffect,
     pub slots: [Option<Kept>; SLOT_COUNT],
 }
@@ -208,10 +210,7 @@ impl Backup {
             GamepadMode::Android => Store::Bluetooth,
             other => return Err(format!("The controller does not say where its profiles belong ({other:?}).")),
         };
-        let led = match LedEffect::deserialize(&led["effect"]).map_err(|e| format!("unexpected LED effect: {e}"))? {
-            LedEffect::Other(_) => LedEffect::Off, // how the controller shows it
-            known => known,
-        };
+        let led = LedEffect::deserialize(&led["effect"]).map_err(|e| format!("unexpected LED effect: {e}"))?;
         Ok(Backup {
             saved: utc(now),
             tool: VERSION.to_owned(),
@@ -249,7 +248,8 @@ impl Backup {
             "tool": self.tool,
             "controller": {"model": self.model, "firmware": self.firmware, "store": self.store},
             "active": self.active,
-            "led": self.led,
+            // How the controller shows it without the extra function for it.
+            "led": if matches!(self.led, LedEffect::Other(_)) { LedEffect::Off } else { self.led },
             "slots": self.slots.each_ref().map(|s| s.as_ref().map(slot)),
         })
     }

@@ -606,3 +606,20 @@ fn with_lb_and_rb_still_pressed_the_update_waits() {
     c.device.borrow_mut().got.clear();
     assert_eq!(says(&c.repair()).0, "installed");
 }
+
+/// The repair knows only firmware without the ring light. Its effect stays in the second chip, and then a controller that
+/// is fine looks as if its lights were broken.
+#[test]
+fn dark_rings_after_a_repair_are_explained() {
+    for (effect, says) in [(7, true), (3, false)] {
+        let mut c = Case::new(DAMAGED);
+        c.device.borrow_mut().effect = effect;
+        let r = c.repair().unwrap();
+        let text = r["text"].as_str().unwrap();
+        assert_eq!((&r["state"], text.contains("settings rings off")), (&"installed".into(), says), "{text}");
+        let mut c = Case::new(FINE);
+        c.device.borrow_mut().effect = effect;
+        let r = c.leave().unwrap();
+        assert_eq!((&r["state"], r["text"].as_str().unwrap().contains("rings off")), (&"left".into(), says), "{r}");
+    }
+}

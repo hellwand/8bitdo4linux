@@ -339,6 +339,23 @@ fn reading_names_every_macro_it_leaves_out() {
     assert_eq!(Backup::parse(b.to_text().as_bytes()).unwrap().missing().len(), 2);
 }
 
+/// Why: a ring light that is on was called "Off", and a restore that has to switch it off sent nothing and said that all
+/// was done. The file cannot have it: a controller without the extra function would stay dark.
+#[test]
+fn restoring_any_effect_switches_the_ring_light_off() {
+    let mut file = sample();
+    let mut now = file.clone();
+    now.led = LedEffect::Other(7);
+    for (led, name) in [(LedEffect::Off, "led off"), (LedEffect::Custom, "led custom")] {
+        file.led = led;
+        assert_eq!(short(&Restore::new(&now, &file).unwrap()), [name, "activate 0 --persist"]);
+    }
+    assert_eq!(Backup::parse(now.to_text().as_bytes()).unwrap().led, LedEffect::Off);
+    let c = Contents { mode: GamepadMode::Windows, active: None, slots: [None, None, None] };
+    let read = Backup::new(c, &json!({"effect": {"Other": 7}}), "ultimate2", None, UNIX_EPOCH).unwrap();
+    assert_eq!(read.led, now.led);
+}
+
 #[test]
 fn dates() {
     for (secs, text) in [

@@ -27,7 +27,8 @@ Both use `crates/proto/src/backup.rs`. One JSON object, UTF-8, at most 2 MiB:
   The profile part names none of them; `slot` in a macro is always 0.
 - `missing_macros`: names of macros that could not be read, because the switch was at BT or because saving them to the
   controller had been interrupted.
-- Not in it: pairings, calibration, serial number, addresses.
+- Not in it: pairings, calibration, the settings of the extra functions (a ring light that is on is saved as the
+  lighting effect `Off`), serial number, addresses.
 
 `version` is raised when an older program could not restore the file correctly; it then refuses it. All fields have to
 be there and no others. Checked before anything is sent: the ranges of the settings that are in use, lengths of names,
@@ -48,7 +49,7 @@ Only commands of the [socket protocol](socket-protocol.md) are used, and only fo
    2. `profile set` with the marker of a used slot. In the place of each macro there is an incomplete one, which
       nothing can start.
    3. `macro upload` for each macro. It checks the steps before it puts in the finished record.
-3. `settings led`, if the effect differs.
+3. `settings led`, if the effect differs. A ring light that is on differs from every effect in the file, also from `Off`.
 4. `profile activate <slot|none> --persist`, always: it also saves what was not saved yet.
 
 The first error ends it. Whatever was reached, a slot then holds the old profile, or nothing, or the new one with the

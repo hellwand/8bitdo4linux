@@ -41,6 +41,11 @@ fn no_page_is_cut_off_at_any_width() {
     let mut mock = Command::new(std::env::var("MOCK").expect("MOCK")).env("MOCK_STABLE", "1").spawn().unwrap();
     std::thread::sleep(Duration::from_secs(1));
     let path = std::path::PathBuf::from(std::env::var("EIGHTBITDO4LINUX_SOCKET").unwrap());
+    // With everything that a page can have.
+    for args in ["mock firmware older switch-off home-led rings", "settings rings set comet", "settings led hotwheel"] {
+        let args: Vec<_> = args.split(' ').map(str::to_owned).collect();
+        client::request(&path, 1, &args, &mut |_| {}).unwrap();
+    }
     let state = client::request(&path, 1, &["status".to_owned()], &mut |_| {}).unwrap();
     let devices: Vec<client::Device> = serde_json::from_value(state["devices"].clone()).unwrap();
 
@@ -64,6 +69,7 @@ fn no_page_is_cut_off_at_any_width() {
         pump(1500);
         for page in pages {
             view.show(page);
+            pump(if *page == "lighting" { 3000 } else { 0 }); // which extra functions there are
             for width in (360..=1400).step_by(20) {
                 win.set_default_size(width, 800);
                 pump(60);

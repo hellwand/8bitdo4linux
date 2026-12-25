@@ -24,11 +24,12 @@ number of requests; responses are matched by `id`. The daemon hangs up on a requ
 Success: `{"id":1,"ok":true,"result":<any JSON>}`
 Failure: `{"id":1,"ok":false,"error":"human readable message","code":"machine_code"}`
 
-Error codes: `access_denied`, `bad_request` (unparseable line or missing id/args),
-`unknown_command`, `bad_args`, `no_device`, `device_busy`, `device_error`,
-`read_only_mode` (the controller is in D-input mode, see "State object"), `update_refused` (a check before a
-firmware update failed), `internal`.
-`code` may be absent in old daemons; clients must rely on `ok` and show `error`.
+Error codes: `access_denied`, `bad_request` (unparseable line or missing id/args), `unknown_command`, `bad_args`,
+`no_device`, `device_busy`, `device_error`, `read_only_mode` (the controller is in D-input mode, see "State object"),
+`update_refused` (a check before a firmware update failed), `no_function` (the firmware in the controller lacks the
+extra function for this), `older_function` (it has the function in an older version, which cannot do this),
+`foreign_value` (see "Settings of extra functions"), `internal`. `code` may be absent in old daemons; clients must rely
+on `ok` and show `error`.
 
 ## Commands
 
@@ -54,18 +55,21 @@ Slots are 0-based. Complex values travel as one JSON string argument. A trailing
 | `["settings","set","<slot>","<merge patch>","--live"]`, or `"--no-commit"` last | as above plus `"saved":false`: the controller uses the values, its flash does not have them yet ("Settings without a commit" below). `settings set` without them also reports `saved` |
 | `["settings","commit"]` | `{"saved":true}`: one flash commit of everything the controller holds, also if nothing was unsaved |
 | `["settings","led","get\|dynamic\|hotwheel\|custom\|off"]` | `{"effect":"Hotwheel"}`; setting also returns `"verified"` |
+| `["settings","switch-off","get"]`, `["settings","switch-off","set","<1-109>\|never"]`, `["settings","switch-off","default"]` | `{"minutes":30,"stored":true}`, see "Settings of extra functions" below |
+| `["settings","home-led","get"]`, `["settings","home-led","set","<0-100>"]`, `["settings","home-led","default"]` | `{"percent":40,"stored":true}`, see the same part |
+| `["settings","rings","get"]`, `["settings","rings","set","<effect>",…flags]`, `["settings","rings","off"]` | `{"on":true,"stored":true,"effect":"comet",…}`, see the same part |
+| `["settings","extra","repair"]`, optional `"--confirm"` | `{"damaged":true,"repaired":false,"kept":[…],"lost":[…]}`, see the same part |
 | `["macro","upload","<MacroUpload JSON>"]` | `{"slot":0,"index":1,"steps":39,"verified":true}`. `device_error` if it breaks off or the steps read back differ. The macro may be incomplete then: a record with `max_steps` 0 and a `cycles_num` or `key_map` that is not 0, which plays nothing. Upload it again or delete it ("Saving a macro" in [profile-protocol.md](profile-protocol.md)) |
 | `["macro","read","<slot>","<index>"]` | `{"slot","index","name","trigger","cycles","interval_ms","steps":[…]}` |
 | `["macro","delete","<slot>","<index>"]` | `{"slot":0,"index":1,"verified":true}`; removes the macro from the profile. `bad_args` if there is no such macro. After a deletion that broke off, sending it again saves it |
 | `["rumble","test","<left 0-255>","<right 0-255>","<ms 1-5000>"]` | `{"left":128,"right":128,"ms":500}`; motors on, wait, then an explicit stop (command `08`, no ack exists). The controller itself ends each command after about 1 s |
 | `["rumble","hold","<left 0-255>","<right 0-255>"]` | `{"left":128,"right":0}`; returns at once. The motors run for 700 ms unless it is sent again (every 250 ms is fine), so they stop if the client crashes; `0 0` stops them at once, and so does any other device command, also the commit after `settings set --live`. Daemons up to 0.1.5 answer `bad_args`. The controller multiplies the strengths with the vibration levels of the active profile; with `"--full"` last they count as the highest level ("Vibration above the saved level" below) |
 
-Every successful reply in this table also carries `"rev"`: `profiles.rev` of the state object after the
-command (daemons up to 0.1.5 leave it out, and it is missing until a profile command has read the
-configuration). A write raises it by one, except one with `"plan":"empty"`. So a client can tell the
-`state` event about its own write from others, and sees in the reply whether somebody else wrote in
-between (it rose by more than its own writes). For `profile get all` it stands next to the fields of
-the configuration.
+Every successful reply in this table but those of `settings switch-off`, `home-led`, `rings` and `extra` also carries
+`"rev"`: `profiles.rev` of the state object after the command (daemons up to 0.1.5 leave it out, and it is missing until a
+profile command has read the configuration). A write raises it by one, except one with `"plan":"empty"`. So a client can
+tell the `state` event about its own write from others, and sees in the reply whether somebody else wrote in between (it
+rose by more than its own writes). For `profile get all` it stands next to the fields of the configuration.
 
 Calibration (stick and trigger centre/range on the controller's second chip) and reset:
 
@@ -100,7 +104,11 @@ no `rev`. Daemons up to 0.3.0 answer `unknown_command`.
 - `original`: every block equals 8BitDo's firmware of that version. This is a match, not a proof: modified firmware can
   give false answers. The controller's second chip (sticks, triggers, lights) is not covered; what runs on it cannot
   be read.
-- `modified`: everything was read, and at least one block differs. The daemon logs which.
+- `extended`: every block equals 8BitDo's firmware of that version with extra functions of this project in it, and
+  `"functions":["switch-off","home-led"]` names them ("Extra functions" below). `"older":["home-led"]` are those of them
+  that are there in an older version than the one that `firmware install --with` puts in; `[]` if none is. As with
+  `original` a match is no proof.
+- `modified`: everything was read, and it is neither of the two. The daemon logs which blocks differ from the original.
 - `unknown`: there are no values for this version (known: controller 1.09 and 1.10, dongle 1.04 and 1.06), or it is a
   beta. Nothing was read.
 - `failed`: reading broke off. `version` is `null` if not even that could be read.
@@ -131,7 +139,9 @@ Flags:
 
 - `--confirm`: install. Without it only the checks are made, which read.
 - `--allow-same-or-older`: also if the file is not newer than the installed firmware.
-- `--allow-modified`: also if the installed firmware is not a known original.
+- `--allow-modified`: also if the installed firmware is neither a known original nor one with extra functions.
+- `--with <function>`: puts an extra function into the file: `switch-off`, `home-led` or `rings`, see "Extra functions".
+  Can be repeated for others.
 
 ```json
 {"state":"checked","ready":false,"target":"dongle","from":"1.06","to":"1.06","text":"not possible; nothing was changed",
@@ -141,9 +151,10 @@ Flags:
 Checks, in this order: `file`, `settings` (nothing unsaved, also not of a controller that is away), `device` (exactly
 one is connected: the controller with the cable, or the dongle; and nothing is in its bootloader), `controller off`
 (dongle only) or `battery` (controller only: at least 50 %), `product` (the id in the running firmware), `no other
-update`, `installed firmware` (is it original), `version`. A failed `file`, `device` or `product`
-ends the list; `reading` with `"ok":false` is added if the device stops answering. `target`, `from` and `to` are `null` if
-they are not known. With `--confirm` a failed check is an error, `update_refused`, with the texts of all failed ones.
+update`, `installed firmware` (is it original, or one with extra functions), `extra functions` (only if it failed),
+`version`. A failed `file`, `device` or `product` ends the list; `reading` with `"ok":false` is added if the device
+stops answering. `target`, `from` and `to` are `null` if they are not known. With `--confirm` a failed check is an
+error, `update_refused`, with the texts of all failed ones.
 
 Then the image goes into a second bank of the device while the old firmware runs. Blocks that are there already are
 skipped, so an interrupted update goes on where it was. All of it is read back before the install command. `progress` events:
@@ -172,6 +183,88 @@ from any connection, closing the connection that sent `install`, and stopping th
 - If the daemon is killed after the install command and before the restart, the next restart of the device installs the
   firmware. A new daemon does not go on with an update by itself.
 - The packets: [profile-protocol.md](profile-protocol.md), "Installing firmware".
+
+### Extra functions
+
+With `--with` the daemon puts changes of this project into 8BitDo's file and installs the result like any other. It
+installs `switch-off` in version 1, and `home-led` and `rings` in version 2. All three were installed on one controller
+and work with the cable and over Bluetooth. Over 2.4 GHz the switch-off time works too; of the other two only version 1
+was tried there. All combinations are possible, in any order. The daemon takes only 8BitDo's own file of controller 1.10,
+never a finished image, and the result has to have the known checksums of that combination. `bad_args` for an unknown
+function.
+
+- The controller has to run 1.10 already, or the check `extra functions` fails, whatever the flags: its second chip
+  is only written if the version changes, and that part cannot be undone if it breaks off.
+- 1.10 with other functions than the installed 1.10 needs no `--allow-same-or-older`, so the file without `--with` takes
+  the functions out. With the same functions it is the same version, unless one of them is there in an older version
+  (`older` in `firmware compare`): then it is an update of the functions, which needs no flag either. The settings stay.
+- `text` and `checks` name the functions, and which of them are older versions; `from` and `to` are only the versions.
+- If the ring light is on, whatever firmware is installed, `--confirm` sets a lighting effect of the controller
+  itself before anything is transferred, as `settings rings off` does. If that is not possible, it ends as `stopped`.
+  `text` says that it was switched off. It stays off, also if the new firmware has `rings` or nothing was installed.
+- If a firmware without `rings` runs at the end and the effect of the ring light is still set, `text` says why the lights
+  are dark. `firmware recover` does that too: it cannot switch the ring light off before.
+- `firmware recover` knows only the originals and has no `--with`.
+
+### Settings of extra functions
+
+`settings switch-off`, `settings home-led` and `settings rings` work if the running firmware has the function of that
+name, which is checked each time by the checksums of all its blocks, as in `firmware compare` and with the same effect
+on the dongle. Otherwise `no_function`. Only `settings rings off` works with every firmware.
+
+- `settings switch-off`: `minutes` is 1 to 109, or `null` for never. `stored` is `false` if there is no value; `minutes`
+  is then 15, the standard.
+- `settings home-led`: `percent` is 0 to 100. `stored` is `false` if there is no value; `percent` is then 100, as with
+  8BitDo's firmware. 0 is dark while the controller is connected, but at least 1 % while it searches or pairs.
+- One value for the controller, for both positions of its switch. They are not in the profiles, so there is no `rev`,
+  nothing is unsaved, `reset` leaves them, and backups do not have them. After each command here that can write, also a
+  failed one, `extra_rev` of the state object is one higher, so a client knows when to read them again.
+- `set` and `default` write only if the value is another one. All functions have their values in one flash sector, so
+  before that the whole sector has to be empty or to have values from these commands and nothing else. If not, nothing
+  is written (`foreign_value`, from `get` only if it is the place of this value), nor if it cannot be read
+  (`device_error`).
+- `settings extra repair` is the way out of `foreign_value`, for a write that was cut off by a power loss leaves such a
+  thing behind, and then no value of any function can be changed. It needs any of the functions in the running
+  firmware. Without `--confirm` it only reads. `kept` has the values that are whole, as arguments of `settings`
+  (`"home-led set 40"`), and `lost` the functions whose place has something else; it is empty if that is next to all
+  places. With `--confirm` the sector is erased, and what is in `kept` is written again and read back
+  (`"repaired":true`). If `damaged` is `false`, nothing is written.
+- If there is no value yet but others are, the new one is just written. Otherwise the sector is erased, read, and all
+  values are written again. Then all are read back, and if one is not right, this is done once more. The reply is a
+  success if all are right then. Else the `device_error` says whether the new value, the one from before or the standard
+  counts now, or that it is not known, and names the commands for the values of other functions that are lost.
+- A new switch-off time counts at once: over the dongle a controller that was not used for longer switches off, maybe
+  before the value can be read back. Between erase and write the standard counts, whichever value is changed: over the
+  dongle a controller that was not used for more than 15 minutes switches off there, and the values of all functions are
+  lost until they are set again. The `device_error` says so. A button pressed right before, or the cable, prevents it.
+
+`settings rings set <effect>`: `rainbow`, `comet`, `sparks`, `battery` or `sticks`, with the flags `--speed <0-100>`,
+`--brightness <0-100>`, `--color <RRGGBB>` and `--color2 <RRGGBB>` in any order. What is left out stays as it is stored
+for the same effect; if another effect was stored, or none, it is the standard of the new one. The speed means nothing
+for `battery` and `sticks`. `sticks` needs version 2 of the function: with version 1 it is refused with
+`older_function`, and nothing is changed. The reply of `get` and `set`:
+
+```json
+{"on":true,"stored":true,"effect":"comet","speed":20,"brightness":100,"color":"ff6000","color2":"000010","led":{"Other":7}}
+```
+
+- Only `get` also has `"effects":["rainbow","comet","sparks","battery","sticks"]`: those that the function in the
+  controller can show. With version 1 `sticks` is not in it.
+- `led` is the lighting effect of the controller, as in the state object. `{"Other":7}` is the one with which the
+  controller draws nothing itself and the function draws. `on` is `true` if it has that and a ring light is stored.
+- `{"on":false,"stored":false,"led":"Dynamic"}` if nothing is stored. `stored` without `on`: the star button on the
+  controller or `settings led` has switched it off; `set` switches it on again.
+- `set` stores the values first. Then it sets the lighting effect, and only if it is another one, for each time is a
+  write in the controller's second chip. A `device_error` says so if
+  the values are stored but the light is not on.
+- `set` is refused with `device_busy` while an installed firmware waits for the restart of the controller: it may not
+  have the function, and the rings would be dark then.
+- `{"on":false,"stored":false,"led":{"Other":7}}`: the effect is set, but there is nothing to draw. The rings are dark or
+  keep the last picture until `set` or `off`.
+- `off` sets the lighting effect from before, which the daemon remembers until it ends, else `Dynamic`. It writes
+  nothing if the ring light is not on. The values stay stored. The reply is `{"on":false,"led":"Dynamic"}`.
+- `set` and `off` change `led` in the state object. A client that shows the lighting effect has to expect `{"Other":7}`
+  there.
 
 ### Repairing a controller
 
@@ -309,6 +402,7 @@ Rules for every device command:
       "firmware": "1.10",
       "colour": 1,
       "hidraw": "/dev/hidraw13",
+      "extra_rev": 0,
       "calibration": null
     }
   ]
@@ -326,6 +420,7 @@ Rules for every device command:
 - `battery_percent`: smoothed 0..100, or `null` if unknown (e.g. no reply over the cable).
 - `charging`: `true`/`false` if known, else `null`.
 - `firmware`: controller firmware as `"major.minor"`, or `null`.
+- `extra_rev`: see "Settings of extra functions"; missing in earlier daemons. It starts at 0 when a controller connects.
 - `profiles`: `null` until a profile command has read the controller's configuration, then
   `{"active":0,"names":["GTA",null,null],"rev":2,"led":"Dynamic","unsaved":false,"active_saved":true}`. `unsaved` (missing
   up to daemon 0.1.5, which commits every write): the controller uses settings that are not in its flash

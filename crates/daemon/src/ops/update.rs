@@ -20,11 +20,14 @@ use std::time::{Duration, Instant};
 use eightbitdo_proto::commands::{self, Ack, Request};
 use eightbitdo_proto::crc16_modbus;
 use eightbitdo_proto::firmware::{self, Target};
+use eightbitdo_proto::profile::LedEffect;
+use eightbitdo_proto::rings;
 use eightbitdo_proto::ultimate2::{firmware_string, parse_status};
+use eightbitdo_proto::update::modules::{Contents, Module, RINGS, suffix};
 use eightbitdo_proto::update::{self, FileError, Record, UpdateFile};
 use serde_json::{Value, json};
 
-use super::{OpError, Sink, Transport};
+use super::{OpError, Sink, Transport, extra, read_led};
 
 mod recover;
 pub use recover::{Recover, recover};
@@ -43,14 +46,18 @@ const COMPARE: &str =
     "compare its firmware with the original (page Firmware in the app, or 8bitdo4linux firmware --compare)";
 
 /// `firmware install`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Install {
-    /// The content of the file, checked here whatever the client says about it.
+    /// The content of the vendor's file, checked here whatever the client says about it.
     pub file: Vec<u8>,
+    /// To be put into it, here: a finished image is never taken from a client.
+    pub functions: Vec<&'static Module>,
     /// Without it only the checks are made, which read.
     pub confirm: bool,
     pub allow_same_or_older: bool,
     pub allow_modified: bool,
+    /// Not from the client: what the controller showed before the ring light, if that is known.
+    pub stock_led: Option<LedEffect>,
 }
 
 /// One update at a time, and a cancel that is either in time or refused.
@@ -242,8 +249,10 @@ struct Ready<'a> {
     t: Box<dyn Transport>,
     /// See [`read_running`].
     before: Vec<(u16, u32)>,
-    /// What runs is a known original.
-    original: bool,
+    /// What runs is a known original, or one with extra functions.
+    known: bool,
+    /// What runs has the ring light.
+    rings: bool,
 }
 
 #[derive(Default)]
@@ -282,9 +291,10 @@ impl Checks {
             }
         };
         let target = file.target();
-        let (it, to) = (name(target), firmware_string(file.version()));
+        let (it, to) = (name(target), full_name(file.version(), file.functions()));
         (self.target, self.to) = (Some(target), Some(file.version()));
-        self.add("file", true, format!("8BitDo's original firmware {to} for the {it}"));
+        let original = if file.functions().is_empty() { "original " } else { "" };
+        self.add("file", true, format!("8BitDo's {original}firmware {to} for the {it}"));
 
         self.add(
             "settings",
@@ -331,7 +341,10 @@ impl Checks {
         self.add("device", true, format!("one {it}, connected by USB"));
 
         match self.look(&mut *t, &node, file, want, sink) {
-            Ok(Some((before, original))) => Some(Ready { file, node, t, before, original }),
+            Ok(Some((before, runs))) => {
+                let rings = runs.is_some_and(|has| has.functions.contains(&&RINGS));
+                Some(Ready { file, node, t, before, known: runs.is_some(), rings })
+            }
             Ok(None) => None,
             Err(e) => {
                 self.add("reading", false, format!("the {it} could not be read: {e}"));
@@ -340,7 +353,8 @@ impl Checks {
         }
     }
 
-    /// The checks of the device, with the end of [`Ready`]. `None`: it is not what it says.
+    /// The checks of the device, with the checksums of [`Ready`] and the functions in what runs, if it is known. `None`:
+    /// it is not what it says.
     fn look(
         &mut self,
         t: &mut dyn Transport,
@@ -348,7 +362,7 @@ impl Checks {
         file: &UpdateFile,
         want: &Install,
         sink: &mut Sink,
-    ) -> Result<Option<(Sums, bool)>, Trouble> {
+    ) -> Result<Option<(Sums, Option<Contents>)>, Trouble> {
         let (target, it) = (file.target(), name(file.target()));
         if target == Target::Dongle {
             let linked = is_linked(t, node)?;
@@ -373,8 +387,6 @@ impl Checks {
             return Ok(None);
         }
         self.from = Some(version);
-        let from = firmware_string(version);
-
         let waiting = read_record(t, target)?.is_waiting();
         self.add(
             "no other update",
@@ -391,18 +403,29 @@ impl Checks {
         );
 
         let before = read_running(t, (target, file.version()), "check", sink)?;
-        let original =
-            firmware::original(target, version).is_some_and(|o| o.iter().map(|b| b.sums).collect::<Vec<_>>() == before);
-        let text = match (original, want.allow_modified) {
+        let runs = firmware::recognise(target, version, &before);
+        let (known, from) = (runs.is_some(), firmware_string(version) + &runs.unwrap_or_default().suffix());
+        let text = match (known, want.allow_modified) {
             (true, _) => format!("the installed firmware is 8BitDo's {from}"),
             (false, true) => format!("the installed firmware ({from}) is not a known original; allowed"),
             (false, false) => format!(
                 "the installed firmware ({from}) is not a known original of 8BitDo; the command line replaces it with --allow-modified"
             ),
         };
-        self.add("installed firmware", original || want.allow_modified, text);
+        self.add("installed firmware", known || want.allow_modified, text);
 
-        let to = firmware_string(file.version());
+        // The second chip is only written if the version changes: that is left to an update with the original.
+        if !file.functions().is_empty() && version != file.version() {
+            let to = firmware_string(file.version());
+            let text = format!("they need the installed firmware {to}: install the same file first without them");
+            self.add("extra functions", false, text);
+        }
+        let to = full_name(file.version(), file.functions());
+        // An older version of the same functions is not "the same" either.
+        if version == file.version() && runs.is_some_and(|has| has.older || has.functions != file.functions()) {
+            self.add("version", true, format!("{to} replaces {from}"));
+            return Ok(Some((before, runs)));
+        }
         let (newer, allowed) = (file.version() > version, want.allow_same_or_older);
         let what = format!("{to} is {} the installed {from}", if newer { "newer than" } else { "not newer than" });
         let hint = match (newer, allowed) {
@@ -411,7 +434,7 @@ impl Checks {
             (false, false) => "; the command line installs it all the same with --allow-same-or-older",
         };
         self.add("version", newer || allowed, what + hint);
-        Ok(Some((before, original)))
+        Ok(Some((before, runs)))
     }
 }
 
@@ -434,10 +457,15 @@ fn leave_bootloader(target: Target) -> &'static str {
     }
 }
 
+/// "1.10", or "1.10 with extra functions: ...".
+fn full_name(version: u16, functions: &[&Module]) -> String {
+    firmware_string(version) + &suffix(functions)
+}
+
 /// Without an installation. An earlier one can have left something that may not start again.
-fn keeps(target: Target, original: bool) -> String {
+fn keeps(target: Target, known: bool) -> String {
     let it = name(target);
-    if original {
+    if known {
         return format!("the {it} keeps its old firmware");
     }
     format!(
@@ -474,7 +502,7 @@ pub fn install(
     let sink: &mut Sink = &mut percents(sink);
     let mut checks = Checks::default();
     let ready = checks.run(bus, file, want, unsaved, sink);
-    conclude("install", checks, want.confirm, ready, |r| update(bus, r, gate, sink))
+    conclude("install", checks, want.confirm, ready, |r| update(bus, r, want.stock_led, gate, sink))
 }
 
 /// One event per percent: there are thousands of packets.
@@ -607,14 +635,54 @@ fn record(t: &mut dyn Transport, file: &UpdateFile) -> Recorded {
     if waiting { Recorded::Unclear } else { Recorded::No }
 }
 
-fn update(bus: &mut dyn Bus, ready: Ready, gate: &Gate, sink: &mut Sink) -> End {
-    let Ready { file, node, mut t, before, original } = ready;
+/// Switches the ring light off before anything is written. Without its function the rings would stay dark, and nobody
+/// has tried what happens if it draws while a firmware is installed. Asked of every controller: one with a firmware that is
+/// not known may have the function too, and one without it can have been left with dark rings.
+fn update(bus: &mut dyn Bus, mut ready: Ready, stock: Option<LedEffect>, gate: &Gate, sink: &mut Sink) -> End {
+    let (target, known, has) = (ready.file.target(), ready.known, ready.rings);
+    let stays = ready.file.functions().contains(&&RINGS);
+    let left = match target {
+        Target::Dongle => Ok(false),
+        // An installation is also the way to repair the second chip, which does not answer then.
+        _ => match read_led(&mut *ready.t, &mut |_, _, _| {}) {
+            Err(_) if !has => Ok(false),
+            Err(e) => Err(e),
+            Ok(_) => extra::leave_rings(&mut *ready.t, stock).map(|(_, on)| on),
+        },
+    };
+    let was_on = match left {
+        Ok(on) => on,
+        Err(e) => {
+            let text =
+                "nothing was installed, because the ring light has to be off for it and could not be switched off";
+            return end("stopped", format!("{text}: {}; {}", e.msg, keeps(target, known)));
+        }
+    };
+    let mut e = transfer_and_install(bus, ready, gate, sink);
+    if was_on {
+        e.text += ". The ring light was switched off for the installation";
+        // Only if its function is there now and also after the next restart.
+        let there = match e.state {
+            "installed" | "installed_incomplete" => stays,
+            "stopped" | "cancelled" | "not_installed" => has,
+            _ => has && stays,
+        };
+        if there {
+            e.text += ". \"8bitdo4linux settings rings set <effect>\" switches it on again, and \"8bitdo4linux settings \
+                       rings get\" shows which effect is stored";
+        }
+    }
+    e
+}
+
+fn transfer_and_install(bus: &mut dyn Bus, ready: Ready, gate: &Gate, sink: &mut Sink) -> End {
+    let Ready { file, node, mut t, before, known, .. } = ready;
     let (target, it) = (file.target(), name(file.target()));
-    let cancelled = || end("cancelled", format!("cancelled; {}", keeps(target, original)));
+    let cancelled = || end("cancelled", format!("cancelled; {}", keeps(target, known)));
     let stopped = |why: String| {
         let text = format!(
             "nothing was installed: {why}; {}. Connect it again and start over; the parts that are done are skipped",
-            keeps(target, original)
+            keeps(target, known)
         );
         end("stopped", text)
     };
@@ -665,7 +733,7 @@ fn update(bus: &mut dyn Bus, ready: Ready, gate: &Gate, sink: &mut Sink) -> End 
     }
     drop(t);
     sink("restarting", 0, 0);
-    after(bus, file, &node, (&before, original), matches!(recorded, Recorded::Yes), sink)
+    after(bus, file, &node, (&before, known), matches!(recorded, Recorded::Yes), sink)
 }
 
 /// What a device that is back says about itself.
@@ -674,6 +742,18 @@ struct Back {
     waiting: bool,
     /// The second chip answers. A dongle has none.
     chip: bool,
+    /// It is set to the effect in which it shows only what the function for the ring light sends.
+    rings: bool,
+}
+
+/// For a firmware without that function. Otherwise it looks like a broken chip.
+fn dark(back: &Back) -> &'static str {
+    if back.rings {
+        ". The lights around the sticks are dark, because the controller is still set to the ring light, which this \
+         firmware does not have. \"8bitdo4linux settings rings off\" or the star button on the controller brings them back"
+    } else {
+        ""
+    }
 }
 
 fn look_again(t: &mut dyn Transport, (target, version): (Target, u16), sink: &mut Sink) -> Result<Back, Trouble> {
@@ -684,8 +764,9 @@ fn look_again(t: &mut dyn Transport, (target, version): (Target, u16), sink: &mu
     let running = read_running(t, (target, version), "compare", sink)?;
     let waiting = read_record(t, target)?.is_waiting();
     // Its answer comes from the second chip. The controller leaves out some of them (see `read_led`).
-    let chip = target == Target::Dongle || ask(t, &commands::led_effect_get(), TRIES).is_ok();
-    Ok(Back { running, waiting, chip })
+    let led = if target == Target::Dongle { None } else { ask(t, &commands::led_effect_get(), TRIES).ok() };
+    let rings = led.as_deref().and_then(commands::parse_led_effect) == Some(rings::EFFECT);
+    Ok(Back { running, waiting, chip: target == Target::Dongle || led.is_some(), rings })
 }
 
 /// Waits until the device is back, but not as `old`, and reads what runs on it. `None`: not in time.
@@ -709,12 +790,12 @@ fn after(
     bus: &mut dyn Bus,
     file: &UpdateFile,
     old: &Node,
-    (before, original): (&[(u16, u32)], bool),
+    (before, known): (&[(u16, u32)], bool),
     recorded: bool,
     sink: &mut Sink,
 ) -> End {
     let (it, how) = (name(file.target()), restart_how(file.target()));
-    let to = firmware_string(file.version());
+    let to = full_name(file.version(), file.functions());
     let Some(back) = come_back(bus, (file.target(), file.version()), old, sink) else {
         let nodes = bus.nodes();
         if nodes.iter().any(|n| n.kind == Kind::Bootloader) {
@@ -776,6 +857,13 @@ fn after(
                 ". But the chip for sticks, triggers and lights does not answer. Restart the controller; if that does not \
                  help, install the other version and then this one again"
             };
+            // They need this version to be there already.
+            if !back.chip && !file.functions().is_empty() {
+                text += ", first without extra functions, then with them";
+            }
+            if !file.functions().contains(&&RINGS) {
+                text += dark(&back);
+            }
         }
         let state = if back.chip { "installed" } else { "installed_incomplete" };
         return end(state, text);
@@ -785,24 +873,25 @@ fn after(
             "not_installed",
             format!(
                 "the {it} is back, and nothing was installed: {}. No update is waiting in it, and it can be tried again",
-                keeps(file.target(), original)
+                keeps(file.target(), known)
             ),
         );
     }
+    let without = if file.functions().is_empty() { "" } else { " without extra functions" };
     end(
         "damaged",
         format!(
-            "the {it} runs, but its firmware is neither the old nor the new one: {}, and install the file again now (on \
-             the command line with --allow-modified and --allow-same-or-older)",
+            "the {it} runs, but its firmware is neither the old nor the new one: {}, and install the file again now{without} \
+             (on the command line with --allow-modified and --allow-same-or-older)",
             stay_on(file.target())
         ),
     )
 }
 
 #[cfg(test)]
-mod sim;
+pub mod sim;
 #[cfg(test)]
 #[path = "../../../proto/src/update/synthetic.rs"]
 mod synthetic;
 #[cfg(test)]
-mod tests;
+pub mod tests;

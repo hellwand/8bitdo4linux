@@ -6,12 +6,14 @@ use crate::backup;
 use crate::client::RpcError;
 use crate::commands;
 use crate::device::{CURRENT_SLOT, Ctl, EditPage, Open, Target, plain_row};
+use crate::extra_lights::Section;
 use crate::library::{self, Steps};
 use crate::macro_editor::{self, Draft};
 use crate::macro_library::{MacroLibrary, choose_ini};
 use crate::macro_steps;
 use crate::model::{self, MotionSettings, StickRanges};
 use crate::ring_lights::{RingLights, StickLights};
+use crate::switch_off;
 use crate::vibration_test::VibrationTest;
 use adw::prelude::*;
 use eightbitdo_proto::kept::Kept;
@@ -20,6 +22,7 @@ use eightbitdo_proto::profile::{
     BUTTON_COUNT, Button, GamepadMode, LedEffect, MacroBindings, MacroRecord, MotionMethod, MotionTarget, Name, Output,
     Rumble, STOP_ENDLESS, Slot, feature, is_endless,
 };
+use eightbitdo_proto::rings;
 use gtk::{gio, glib};
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
@@ -55,7 +58,7 @@ pub fn group(title: &str, description: &str) -> adw::PreferencesGroup {
     g
 }
 
-fn switch_row(title: &str, subtitle: &str) -> adw::SwitchRow {
+pub fn switch_row(title: &str, subtitle: &str) -> adw::SwitchRow {
     adw::SwitchRow::builder().title(title).subtitle(subtitle).use_markup(false).build()
 }
 
@@ -1474,12 +1477,17 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     picture.append(&caption);
     let caption2 = caption.clone();
     let g2 = g.clone();
+    // Settings of the controller too, but not of 8BitDo's firmware.
+    let extra = (!is_file).then(|| Section::new(ctl));
     ctl.listeners.borrow_mut().push(Box::new(move |ctl| {
         if !is_file {
             g2.set_description(Some(&glib::markup_escape_text(&format!("Not part of {}.", ctl.name()))));
         }
         caption.set_text(&match (&ctl.target, ctl.known.active()) {
             (Target::File(_), _) => "Preview only. The lights on the controller do not change.".to_owned(),
+            _ if *ctl.led.borrow() == Some(rings::EFFECT) => {
+                "The controller shows the ring light, not the colors of a profile.".to_owned()
+            }
             (_, active) if active == Some(ctl.slot()) => "The controller shows your changes too.".to_owned(),
             (_, active) => {
                 let names = slot_names(ctl);
@@ -1613,11 +1621,21 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
             // Its own two rings show the lights already; the caption is about them too.
             pic.set_visible(!is(LedEffect::Custom));
             caption2.set_margin_top(if is(LedEffect::Custom) { 12 } else { 0 });
-            effect2.set_subtitle(model::LED_CHOICES.get(effect2.selected() as usize).map_or("", |c| c.2));
+            effect2.set_subtitle(
+                model::LED_CHOICES.get(effect2.selected() as usize).map_or(model::OTHER_EFFECT.1, |c| c.2),
+            );
         };
         let (u, c) = (update.clone(), Rc::downgrade(ctl));
         effect.connect_selected_notify(move |e| {
             u();
+            // The ring light cannot be chosen here: it has a group of its own.
+            let extra = model::LED_CHOICES.len() as u32;
+            if !page.loading()
+                && e.selected() < extra
+                && let Some(all) = e.model().and_downcast::<gtk::StringList>().filter(|m| m.n_items() > extra)
+            {
+                all.remove(extra);
+            }
             if let Some(c) = c.upgrade().filter(|_| is_file) {
                 *c.led.borrow_mut() = model::LED_CHOICES.get(e.selected() as usize).map(|(e, _, _)| *e);
             } else {
@@ -1677,8 +1695,14 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     let (current1, filled) = (current.clone(), Cell::new(false));
     page.set_hooks(
         move |ctl| {
-            let cur = model::shown_effect(*ctl.led.borrow());
-            set_combo_by_value(&e1, &model::LED_CHOICES.iter().map(|(e, n, _)| (*e, *n)).collect::<Vec<_>>(), cur);
+            let led = *ctl.led.borrow();
+            let mut all: Vec<_> = model::LED_CHOICES.iter().map(|(e, n, _)| (*e, *n)).collect();
+            // One that is not offered is one more entry: called "Off", it could not be switched off.
+            all.extend(led.filter(|l| matches!(l, LedEffect::Other(_))).map(|l| (l, model::OTHER_EFFECT.0)));
+            if e1.model().map_or(0, |m| m.n_items()) as usize != all.len() {
+                e1.set_model(Some(&gtk::StringList::new(&all.iter().map(|c| c.1).collect::<Vec<_>>())));
+            }
+            set_combo_by_value(&e1, &all, led.unwrap_or(LedEffect::Off));
             if let Some(p) = ctl.profile.borrow().as_ref() {
                 // The colour buttons show full-brightness colours, the slider the brightness.
                 let dim = model::Lighting::of(p);
@@ -1701,23 +1725,33 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
             e1.notify("selected");
         },
         move |ctl| {
-            let eff = model::LED_CHOICES.get(e2.selected() as usize).map_or(LedEffect::Off, |(e, _, _)| *e);
+            // `None`: it stays as it is.
+            let eff = model::LED_CHOICES.get(e2.selected() as usize).map(|(e, _, _)| *e);
             let l = current();
             let patch = match ctl.profile.borrow().as_ref() {
                 Some(p) => model::lighting_change(p, &l),
                 None => Some(model::lighting_patch(&l)),
             };
             let mut cmds: Vec<_> = patch.iter().map(|p| commands::settings_set(CURRENT_SLOT, p)).collect();
-            if eff != model::shown_effect(*ctl.led.borrow()) {
+            if let Some(eff) = eff.filter(|e| *e != ctl.led.borrow().unwrap_or(LedEffect::Off)) {
                 cmds.push(commands::led_set(eff));
             }
             Ok(cmds)
         },
     );
-    columns(
-        &[picture.upcast_ref(), custom.upcast_ref(), g.upcast_ref()],
-        &[dyn_g.upcast_ref(), hot_g.upcast_ref(), speed_g.upcast_ref(), sel_g.upcast_ref(), tools.upcast_ref()],
-    )
+    let mut left: Vec<&gtk::Widget> = vec![picture.upcast_ref(), custom.upcast_ref(), g.upcast_ref()];
+    let mut right: Vec<&gtk::Widget> =
+        vec![dyn_g.upcast_ref(), hot_g.upcast_ref(), speed_g.upcast_ref(), sel_g.upcast_ref(), tools.upcast_ref()];
+    if let Some(extra) = &extra {
+        let [ring_light, home_led] = extra.groups();
+        left.push(home_led.upcast_ref());
+        right.push(ring_light.upcast_ref());
+    }
+    let page = columns(&left, &right);
+    if let Some(extra) = extra {
+        page.connect_map(move |_| extra.opened());
+    }
+    page
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1907,7 +1941,10 @@ fn maintenance(ctl: &Rc<Ctl>) -> gtk::Widget {
             reset_dialog(&c);
         }
     });
-    let page = columns(&[g.upcast_ref()], &[backup::section(ctl).upcast_ref(), g2.upcast_ref()]);
+    let (switch_off, opened) = switch_off::section(ctl);
+    let page =
+        columns(&[g.upcast_ref(), switch_off.upcast_ref()], &[backup::section(ctl).upcast_ref(), g2.upcast_ref()]);
+    page.connect_map(move |_| opened());
     ctl.needs_read.borrow_mut().push(page.clone());
     page
 }
