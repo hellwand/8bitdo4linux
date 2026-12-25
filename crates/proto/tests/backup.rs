@@ -345,15 +345,18 @@ fn reading_names_every_macro_it_leaves_out() {
 fn restoring_any_effect_switches_the_ring_light_off() {
     let mut file = sample();
     let mut now = file.clone();
-    now.led = LedEffect::Other(7);
-    for (led, name) in [(LedEffect::Off, "led off"), (LedEffect::Custom, "led custom")] {
-        file.led = led;
-        assert_eq!(short(&Restore::new(&now, &file).unwrap()), [name, "activate 0 --persist"]);
+    // The star button chooses one of 8 to 12.
+    for ours in 7..=12 {
+        now.led = LedEffect::Other(ours);
+        for (led, name) in [(LedEffect::Off, "led off"), (LedEffect::Custom, "led custom")] {
+            file.led = led;
+            assert_eq!(short(&Restore::new(&now, &file).unwrap()), [name, "activate 0 --persist"]);
+        }
+        assert_eq!(Backup::parse(now.to_text().as_bytes()).unwrap().led, LedEffect::Off);
+        let c = Contents { mode: GamepadMode::Windows, active: None, slots: [None, None, None] };
+        let read = Backup::new(c, &json!({"effect": {"Other": ours}}), "ultimate2", None, UNIX_EPOCH).unwrap();
+        assert_eq!(read.led, now.led);
     }
-    assert_eq!(Backup::parse(now.to_text().as_bytes()).unwrap().led, LedEffect::Off);
-    let c = Contents { mode: GamepadMode::Windows, active: None, slots: [None, None, None] };
-    let read = Backup::new(c, &json!({"effect": {"Other": 7}}), "ultimate2", None, UNIX_EPOCH).unwrap();
-    assert_eq!(read.led, now.led);
 }
 
 #[test]

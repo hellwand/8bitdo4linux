@@ -215,13 +215,14 @@ project in it. Install it only if you accept that risk: if the controller does n
 ["Repairing a controller"](#repairing-a-controller), and that was not tried on a controller yet.
 
 All three were installed on one controller and work with the cable and over Bluetooth. Over 2.4 GHz the switch-off time
-works too; of `home-led` and `rings` only the older version 1 was tried there.
+works too; of `home-led` and `rings` only the older version 1 was tried there. **Version 3 of `rings`, with the star
+button and the breathing described below, was not tried on a controller yet**, only version 1 and 2.
 
 | `--with` | version | what it adds |
 |---|---|---|
 | `switch-off` | 1 | the time after which the controller switches itself off: 1 to 109 minutes, or never. 8BitDo's firmware: always 15 |
 | `home-led` | 2 | the brightness of the Home LED, 0 to 100 % |
-| `rings` | 2 | effects for the lights around the sticks: `rainbow`, `comet`, `sparks` (each button starts a wave), `battery` (a ring as full as the battery), `sticks` (each side shows where its stick is, or else its trigger or buttons) |
+| `rings` | 3 | effects for the lights around the sticks: `rainbow`, `comet`, `sparks` (each button starts a wave), `battery` (a ring as full as the battery), `sticks` (each side shows where its stick is, or else its trigger or buttons) |
 
     8bitdo4linux firmware install controller-1.10.dat --with switch-off --with home-led             # checks, changes nothing
     8bitdo4linux firmware install controller-1.10.dat --with switch-off --with home-led --confirm   # installs it
@@ -236,7 +237,7 @@ works too; of `home-led` and `rings` only the older version 1 was tried there.
 - What you do not name with `--with` is taken out. To take all out, install the same file without `--with`.
 - `firmware --compare` then says "8BitDo's 1.10 with extra functions: switch-off time, Home LED". 8BitDo's software only
   sees 1.10, and replaces the functions when it installs a firmware.
-- A function that is there in version 1 is called "older version" and goes on working. To get version 2, install the
+- A function that is there in an older version is called "older version" and goes on working. To get the new one, install the
   same functions again; no other flag is needed, and their settings stay.
 - The settings are for the controller: for all profiles, 2.4 GHz and Bluetooth. They are set over the cable or the
   dongle, not over Bluetooth. Until you set one, and after `default`, it is as with 8BitDo's firmware.
@@ -263,11 +264,21 @@ Ring light:
 
 - Speed and brightness are 0 to 100, colors are RRGGBB. What you leave out stays, or is the standard of the effect if
   another one was stored. `rainbow` has its own colors.
-- `sticks` needs version 2 of the function. The speed means nothing for it and for `battery`.
-- Version 2 sends less green in colors with more red than green, because orange looked yellowish on the controller. The
-  stored color stays the one that you chose.
+- `sticks` needs version 2 or later of the function. The speed means nothing for it and for `battery`.
+- Since version 3 the star button on the controller goes through all effects, as soon as a ring light is stored: Dynamic,
+  Fire Ring, Custom, Off, Rainbow, Comet, Sparks, Battery, Sticks, and Dynamic again. The one that is stored has your
+  settings, the others their standard and your brightness. What is stored does not change, and `settings rings get` says
+  which effect is shown. Hold the button for a second or more for 8BitDo's next effect. With an older version the star
+  button only has 8BitDo's effects.
+- After 5 minutes without input the ring light breathes slowly since version 3, also with the cable, until you use the
+  controller again. The older versions went dark then, but not with the cable.
+- Since version 2 it sends less green in colors with more red than green, because orange looked yellowish on the
+  controller. The stored color stays the one that you chose.
 - For this the chip that draws the lights is set to an effect in which it draws nothing itself. It replaces the lighting
-  effect of the controller until `settings rings off`, `settings led` or the star button on the controller.
+  effect of the controller until `settings rings off`, `settings led` or the star button on the controller chooses one of
+  8BitDo's.
+- A command counts also if you pressed the star button right before it. For that, `settings rings set` sets the effect
+  each time with version 3, which is a write in the memory of that chip.
 - `settings rings off` brings back the effect from before, or "Dynamic" if the daemon was restarted since then.
 - An installation switches the ring light off first, and you switch it on again if the function is still there. While
   an installed firmware waits for the restart of the controller, the ring light cannot be switched on.

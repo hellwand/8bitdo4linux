@@ -75,17 +75,18 @@ pub fn with_functions(set: &[&'static modules::Module]) -> Made {
     MADE.lock().unwrap().entry(set.iter().map(|m| m.name).collect()).or_insert_with(make).clone()
 }
 
-/// The same in version 1, which nothing makes any more: the entries in the directory, and the byte sum. The rest is only
-/// there for the real functions.
-pub fn older(set: &[&'static modules::Module]) -> Arc<Vec<u8>> {
+/// The same as an older release had it, which nothing makes any more: the versions in the directory, and the byte sum. The
+/// rest is only there for the real functions.
+pub fn older(set: &[&'static modules::Module], release: u8) -> Arc<Vec<u8>> {
     let mut file = with_functions(set).0.to_vec();
     let image = &mut file[28..];
     let main = u32::from_le_bytes(image[0x18..0x1C].try_into().unwrap()) as usize;
     let mut sum = u32::from_le_bytes(image[main..main + 4].try_into().unwrap());
     for i in 0..set.len() {
         let version = &mut image[0x6000 + 12 + 4 * i + 1];
-        sum -= u32::from(*version) - 1;
-        *version = 1;
+        let old = release.min(*version);
+        sum -= u32::from(*version - old);
+        *version = old;
     }
     image[main..main + 4].copy_from_slice(&sum.to_le_bytes());
     Arc::new(file)
@@ -141,12 +142,12 @@ impl Case {
         c
     }
 
-    /// The same from version 1 of `from`.
-    fn updating(from: &'static [&'static modules::Module], to: &[&'static modules::Module]) -> Case {
-        let c = Case::with(CABLE, older(from), with_functions(to));
+    /// The same from an older release of `from`.
+    fn updating(from: &'static [&'static modules::Module], release: u8, to: &[&'static modules::Module]) -> Case {
+        let c = Case::with(CABLE, older(from, release), with_functions(to));
         {
             let mut d = c.device.borrow_mut();
-            (d.original, d.functions, d.older) = (Some(110), from, true);
+            (d.original, d.functions, d.release) = (Some(110), from, release);
             if from.contains(&&RINGS) {
                 d.effect = 7;
             }
@@ -201,7 +202,10 @@ impl Case {
             other => panic!("{what}: {other}"),
         }
         // Without its function the ring light would be dark until somebody finds out why.
-        assert!(!ran_new || self.file.functions().contains(&&RINGS) || d.effect != 7, "{what}: dark rings");
+        assert!(
+            !ran_new || self.file.functions().contains(&&RINGS) || !(7..=12).contains(&d.effect),
+            "{what}: dark rings"
+        );
     }
 }
 
@@ -439,9 +443,9 @@ fn no_fault_at_any_packet_leaves_dark_rings_or_a_wrong_answer() {
     for (from, to) in changes {
         every_fault(|| Case::changing(from, to).nearly_staged());
     }
-    // From version 1 to the new one, and to the original.
-    for to in [&ALL[..], &[]] {
-        every_fault(|| Case::updating(&ALL, to).nearly_staged());
+    // From the older versions to the new one, and to the original.
+    for (release, to) in [(1, &ALL[..]), (2, &ALL), (2, &[])] {
+        every_fault(|| Case::updating(&ALL, release, to).nearly_staged());
     }
 }
 
@@ -449,12 +453,15 @@ fn no_fault_at_any_packet_leaves_dark_rings_or_a_wrong_answer() {
 #[test]
 fn every_set_of_functions_replaces_every_other_one() {
     let sets: Vec<_> = firmware::builds(CABLE, 110).iter().map(|b| b.has).collect();
-    let new: Vec<_> = sets.iter().filter(|has| !has.older).collect();
-    assert_eq!((sets.len(), new.len()), (14, 8));
-    // Version 1 is also replaced by the new one of the same functions. None of it needs a flag.
+    let new: Vec<_> = sets.iter().filter(|has| !has.is_outdated()).collect();
+    assert_eq!((sets.len(), new.len()), (18, 8));
+    // The older versions are also replaced by the new one of the same functions. None of it needs a flag.
     for (from, to) in sets.iter().flat_map(|a| new.iter().map(move |b| (a, *b))).filter(|(a, b)| a != b) {
-        let make = if from.older { Case::updating } else { Case::changing };
-        let (mut c, from, to) = (make(from.functions, to.functions).nearly_staged(), from.functions, to.functions);
+        let c = Case::updating(from.functions, from.release.max(1), to.functions);
+        let (mut c, star, from, to) = (c.nearly_staged(), from.version(&RINGS) == 3, from.functions, to.functions);
+        if star {
+            c.device.borrow_mut().effect = 11; // chosen with the star button
+        }
         let r = c.install(&Install { stock_led: Some(LedEffect::Off), ..WANT }).unwrap();
         let (text, what) = (r["text"].as_str().unwrap(), format!("{from:?} to {to:?}: {r}"));
         assert_eq!(r["state"], "installed", "{what}");
@@ -524,7 +531,7 @@ fn the_ring_light_is_switched_off_whatever_firmware_is_there() {
     let want = Install { allow_same_or_older: true, allow_modified: true, ..WANT };
     for known in [false, true] {
         let mut c = if known { Case::removing() } else { Case::changing(&modules::ALL, &[]) }.nearly_staged();
-        c.device.borrow_mut().effect = 7;
+        c.device.borrow_mut().effect = if known { 12 } else { 7 };
         if !known {
             c.device.borrow_mut().original = None;
         }
@@ -570,13 +577,16 @@ fn extra_functions_are_put_in_and_taken_out_without_a_flag() {
         assert!(r["state"] == "installed" && r["text"].as_str().unwrap().contains(text), "{r}");
         c.check("installed", "a change of functions");
     }
-    // From version 1 to the new one, and the user is told which of them are older.
-    let c = &mut Case::updating(&modules::ALL, &modules::ALL);
+    // From an older version to the new one, and the user is told which of them are older.
     let new = "1.10 with extra functions: switch-off time, Home LED, ring light";
-    let old = "1.10 with extra functions: switch-off time, Home LED (older version), ring light (older version)";
-    let dry = c.install(&Install { confirm: false, ..WANT }).unwrap();
-    let texts: Vec<_> = dry["checks"].as_array().unwrap().iter().map(|c| c["text"].as_str().unwrap()).collect();
-    assert!(dry["ready"] == true && texts.contains(&&*format!("{new} replaces {old}")), "{dry}");
+    let olds = ["switch-off time, Home LED (older version), ring light", "switch-off time, Home LED, ring light"];
+    for (release, old) in (1..).zip(olds) {
+        let c = &mut Case::updating(&modules::ALL, release, &modules::ALL);
+        let dry = c.install(&Install { confirm: false, ..WANT }).unwrap();
+        let texts: Vec<_> = dry["checks"].as_array().unwrap().iter().map(|c| c["text"].as_str().unwrap()).collect();
+        let want = format!("{new} replaces 1.10 with extra functions: {old} (older version)");
+        assert!(dry["ready"] == true && texts.contains(&&*want), "{dry}");
+    }
     // The same functions again are the same version again.
     let c = Case::with(CABLE, extended().0, extended());
     (c.device.borrow_mut().original, c.device.borrow_mut().functions) = (Some(110), &TIME_ONLY);
@@ -895,7 +905,7 @@ fn the_extra_functions_can_be_installed_and_used() {
     // Every set, with the checksums that it really has.
     for functions in firmware::builds(CABLE, 110)
         .iter()
-        .filter(|b| !b.has.older)
+        .filter(|b| !b.has.is_outdated())
         .map(|b| b.has.functions)
         .filter(|f| **f != [&SWITCH_OFF])
     {
@@ -919,10 +929,10 @@ fn vendors_1_10(files: &[Vec<u8>]) -> &[u8] {
     files.iter().find(|f| UpdateFile::parse(f).is_ok_and(is_right)).expect("controller 1.10")
 }
 
-/// The same from the real version 1 of the functions, if somebody has those images: recognised by what is in the flash,
-/// replaced without a flag, all settings kept, and the way back to the original.
+/// The same from the real older versions of the functions, if somebody has those images: recognised by what is in the
+/// flash, replaced without a flag, all settings kept, and the way back to the original.
 #[test]
-fn the_real_version_1_is_replaced_and_its_settings_stay() {
+fn the_real_older_versions_are_replaced_and_their_settings_stay() {
     use crate::ops::{extra, firmware::compare};
     let Some(dir) = std::env::var_os("EIGHTBITDO4LINUX_FIRMWARE_DIR") else {
         eprintln!("skipped: EIGHTBITDO4LINUX_FIRMWARE_DIR is not set");
@@ -930,8 +940,9 @@ fn the_real_version_1_is_replaced_and_its_settings_stay() {
     };
     let files = files_in(&dir);
     let file = vendors_1_10(&files);
-    let old = std::path::Path::new(&dir).join("version-1");
-    let old = if old.is_dir() { files_in(old.as_os_str()) } else { vec![] };
+    let dirs = ["version-1", "version-2"].map(|d| std::path::Path::new(&dir).join(d));
+    let old: Vec<_> = dirs.iter().filter(|d| d.is_dir()).flat_map(|d| files_in(d.as_os_str())).collect();
+    let mut seen = 0;
     for old in &old {
         let device = Rc::new(RefCell::new(Device::new(CABLE, old)));
         let open = || {
@@ -940,7 +951,11 @@ fn the_real_version_1_is_replaced_and_its_settings_stay() {
             bus.open(&node).unwrap()
         };
         let runs = compare(&mut *open()).unwrap()["controller"].clone();
-        assert!(runs["older"].as_array().is_some_and(|o| !o.is_empty()), "{runs}");
+        // Some sets are the same in all versions.
+        if runs["older"].as_array().unwrap().is_empty() {
+            continue;
+        }
+        seen += 1;
         let has = |name: &str| runs["functions"].as_array().unwrap().contains(&json!(name));
         if has("switch-off") {
             extra::switch_off_set(&mut *open(), eightbitdo_proto::switch_off::SwitchOff::after(30)).unwrap();
@@ -955,7 +970,7 @@ fn the_real_version_1_is_replaced_and_its_settings_stay() {
         }
         let shown = || {
             let d = device.borrow();
-            (d.limit(), d.home_led(), d.rings().map(<[u8]>::to_vec))
+            (d.limit(), d.home_led(), d.rings())
         };
         let before = shown();
         let functions: Vec<_> = modules::ALL.into_iter().filter(|m| has(m.name)).collect();
@@ -979,7 +994,7 @@ fn the_real_version_1_is_replaced_and_its_settings_stay() {
             assert_eq!(shown(), before);
         }
     }
-    eprintln!("{} images of version 1 were there and replaced", old.len());
+    eprintln!("{seen} images of older versions were there and replaced");
 }
 
 fn started() -> Gate {

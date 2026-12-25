@@ -4,6 +4,7 @@ use eightbitdo_proto::profile::{
     BUTTON_COUNT, Button, ENABLE_FLAG, LedEffect, MacroBindings, MacroRecord, MotionMethod, MotionTarget,
     NOT_ENABLE_FLAG, Name, Output, Slot, feature,
 };
+use eightbitdo_proto::rings;
 use serde_json::{Value, json};
 
 /// Human name of a physical input.
@@ -548,8 +549,17 @@ pub const LED_CHOICES: &[(LedEffect, &str, &str)] = &[
     (LedEffect::Off, "Off", "No lighting."),
 ];
 
-/// Title and hint for an effect that is not offered here. The controller only gets one from the extra function "ring light".
-pub const OTHER_EFFECT: (&str, &str) = ("Ring light", "Any other effect switches it off.");
+/// Title and hint for effects that are not offered here: those of the extra function "ring light", and any that we do not
+/// know.
+pub const RING_LIGHT: (&str, &str) = ("Ring light", "Any other effect switches it off.");
+pub const UNKNOWN_EFFECT: (&str, &str) =
+    ("Unknown", "An effect that this app does not know. Any other one replaces it.");
+
+/// Title and hint of an effect.
+pub fn about_effect(led: LedEffect) -> (&'static str, &'static str) {
+    let offered = LED_CHOICES.iter().find(|c| c.0 == led).map(|c| (c.1, c.2));
+    offered.unwrap_or(if rings::is_ours(led) { RING_LIGHT } else { UNKNOWN_EFFECT })
+}
 
 /// What "Steers" offers. "Off" is a real stored value too, but no choice: the switch covers it.
 pub const TARGET_CHOICES: &[(MotionTarget, &str)] =

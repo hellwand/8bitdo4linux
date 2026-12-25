@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use eightbitdo_proto::update::modules;
 
@@ -290,7 +291,7 @@ fn with_all(over_dongle: bool, full: bool) -> Shared {
 
 /// What the functions make of their records.
 fn shown(d: &Device) -> (u32, u32, Option<Vec<u8>>) {
-    (d.limit(), d.home_led(), d.rings().map(<[u8]>::to_vec))
+    (d.limit(), d.home_led(), d.rings())
 }
 
 /// They share a sector that is only erased as a whole.
@@ -310,7 +311,8 @@ fn a_change_of_one_value_keeps_the_others() {
         assert_eq!(shown(&d.borrow()), (8999, 2000, rainbow()));
         switch_on(&mut *open(d), rings(Kind::Battery)).unwrap();
         assert_eq!(shown(&d.borrow()).2.unwrap()[0], 4);
-        assert!(d.borrow().only_the_settings_changed() && d.borrow().effect_writes == 0);
+        assert!(d.borrow().only_the_settings_changed());
+        assert_eq!(d.borrow().effect_writes, 1, "only for the ring light");
     }
 }
 
@@ -340,20 +342,21 @@ fn the_time_of_the_first_build_stays_when_functions_are_added() {
     assert_eq!((limit, light, drawn.unwrap()[0]), (35999, 400, 2));
 }
 
+/// As [`with_all`] with everything set, with the functions as `release` had them.
+fn with_older(over_dongle: bool, release: u8) -> Shared {
+    let settings = with_all(over_dongle, true).borrow().flash(SETTINGS..SETTINGS + 0x1000).to_vec();
+    let mut d = Device::new(CABLE, &older(&modules::ALL, release));
+    d.put(SETTINGS, &settings);
+    (d.original, d.functions, d.release) = (Some(110), &modules::ALL, release);
+    (d.behind_dongle, d.effect) = (over_dongle, 7);
+    Rc::new(RefCell::new(d))
+}
+
 /// Version 1 of the ring light sends nothing for an effect that it does not know: the rings would keep the last picture.
 #[test]
 fn a_new_effect_is_refused_by_the_older_ring_light() {
     for over_dongle in [false, true] {
-        let d = &with_all(over_dongle, true);
-        let old = Device::new(CABLE, &older(&modules::ALL));
-        let settings = d.borrow().flash(SETTINGS..SETTINGS + 0x1000).to_vec();
-        *d.borrow_mut() = old;
-        {
-            let mut d = d.borrow_mut();
-            d.put(SETTINGS, &settings);
-            (d.original, d.functions, d.older) = (Some(110), &modules::ALL, true);
-            (d.behind_dongle, d.effect) = (over_dongle, 7);
-        }
+        let d = &with_older(over_dongle, 1);
         let get = rings_get(&mut *open(d)).unwrap().result;
         assert_eq!(get["effects"], json!(["rainbow", "comet", "sparks", "battery"]));
         let e = switch_on(&mut *open(d), rings(Kind::Sticks)).unwrap_err();
@@ -416,23 +419,123 @@ fn something_foreign_in_any_place_blocks_every_change() {
     }
 }
 
-/// The effect is a write in the second chip, which wears it, so it is sent once and not again for a new colour.
+/// The effect is a write in the second chip, which wears it. Without the star button of version 3 nobody else changes it,
+/// so it is not sent again for a new colour, nor to switch off what is off.
 #[test]
-fn the_ring_light_is_switched_on_once_and_off_to_what_was_there() {
+fn an_older_ring_light_is_switched_on_once() {
+    for (over_dongle, release) in [(false, 1), (true, 1), (false, 2), (true, 2)] {
+        let d = &with_older(over_dongle, release);
+        let get = rings_get(&mut *open(d)).unwrap().result;
+        assert_eq!((&get["version"], &get["shown"]), (&json!(release), &json!("rainbow")));
+        switch_on(&mut *open(d), rings(Kind::Battery)).unwrap();
+        assert_eq!(d.borrow().effect_writes, 0);
+        d.borrow_mut().effect = 2;
+        assert_eq!(rings_off(&mut *open(d), Some(LedEffect::Custom)).unwrap().result["led"], "Dynamic");
+        assert_eq!(d.borrow().effect_writes, 0, "it was off");
+        switch_on(&mut *open(d), rings(Kind::Battery)).unwrap();
+        assert_eq!((d.borrow().effect, d.borrow().effect_writes), (7, 1));
+        // Another firmware can have left a number that these do not draw. It is still not an effect of the controller.
+        d.borrow_mut().effect = 9;
+        let get = rings_get(&mut *open(d)).unwrap().result;
+        assert_eq!((&get["on"], &get["shown"]), (&json!(false), &json!(null)));
+        rings_off(&mut *open(d), None).unwrap();
+        assert_eq!(d.borrow().effect, 2);
+    }
+}
+
+/// The star button chooses an effect without the record. The user sees which one, and changing or switching off works
+/// from there as from the stored one.
+#[test]
+fn an_effect_of_the_star_button_is_shown_and_can_be_left() {
+    for over_dongle in [false, true] {
+        for (n, name) in [(8, "rainbow"), (9, "comet"), (10, "sparks"), (11, "battery"), (12, "sticks")] {
+            let d = &with_all(over_dongle, true);
+            d.borrow_mut().effect = n;
+            let get = rings_get(&mut *open(d)).unwrap().result;
+            assert_eq!((&get["on"], &get["shown"], &get["effect"]), (&json!(true), &json!(name), &json!("rainbow")));
+            assert_eq!(d.borrow().rings().unwrap()[0], n - 7);
+            // It is no effect of the controller to go back to later.
+            let mut stock = Some(LedEffect::Custom);
+            rings_set(&mut *open(d), rings(Kind::Comet), &mut stock).unwrap();
+            assert_eq!((d.borrow().effect, stock), (7, Some(LedEffect::Custom)));
+            d.borrow_mut().effect = n;
+            assert_eq!(rings_off(&mut *open(d), stock).unwrap().result, json!({"on": false, "led": "Custom"}));
+            assert_eq!(d.borrow().effect, 4);
+        }
+        // A number that nobody knows is neither ours nor off.
+        let d = &with_all(over_dongle, true);
+        d.borrow_mut().effect = 13;
+        let get = rings_get(&mut *open(d)).unwrap().result;
+        assert_eq!((&get["on"], &get["led"]), (&json!(false), &json!({"Other": 13})));
+    }
+}
+
+/// The second chip hears of the star button up to 3 s later. What the user does in the program after the press has to win,
+/// also if the controller already seems to have the wanted effect.
+#[test]
+fn a_command_wins_against_a_star_press_that_is_still_on_its_way() {
+    fn led(t: &mut dyn Transport, e: LedEffect) -> Result<Outcome, OpError> {
+        super::super::run(&super::super::Op::LedSet(e), None, t, &mut |_, _, _| {})
+    }
+    let changes: [(Change, u8, u8); 6] = [
+        (|t| switch_on(t, rings(Kind::Rainbow)), 7, 7),
+        (|t| switch_on(t, rings(Kind::Comet)), 2, 7),
+        (|t| rings_off(t, Some(LedEffect::Custom)), 9, 4),
+        (|t| rings_off(t, Some(LedEffect::Custom)), 6, 6),
+        (|t| led(t, LedEffect::Hotwheel), 3, 3),
+        (|t| led(t, LedEffect::Off), 12, 6),
+    ];
+    for (i, (change, before, after)) in changes.into_iter().enumerate() {
+        for (over_dongle, later) in [(false, 1500), (false, 3000), (true, 3000)] {
+            let d = &with_all(over_dongle, true);
+            d.borrow_mut().effect = before;
+            d.borrow_mut().press_star(10, Duration::from_millis(later));
+            change(&mut *open(d)).unwrap();
+            d.borrow_mut().wait(Duration::from_secs(5));
+            assert_eq!((d.borrow().effect, d.borrow().effect_writes), (after, 1), "{i}, {later} ms");
+        }
+    }
+}
+
+/// A command that comes while the second chip saves is acknowledged and lost, so it is sent once more. An answer that is
+/// only late must not cost another write.
+#[test]
+fn a_lost_effect_is_sent_once_more_and_a_late_answer_is_waited_for() {
+    let sent = |d: &Shared| d.borrow().got.iter().filter(|g| **g == (4, 0x40)).count();
+    let d = &with_all(false, true);
+    d.borrow_mut().effect = 2;
+    d.borrow_mut().lost_effects = 1;
+    switch_on(&mut *open(d), rings(Kind::Comet)).unwrap();
+    assert_eq!((d.borrow().effect, sent(d)), (7, 2));
+
+    let d = &with_all(false, true);
+    d.borrow_mut().lost_effects = 2;
+    assert!(rings_off(&mut *open(d), None).unwrap_err().msg.contains("did not switch the ring light off"));
+    assert_eq!(sent(d), 2, "not for ever");
+
+    let d = &with_all(false, true);
+    d.borrow_mut().saves_effect_for = Duration::from_millis(900);
+    assert_eq!(rings_off(&mut *open(d), Some(LedEffect::Custom)).unwrap().result["led"], "Custom");
+    assert_eq!((d.borrow().effect, sent(d)), (4, 1));
+}
+
+/// Every command for the effect is sent, for only that beats a star press on its way (see above).
+#[test]
+fn the_ring_light_is_switched_on_and_off_to_what_was_there() {
     let effects = ["rainbow", "comet", "sparks", "battery", "sticks"];
     for over_dongle in [false, true] {
         let d = &with_all(over_dongle, false);
         d.borrow_mut().effect = 4;
         assert_eq!(
             rings_get(&mut *open(d)).unwrap().result,
-            json!({"on": false, "stored": false, "led": "Custom", "effects": effects})
+            json!({"on": false, "stored": false, "led": "Custom", "version": 3, "effects": effects})
         );
         let mut stock = None;
         let out = rings_set(&mut *open(d), rings(Kind::Comet), &mut stock).unwrap();
-        let mut want = json!({"on": true, "stored": true, "effect": "comet", "speed": 20, "brightness": 100,
+        let mut want = json!({"on": true, "shown": "comet", "stored": true, "effect": "comet", "speed": 20, "brightness": 100,
             "color": "ff6000", "color2": "000010", "led": {"Other": 7}});
         assert_eq!((&out.result, out.led, stock), (&want, Some(rings::EFFECT), Some(LedEffect::Custom)));
-        want["effects"] = json!(effects);
+        (want["version"], want["effects"]) = (json!(3), json!(effects));
         assert_eq!(rings_get(&mut *open(d)).unwrap().result, want);
         assert_eq!(d.borrow().rings().unwrap(), [2, 51, 255, 0, 0x60, 0xFF, 0, 0, 0, 0x10]);
         // What is left out stays, but only for the same effect: the colors of the comet are no level of a battery.
@@ -444,13 +547,13 @@ fn the_ring_light_is_switched_on_once_and_off_to_what_was_there() {
         assert_eq!((&r["speed"], &r["color"], &r["color2"]), (&json!(5), &json!("0000ff"), &json!("000010")));
         let r = switch_on(&mut *open(d), rings(Kind::Battery)).unwrap().result;
         assert_eq!((&r["speed"], &r["color"]), (&json!(15), &json!("00ff20")));
-        assert_eq!(d.borrow().effect_writes, 1);
+        assert_eq!(d.borrow().effect_writes, 4);
 
-        // The star button: only `set` switches it on again, and reading does not.
+        // Another effect: only `set` switches it on again, and reading does not.
         d.borrow_mut().effect = 2;
         assert_eq!(rings_get(&mut *open(d)).unwrap().result["on"], false);
         assert_eq!(rings_off(&mut *open(d), Some(LedEffect::Custom)).unwrap().result["led"], "Dynamic");
-        assert_eq!(d.borrow().effect_writes, 1, "it was off");
+        assert_eq!((d.borrow().effect, d.borrow().effect_writes), (2, 5), "it was off");
         switch_on(&mut *open(d), rings(Kind::Battery)).unwrap();
         let off = rings_off(&mut *open(d), Some(LedEffect::Custom)).unwrap();
         assert_eq!((off.result, d.borrow().effect), (json!({"on": false, "led": "Custom"}), 4));
@@ -464,7 +567,7 @@ fn a_ring_light_that_does_not_come_on_is_not_called_on() {
     d.borrow_mut().keeps_effect = true;
     let e = switch_on(&mut *open(d), rings(Kind::Comet)).unwrap_err();
     assert!(e.msg.contains("is stored") && e.msg.contains("did not switch it on"), "{}", e.msg);
-    assert_eq!(d.borrow().effect_writes, 1, "it was acknowledged, so it is not sent again");
+    assert_eq!(d.borrow().effect_writes, 2, "it can have been lost, but not for ever");
     d.borrow_mut().effect = 7;
     assert!(rings_off(&mut *open(d), None).unwrap_err().msg.contains("did not switch the ring light off"));
 }

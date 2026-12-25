@@ -422,7 +422,7 @@ impl Checks {
         }
         let to = full_name(file.version(), file.functions());
         // An older version of the same functions is not "the same" either.
-        if version == file.version() && runs.is_some_and(|has| has.older || has.functions != file.functions()) {
+        if version == file.version() && runs.is_some_and(|has| has.is_outdated() || has.functions != file.functions()) {
             self.add("version", true, format!("{to} replaces {from}"));
             return Ok(Some((before, runs)));
         }
@@ -742,7 +742,7 @@ struct Back {
     waiting: bool,
     /// The second chip answers. A dongle has none.
     chip: bool,
-    /// It is set to the effect in which it shows only what the function for the ring light sends.
+    /// It is set to an effect in which it shows only what the function for the ring light sends.
     rings: bool,
 }
 
@@ -765,7 +765,7 @@ fn look_again(t: &mut dyn Transport, (target, version): (Target, u16), sink: &mu
     let waiting = read_record(t, target)?.is_waiting();
     // Its answer comes from the second chip. The controller leaves out some of them (see `read_led`).
     let led = if target == Target::Dongle { None } else { ask(t, &commands::led_effect_get(), TRIES).ok() };
-    let rings = led.as_deref().and_then(commands::parse_led_effect) == Some(rings::EFFECT);
+    let rings = led.as_deref().and_then(commands::parse_led_effect).is_some_and(rings::is_ours);
     Ok(Back { running, waiting, chip: target == Target::Dongle || led.is_some(), rings })
 }
 

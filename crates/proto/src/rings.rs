@@ -1,15 +1,43 @@
 //! What the lights around the sticks show with the extra function for it, see
 //! [`RINGS`](crate::update::modules::RINGS) (no I/O). Where it is stored: [`crate::extra`].
 //!
-//! The second chip draws the lights itself, but for its effect [`EFFECT`], with which it draws nothing. Then the
-//! function sends it what to show. That effect is a setting in the second chip, set with the same command as the others
-//! and kept over power-off.
+//! The second chip draws the lights itself, but for its effect [`EFFECT`] and the five after it, with which it draws
+//! nothing. Then the function sends it what to show, see [`shown`]. That effect is a setting in the second chip, set with
+//! the same command as the others and kept over power-off.
+//!
+//! Since version 3 of the function the star button on the controller goes through all effects, as soon as a record is
+//! stored: Dynamic, Fire Ring, Custom, Off, [`Kind::ALL`], Dynamic. It never changes the record.
 
 use crate::extra::RECORD_LEN;
 use crate::profile::{Colour, LedEffect};
 
-/// The lighting effect with which the second chip shows what the function sends. Without the function: dark.
+/// The lighting effect with which the second chip shows the effect of the record. Without the function: dark.
 pub const EFFECT: LedEffect = LedEffect::Other(7);
+
+/// The version of the function since which it has [`Kind::Sticks`].
+const STICKS_SINCE: u8 = 2;
+/// The version of the function since which the star button goes through its effects, and the lights breathe after 5
+/// minutes without input. Before that they went dark then, but not with a cable.
+pub const STAR_SINCE: u8 = 3;
+
+/// Is this lighting effect [`EFFECT`], or one that the star button sets for a [`Kind`]? The second chip draws nothing
+/// with any of them, whatever firmware runs.
+pub fn is_ours(led: LedEffect) -> bool {
+    matches!(led, LedEffect::Other(7..=12))
+}
+
+/// What version `version` of the function shows with the lighting effect `led` if `stored` is its record. The star button
+/// can choose another effect than the one of the record. That one has its standard, and the brightness of the record.
+pub fn shown(led: LedEffect, stored: Option<Rings>, version: u8) -> Option<Rings> {
+    let stored = stored?;
+    let kind = match led {
+        EFFECT => stored.kind,
+        LedEffect::Other(n @ 8..=12) if version >= STAR_SINCE => Kind::ALL[usize::from(n) - 8],
+        _ => return None,
+    };
+    let standard = Rings { brightness: stored.brightness, ..Rings::standard(kind) };
+    Some(if kind == stored.kind { stored } else { standard })
+}
 
 /// What the lights do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,9 +57,9 @@ pub enum Kind {
 impl Kind {
     pub const ALL: [Kind; 5] = [Kind::Rainbow, Kind::Comet, Kind::Sparks, Kind::Battery, Kind::Sticks];
 
-    /// Those that the function can show. `older`: its version 1.
-    pub fn shown_by(older: bool) -> &'static [Kind] {
-        if older { &[Kind::Rainbow, Kind::Comet, Kind::Sparks, Kind::Battery] } else { &Self::ALL }
+    /// Those that this version of the function can show.
+    pub fn shown_by(version: u8) -> &'static [Kind] {
+        if version < STICKS_SINCE { &[Kind::Rainbow, Kind::Comet, Kind::Sparks, Kind::Battery] } else { &Self::ALL }
     }
 
     /// For the command line and the socket.
@@ -130,6 +158,26 @@ mod tests {
     fn every_percent_comes_back() {
         assert!((0..=100).all(|p| Percent::new(p).unwrap().get() == p) && Percent::new(101).is_none());
         assert_eq!((Percent::new(0).unwrap().0, Percent::new(100).unwrap().0), (0, 255));
+    }
+
+    /// Why: with 8 to 12 the star button chose the effect. Called off, or shown as the stored one, the user would switch it
+    /// on or save it again for nothing. An older version of the function draws nothing then.
+    #[test]
+    fn the_star_button_can_show_another_effect_than_the_stored_one() {
+        let mine = Rings { speed: Percent(48), brightness: Percent(100), ..Rings::standard(Kind::Comet) };
+        for version in 1..=3 {
+            assert_eq!(shown(EFFECT, Some(mine), version), Some(mine));
+            for (n, kind) in (8..).zip(Kind::ALL) {
+                let other = Rings { brightness: Percent(100), ..Rings::standard(kind) };
+                let want = if kind == Kind::Comet { mine } else { other };
+                let led = LedEffect::Other(n);
+                assert!(is_ours(led) && shown(led, None, version).is_none());
+                assert_eq!(shown(led, Some(mine), version), (version == 3).then_some(want), "{n}");
+            }
+        }
+        for led in [LedEffect::Dynamic, LedEffect::Off, LedEffect::Other(5), LedEffect::Other(13)] {
+            assert!(!is_ours(led) && shown(led, Some(mine), 3).is_none());
+        }
     }
 
     /// The record that ran in the emulator: the colours are G R B there.

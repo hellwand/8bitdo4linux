@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
 use eightbitdo_proto::macros::{MacroFile, MacroUpload};
-use eightbitdo_proto::profile::{LedEffect, Output, is_endless};
-use eightbitdo_proto::rings::EFFECT;
+use eightbitdo_proto::profile::{Output, is_endless};
+use eightbitdo_proto::rings;
 use eightbitdo_proto::update::{UpdateFile, modules};
 use serde_json::Value;
 
@@ -100,7 +100,8 @@ pub enum SettingsCmd {
     /// Effects for the lights around the sticks (needs the extra function "rings")
     ///
     /// One value for the controller, like `switch-off`. While it is on, it replaces the lighting effect of the profiles;
-    /// `off`, `settings led` and the star button on the controller bring that back.
+    /// `off` and `settings led` bring that back. The star button on the controller goes through all effects, 8BitDo's and
+    /// these, once one is stored (needs version 3 of the function).
     #[command(subcommand)]
     Rings(RingsCmd),
     /// The place in the controller that holds the settings of all extra functions
@@ -159,7 +160,7 @@ pub enum RingsCmd {
     ///
     /// What you leave out stays as it is, or is the standard of this effect if another one was stored. `sparks` starts a
     /// wave with each button, `battery` lights as much of each ring as the battery has, `sticks` shows on each side where
-    /// the stick is, or else the trigger or the buttons; it needs version 2 of the function.
+    /// the stick is, or else the trigger or the buttons; it needs version 2 or later of the function.
     Set {
         /// rainbow, comet, sparks, battery or sticks
         effect: String,
@@ -284,9 +285,10 @@ pub enum FirmwareCmd {
     /// lights around the sticks (`settings rings set comet`). What you do not name is taken out. Only for the
     /// controller, with 8BitDo's 1.10 as the file and 1.10 already installed. The result is not 8BitDo's firmware any
     /// more. All three were installed on one controller and work with the cable and over Bluetooth. Over 2.4 GHz the
-    /// switch-off time works too; of `home-led` and `rings` only the older version 1 was tried there. If the
+    /// switch-off time works too; of `home-led` and `rings` only the older version 1 was tried there. Version 3 of `rings`,
+    /// with the star button and the breathing after 5 minutes, was not tried on a controller yet. If the
     /// controller does not start with it, the way back is `firmware recover`, which was not tried on a controller
-    /// yet. To get version 2 in place of version 1, install it in the same way. To take all out, install the same
+    /// yet. To get a new version in place of an older one, install it in the same way. To take all out, install the same
     /// file without --with.
     Install {
         /// 8BitDo's file, unmodified
@@ -511,7 +513,7 @@ fn home_led_text(v: &Value) -> String {
 }
 
 fn rings_text(v: &Value) -> String {
-    let led = format!("the controller shows its own lighting effect: {}", led_name(&v["led"]));
+    let led = format!("the controller shows its own lighting effect: {}", t(&v["led"]));
     // `off` does not read what is stored.
     let Some(stored) = v["stored"].as_bool() else { return format!("the ring light is off; {led}") };
     if !stored && is_ring_light(&v["led"]) {
@@ -532,7 +534,23 @@ fn rings_text(v: &Value) -> String {
         t(&v["color"]),
         t(&v["color2"])
     );
-    if v["on"] == true { format!("the ring light is on: {what}") } else { format!("stored: {what}. It is off; {led}") }
+    if v["on"] == true {
+        let shown = t(&v["shown"]);
+        if v["shown"].is_string() && shown != t(&v["effect"]) {
+            return format!(
+                "the ring light is on and shows {shown}, chosen with the star button on the controller, in its standard \
+                 colors and speed and with the stored brightness. Stored: {what}"
+            );
+        }
+        return format!("the ring light is on: {what}");
+    }
+    if is_ring_light(&v["led"]) {
+        return format!(
+            "stored: {what}. The lights around the sticks are dark: the controller is set to an effect that this version of \
+             the ring light does not have. \"settings rings set <effect>\" switches it on"
+        );
+    }
+    format!("stored: {what}. It is off; {led}")
 }
 
 /// A lighting effect. The one for the ring light has no name among those of the controller.
@@ -541,7 +559,7 @@ fn led_name(v: &Value) -> String {
 }
 
 fn is_ring_light(led: &Value) -> bool {
-    serde_json::from_value(led.clone()).is_ok_and(|e: LedEffect| e == EFFECT)
+    serde_json::from_value(led.clone()).is_ok_and(rings::is_ours)
 }
 
 fn repair_text(v: &Value) -> String {
@@ -939,13 +957,21 @@ mod tests {
         assert!(text(Value::Null, true).contains("does not switch off by itself"));
     }
 
-    /// Why: "stored" is not "on". The star button on the controller switches the ring light off, and nothing is broken then.
+    /// Why: "stored" is not "on". Until version 3 the star button on the controller switches the ring light off, and nothing is broken then.
     #[test]
     fn the_ring_light_and_the_home_led_say_what_is_there() {
-        let mut v = json!({"on": true, "stored": true, "effect": "comet", "speed": 20, "brightness": 100,
+        let mut v = json!({"on": true, "shown": "comet", "stored": true, "effect": "comet", "speed": 20, "brightness": 100,
             "color": "ff6000", "color2": "000010", "led": {"Other": 7}});
         assert_eq!(rings_text(&v), "the ring light is on: comet, speed 20, brightness 100 %, colors ff6000 and 000010");
-        (v["on"], v["led"]) = (json!(false), json!("Hotwheel"));
+        // The star button of version 3 chose another one. It is not what is stored, and the user has to find that too.
+        (v["shown"], v["led"]) = (json!("battery"), json!({"Other": 11}));
+        let text = rings_text(&v);
+        assert!(text.contains("on and shows battery") && text.contains("Stored: comet, speed 20"), "{text}");
+        // An older version draws nothing with that number.
+        (v["on"], v["shown"]) = (json!(false), Value::Null);
+        let text = rings_text(&v);
+        assert!(text.contains("dark") && text.contains("settings rings set") && !text.contains("its own"), "{text}");
+        v["led"] = json!("Hotwheel");
         let text = rings_text(&v);
         assert!(text.starts_with("stored: comet") && text.contains("off") && text.ends_with("Hotwheel"), "{text}");
         assert!(
@@ -955,7 +981,10 @@ mod tests {
         // The rings are dark then, and the user has to know how to get out of that.
         let dark = rings_text(&json!({"on": false, "stored": false, "led": {"Other": 7}}));
         assert!(dark.contains("dark") && dark.contains("settings rings off") && !dark.contains("its own"), "{dark}");
-        assert!(led_name(&json!({"Other": 7})).contains("ring light") && led_name(&json!("Off")) == "Off");
+        for n in 7..=12 {
+            assert!(led_name(&json!({"Other": n})).contains("ring light"), "{n}");
+        }
+        assert!(led_name(&json!("Off")) == "Off" && led_name(&json!({"Other": 13})).contains("13"));
         let home = |percent, stored| home_led_text(&json!({"percent": percent, "stored": stored}));
         assert!(
             home(100, false).ends_with("100 % brightness, the standard") && home(0, true).ends_with("0 % brightness")

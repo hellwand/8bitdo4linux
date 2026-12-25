@@ -30,7 +30,8 @@ All notable changes to this project are documented in this file. The format foll
 - App: "Extra functions" on the page Firmware puts the functions described below into 8BitDo's firmware 1.10, or takes
   them out again. With the switch-off time in it, the page Maintenance has "Switch off after", which is saved at once.
   With the other two, the page Lighting has "Ring light" (effect, speed, brightness, colors, off) and "Home LED"
-  (brightness), each with its own "Save", and says if there is a newer version of them. It is not 8BitDo's firmware any
+  (brightness), each with its own "Save", and says if there is a newer version of them. The page follows the star button
+  on the controller and keeps what you have not saved. It is not 8BitDo's firmware any
   more, and the way back if the controller does not start with it was not tried yet (#91).
 - Command line: extra functions for the controller. `8bitdo4linux firmware install <file> --with switch-off` puts a
   small change of this project into 8BitDo's firmware 1.10, on your computer, and installs it. After that
@@ -42,10 +43,13 @@ All notable changes to this project are documented in this file. The format foll
 - Command line: two more extra functions, alone or together with the others. `--with home-led`, then `settings
   home-led set 40`, sets the brightness of the Home LED in percent, down to dark. `--with rings`, then `settings rings
   set rainbow|comet|sparks|battery|sticks` with `--speed`, `--brightness`, `--color` and `--color2`, shows new effects
-  on the lights around the sticks; `settings rings off` brings the controller's own effect back. Both were installed
-  on one controller, in version 2, and work with the cable and over Bluetooth; over 2.4 GHz only the older version 1
-  was tried. A controller with version 1 is recognised, and version 2 can be installed over it; the settings stay
-  (#91).
+  on the lights around the sticks; `settings rings off` brings the controller's own effect back. Once a ring light is
+  stored, the star button on the controller goes through all effects: Dynamic, Fire Ring, Custom, Off, Rainbow, Comet,
+  Sparks, Battery, Sticks. After 5 minutes without input the ring light breathes, also with the cable. Both functions
+  were installed on one controller, in version 2, and work with the cable and over Bluetooth; over 2.4 GHz only the
+  older version 1 was tried. **Version 3 of `rings`, with the star button and the breathing, was not tried on a
+  controller yet.** A controller with an older version is recognised, and the new one can be installed over it; the
+  settings stay (#91).
 - Command line: `8bitdo4linux settings extra repair --confirm` erases a setting of an extra function of which only a part
   was written, because the power went, and keeps the others. Until then none of them can be changed (#91).
 

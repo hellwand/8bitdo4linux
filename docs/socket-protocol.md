@@ -57,7 +57,7 @@ Slots are 0-based. Complex values travel as one JSON string argument. A trailing
 | `["settings","led","get\|dynamic\|hotwheel\|custom\|off"]` | `{"effect":"Hotwheel"}`; setting also returns `"verified"` |
 | `["settings","switch-off","get"]`, `["settings","switch-off","set","<1-109>\|never"]`, `["settings","switch-off","default"]` | `{"minutes":30,"stored":true}`, see "Settings of extra functions" below |
 | `["settings","home-led","get"]`, `["settings","home-led","set","<0-100>"]`, `["settings","home-led","default"]` | `{"percent":40,"stored":true}`, see the same part |
-| `["settings","rings","get"]`, `["settings","rings","set","<effect>",…flags]`, `["settings","rings","off"]` | `{"on":true,"stored":true,"effect":"comet",…}`, see the same part |
+| `["settings","rings","get"]`, `["settings","rings","set","<effect>",…flags]`, `["settings","rings","off"]` | `{"on":true,"shown":"comet","stored":true,"effect":"comet",…}`, see the same part |
 | `["settings","extra","repair"]`, optional `"--confirm"` | `{"damaged":true,"repaired":false,"kept":[…],"lost":[…]}`, see the same part |
 | `["macro","upload","<MacroUpload JSON>"]` | `{"slot":0,"index":1,"steps":39,"verified":true}`. `device_error` if it breaks off or the steps read back differ. The macro may be incomplete then: a record with `max_steps` 0 and a `cycles_num` or `key_map` that is not 0, which plays nothing. Upload it again or delete it ("Saving a macro" in [profile-protocol.md](profile-protocol.md)) |
 | `["macro","read","<slot>","<index>"]` | `{"slot","index","name","trigger","cycles","interval_ms","steps":[…]}` |
@@ -187,11 +187,11 @@ from any connection, closing the connection that sent `install`, and stopping th
 ### Extra functions
 
 With `--with` the daemon puts changes of this project into 8BitDo's file and installs the result like any other. It
-installs `switch-off` in version 1, and `home-led` and `rings` in version 2. All three were installed on one controller
-and work with the cable and over Bluetooth. Over 2.4 GHz the switch-off time works too; of the other two only version 1
-was tried there. All combinations are possible, in any order. The daemon takes only 8BitDo's own file of controller 1.10,
-never a finished image, and the result has to have the known checksums of that combination. `bad_args` for an unknown
-function.
+installs `switch-off` in version 1, `home-led` in version 2 and `rings` in version 3. All three were installed on one
+controller and work with the cable and over Bluetooth. Over 2.4 GHz the switch-off time works too; of the other two only
+version 1 was tried there. Version 3 of `rings` was not tried on a controller yet, only version 1 and 2. All
+combinations are possible, in any order. The daemon takes only 8BitDo's own file of controller 1.10, never a finished
+image, and the result has to have the known checksums of that combination. `bad_args` for an unknown function.
 
 - The controller has to run 1.10 already, or the check `extra functions` fails, whatever the flags: its second chip
   is only written if the version changes, and that part cannot be undone if it breaks off.
@@ -199,9 +199,10 @@ function.
   the functions out. With the same functions it is the same version, unless one of them is there in an older version
   (`older` in `firmware compare`): then it is an update of the functions, which needs no flag either. The settings stay.
 - `text` and `checks` name the functions, and which of them are older versions; `from` and `to` are only the versions.
-- If the ring light is on, whatever firmware is installed, `--confirm` sets a lighting effect of the controller
-  itself before anything is transferred, as `settings rings off` does. If that is not possible, it ends as `stopped`.
-  `text` says that it was switched off. It stays off, also if the new firmware has `rings` or nothing was installed.
+- If the ring light is on (the lighting effects 7 to 12), whatever firmware is installed, `--confirm` sets a lighting
+  effect of the controller itself before anything is transferred, as `settings rings off` does. If that is not possible,
+  it ends as `stopped`. `text` says that it was switched off. It stays off, also if the new firmware has `rings` or
+  nothing was installed.
 - If a firmware without `rings` runs at the end and the effect of the ring light is still set, `text` says why the lights
   are dark. `firmware recover` does that too: it cannot switch the ring light off before.
 - `firmware recover` knows only the originals and has no `--with`.
@@ -241,30 +242,42 @@ on the dongle. Otherwise `no_function`. Only `settings rings off` works with eve
 `settings rings set <effect>`: `rainbow`, `comet`, `sparks`, `battery` or `sticks`, with the flags `--speed <0-100>`,
 `--brightness <0-100>`, `--color <RRGGBB>` and `--color2 <RRGGBB>` in any order. What is left out stays as it is stored
 for the same effect; if another effect was stored, or none, it is the standard of the new one. The speed means nothing
-for `battery` and `sticks`. `sticks` needs version 2 of the function: with version 1 it is refused with
+for `battery` and `sticks`. `sticks` needs version 2 or later of the function: with version 1 it is refused with
 `older_function`, and nothing is changed. The reply of `get` and `set`:
 
 ```json
-{"on":true,"stored":true,"effect":"comet","speed":20,"brightness":100,"color":"ff6000","color2":"000010","led":{"Other":7}}
+{"on":true,"shown":"comet","stored":true,"effect":"comet","speed":20,"brightness":100,"color":"ff6000","color2":"000010","led":{"Other":7}}
 ```
 
 - Only `get` also has `"effects":["rainbow","comet","sparks","battery","sticks"]`: those that the function in the
-  controller can show. With version 1 `sticks` is not in it.
-- `led` is the lighting effect of the controller, as in the state object. `{"Other":7}` is the one with which the
-  controller draws nothing itself and the function draws. `on` is `true` if it has that and a ring light is stored.
+  controller can show. With version 1 `sticks` is not in it. And `"version":3`, the version of the function.
+- `led` is the lighting effect of the controller, as in the state object. With `{"Other":7}` to `{"Other":12}` the
+  controller draws nothing itself and the function draws: with 7 the stored effect, and since version 3 with 8 to 12
+  `rainbow`, `comet`, `sparks`, `battery` and `sticks`, whatever is stored. An effect that is not the stored one has its
+  standard speed and colors, and the stored brightness. Other numbers are not known, and do not mean "off".
+- `shown` is the effect that the function draws now, or `null`, and `on` is `true` if it draws one. The other values are
+  always the stored ones, also if the star button has chosen another effect (`shown` is not `effect` then).
+- Since version 3 the star button goes through all effects as soon as a ring light is stored: `Dynamic`, `Hotwheel`,
+  `Custom`, `Off`, 8, 9, 10, 11, 12, and `Dynamic` again. It has 7 in place of the number of the stored effect. It does
+  not change what is stored. `led` in the state object follows with the next reading. With an older version, or with
+  nothing stored, it has only the effects of 8BitDo.
 - `{"on":false,"stored":false,"led":"Dynamic"}` if nothing is stored. `stored` without `on`: the star button on the
   controller or `settings led` has switched it off; `set` switches it on again.
-- `set` stores the values first. Then it sets the lighting effect, and only if it is another one, for each time is a
-  write in the controller's second chip. A `device_error` says so if
+- `set` stores the values first. Then it sets the lighting effect. Each time is a write in the controller's second chip,
+  so with version 1 and 2 only if it is another one. With version 3 always: the second chip hears of a press of the star
+  button up to 3 s later, and until then only this command makes the controller forget it. A `device_error` says so if
   the values are stored but the light is not on.
+- `set`, `off`, `settings led` and `reset` read the effect back. If it is another one, they read it again after a second,
+  and if it still is, they set it once more.
 - `set` is refused with `device_busy` while an installed firmware waits for the restart of the controller: it may not
   have the function, and the rings would be dark then.
 - `{"on":false,"stored":false,"led":{"Other":7}}`: the effect is set, but there is nothing to draw. The rings are dark or
   keep the last picture until `set` or `off`.
-- `off` sets the lighting effect from before, which the daemon remembers until it ends, else `Dynamic`. It writes
-  nothing if the ring light is not on. The values stay stored. The reply is `{"on":false,"led":"Dynamic"}`.
+- `off` sets the lighting effect from before, which the daemon remembers until it ends, else `Dynamic`. If the ring
+  light is not on, it writes nothing, but with version 3 it sets the same effect again, for the reason above. The values
+  stay stored. The reply is `{"on":false,"led":"Dynamic"}`.
 - `set` and `off` change `led` in the state object. A client that shows the lighting effect has to expect `{"Other":7}`
-  there.
+  to `{"Other":12}` there.
 
 ### Repairing a controller
 

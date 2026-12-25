@@ -75,7 +75,7 @@ Mappings, combinations and macros of the active profile act in D-input mode too 
 | `read_header` | `02 00`, len 20, total 20 | `cur_slot` in the first two data bytes |
 | `write_range` / `write_object` | `01 00`, len <= 45, total 0x638, offset | ack, `[6..7]` = bytes accepted |
 | `commit(bank)` | `14 00 <bank>`, then `06 00 23 01` | ack `06`; slow (flash), 4 s timeout [H] |
-| `led_effect_set` / `led_effect_get` | `40 00 <n>` / `41 00` | effect in data byte 18: 2 dynamic, 3 hotwheel, 4 custom, 6 off. 5 is off too on a normal controller, but a Dynamic theme of the Wuchang edition [V code]; the star button and we write 6 [V], the vendor app 5 there. Over the cable about one in ten `41 00` gets no answer, the next one always does [V] |
+| `led_effect_set` / `led_effect_get` | `40 00 <n>` / `41 00` | effect in data byte 18: 2 dynamic, 3 hotwheel, 4 custom, 6 off. 5 is off too on a normal controller, but a Dynamic theme of the Wuchang edition [V code]; the star button and we write 6 [V], the vendor app 5 there. 7 to 12: the ring light, see "Their settings". Over the cable about one in ten `41 00` gets no answer, the next one always does [V] |
 | `device_info` | `00 01` | firmware, beta, PID (0x6012 cable, 0x6013 dongle) of the attached device [V] |
 | `input_mode` | `05 01` | byte 18 = transport switch position: 1 = 2.4 GHz/USB, 0 = Bluetooth. Not the output mode (X-input/D-input/Switch), which is picked by a button held at power-on (hold B, press Home = D-input; Home alone = X-input [V]) and cannot be read or set by a command; it shows as the dongle's USB id (310b X-input, 6012 D-input, 057e:2009 Switch). Decides the profile bank at the next restart; not used for commits, see "Two profile stores". [V read, V meaning] |
 | `attached_pid` | ch5 `08` | PID in `[18..19]` [V] |
@@ -158,9 +158,10 @@ dongle and, over the dongle, a controller [V]. We use channel 5 only: the dongle
 
 ## Extra functions (`update::modules`)
 
-For `firmware install --with`. `build` puts in `switch-off` in version 1, `home-led` and `rings` in version 2. All
-three were installed on one controller and work with the cable and over Bluetooth [V]. Over 2.4 GHz the switch-off time
-works too [V]; of the other two only version 1 was tried there. A function is a `Module`: the places in the running image of
+For `firmware install --with`. `build` puts in `switch-off` in version 1, `home-led` in version 2 and `rings` in version 3.
+All three were installed on one controller and work with the cable and over Bluetooth [V]. Over 2.4 GHz the switch-off
+time works too [V]; of the other two only version 1 was tried there. Version 3 of `rings` was not tried on a controller
+yet, only version 1 and 2. A function is a `Module`: the places in the running image of
 controller 1.10 that it changes, and its entry in the directory. `build` is one function without I/O: 8BitDo's file,
 known by its SHA-256, and a set of modules give a new file, always the same, whose SHA-256 has to be the known one of
 that set. `UpdateFile::parse_with` makes the packets of it and compares its checksums with the known ones.
@@ -172,20 +173,26 @@ that set. `UpdateFile::parse_with` makes the packets of it and compares its chec
 | 0xF3D0 | 4 | `switch-off`: the call, in place of loading the counter and the limit 8999 |
 | 0xB100 | 256 | `home-led`: its code and constants |
 | 0xF736, 0xFBAC | 4 each | `home-led`: the calls, every 200 ms and before the controller switches off |
-| 0xC000 | 1044 | `rings`: its code and constants |
+| 0xC000 | 1236 | `rings`: its code and constants |
+| 0xCC00 | 468 | `rings`: its code for the star button |
 | 0xD986, 0xFD92 | 4 each | `rings`: the calls, in the main loop and before each message to the second chip |
+| 0xD99C, 0x11C7C | 4 each | `rings`: the calls for the star button, before the message with the buttons and when `40` sets an effect |
 | 0x1CA60 | 8 | CRC-32 and byte sum of the image |
 
-- The places at 0xB000, 0xB100 and 0xC000 are empty in the original. The numbers of the modules are 1, 2 and 8. Version,
-  headers and the second chip's image stay the same.
+- The places at 0xB000, 0xB100, 0xC000 and 0xCC00 are empty in the original. The numbers of the modules are 1, 2 and 8.
+  Version, headers and the second chip's image stay the same.
 - The directory is no proof. `firmware::builds` has the checksums of all blocks for the original and for every set of
-  modules, and `firmware::recognise` compares all of them. It also knows the six sets with version 1 of `home-led` or
-  `rings` (224 and 796 bytes in the same places). Records of version 1 are valid in version 2.
+  modules, and `firmware::recognise` compares all of them. It also knows the older sets: the four with version 2 of
+  `rings` (1044 bytes at 0xC000, without the code and the calls for the star button) and the six with version 1 of
+  `home-led` or `rings` (224 and 796 bytes in the same places). Records of an older version are valid in the later ones.
 - `home-led`, version 2: if the record reads as erased, the last brightness stays for 2 s, so that the LED does not
   flash while a setting is saved. This needs a chip register that gives back what was written into it, which only the
   controller can show; if it does not, the LED flashes as with version 1.
 - `rings`, version 2: the effect `sticks`; the comet changes the ring on the side where they are next to each other; and
   less green in colors with more red than green. The record keeps the color that was chosen.
+- `rings`, version 3: the star button goes through all effects, see below, and after 5 minutes without input the lights
+  breathe, down to a sixteenth, also with the cable. Any input ends that. Version 1 and 2 were dark then, but not with
+  the cable.
 
 ### Their settings (`extra`, `switch_off`, `home_led`, `rings`)
 
@@ -208,7 +215,7 @@ record a module does what the original does.
 | offset | size | `rings`, at 0x780E0 |
 |---|---|---|
 | 0 | 4 | `RNG1` |
-| 4 | 1 | effect: 1 rainbow, 2 comet, 3 sparks, 4 battery, 5 sticks (only version 2; version 1 sends nothing then) |
+| 4 | 1 | effect: 1 rainbow, 2 comet, 3 sparks, 4 battery, 5 sticks (since version 2; version 1 sends nothing then) |
 | 5 | 1 | speed, 0 to 255. Means nothing for 4 and 5 |
 | 6 | 1 | brightness, 0 to 255 |
 | 7 | 1 | 0 |
@@ -227,9 +234,22 @@ The packets are constants, and only the place (one of three) and the record are 
 and slot 7 the controller's own address, and the firmware checks nothing. The builders for macros still refuse slot 6.
 
 `rings` draws only while the second chip has the lighting effect 7 (`40 00 07`, read with `41`), in which that chip
-draws nothing itself [V].
+draws nothing itself [V], or since version 3 also one of 8 to 12.
+
+| effect | |
+|---|---|
+| 7 | what the record says |
+| 8 to 12 | rainbow, comet, sparks, battery, sticks. If the record is for another one: standard speed and colors, and the brightness of the record |
+
+Since version 3 a short press of the star button leads from 2 over 3, 4 and 6 to 8 to 12 and back to 2, if there is a
+valid record. In place of the number of the effect that is in the record it has 7. Held for a second or more it does what
+8BitDo's firmware does: the next one of 8BitDo's effects, or the first after ours. It never writes the record. `41` can still
+have the effect from before for up to 3 s after a press, and only a `40` makes the controller forget a press that the
+second chip has not heard of yet.
+
 The second chip keeps the effect over power-off, and each `40` writes a page of its flash, also with the same value. So
-it is sent only if `41` says another one. The star button leads from 7 to 2.
+with version 1 and 2 it is sent only if `41` says another one, and with version 3 once for each command of the user. There
+the star button leads from 7 to 2.
 
 ## Repairing a controller from its bootloader
 

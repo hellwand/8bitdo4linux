@@ -117,7 +117,11 @@ fn active_text(active: Option<usize>) -> String {
 }
 
 fn led_text(led: LedEffect) -> String {
-    if led == rings::EFFECT { "ring light".into() } else { format!("{led:?}") }
+    match led {
+        led if rings::is_ours(led) => "ring light".into(),
+        LedEffect::Other(n) => format!("unknown ({n})"),
+        led => format!("{led:?}"),
+    }
 }
 
 /// Says which macros a backup lacks, and why.
@@ -146,7 +150,7 @@ pub fn backup(socket: &Path, a: BackupArgs) -> Result<(), String> {
     }
     println!("  active: {}   LED effect: {}", active_text(b.active), led_text(b.led));
     if let LedEffect::Other(_) = b.led {
-        println!("  the ring light is not in the file: restoring it sets the LED effect to Off");
+        println!("  this LED effect is not in the file: restoring it sets the effect to Off");
     }
     println!("not in the file: pairings, calibration, and the profiles for the other position of the switch");
     warn_missing(&b);

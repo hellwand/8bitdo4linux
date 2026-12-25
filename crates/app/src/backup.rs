@@ -204,9 +204,7 @@ fn ask(ctl: &Rc<Ctl>, file: Backup) {
             list.append(&plain_row(title, &text));
         };
         changes("Active profile", active_text);
-        changes("Lighting effect", |b| {
-            model::LED_CHOICES.iter().find(|c| c.0 == b.led).map_or(model::OTHER_EFFECT.0, |c| c.1).to_owned()
-        });
+        changes("Lighting effect", |b| model::about_effect(b.led).0.to_owned());
         let lost: Vec<Kept> =
             (0..now.slots.len()).filter(|n| plan.changed[*n]).filter_map(|n| now.slots[n].clone()).collect();
         let keep = adw::SwitchRow::builder().title("Keep the replaced profiles on this computer").active(true).build();

@@ -18,8 +18,8 @@ use crate::switch_off::{may_be_over, press_first};
 use crate::versions::Version;
 use crate::wheel::{ColourPick, Rgb};
 use adw::prelude::*;
-use eightbitdo_proto::profile::Colour;
-use eightbitdo_proto::rings::{EFFECT, Kind, Percent, Rings};
+use eightbitdo_proto::profile::{Colour, LedEffect};
+use eightbitdo_proto::rings::{self, Kind, Percent, Rings, STAR_SINCE};
 use eightbitdo_proto::update::modules::{self, HOME_LED, Module, RINGS, SWITCH_OFF};
 use gtk::glib;
 use serde_json::Value;
@@ -49,6 +49,11 @@ impl Extras {
     /// The ring light that the controller has stored.
     pub fn stored_rings(&self) -> Option<Rings> {
         self.rings.as_ref().and_then(|r| r.rings)
+    }
+
+    /// What the ring light shows with this lighting effect: the star button can choose another one than the stored.
+    fn shown_rings(&self, led: Option<LedEffect>) -> Option<Rings> {
+        self.rings.as_ref().and_then(|r| rings::shown(led?, r.rings, r.version))
     }
 }
 
@@ -84,6 +89,10 @@ fn dimmed(c: Rgb, v: u8) -> Rgb {
 
 /// A background that is off gets this brightness when a color is chosen for it, or nothing would be seen of that.
 const VISIBLE: f64 = 32.0;
+
+const ABOUT_RINGS: &str = "Effects of this project, not 8BitDo's. One for all profiles, and not in a backup.";
+const ABOUT_STAR: &str = "Once you have saved one, the star button on the controller goes through all effects, 8BitDo's and \
+                          these. After 5 minutes without input the lights breathe.";
 
 struct Slider {
     row: adw::ActionRow,
@@ -185,9 +194,10 @@ pub struct Section {
     off: gtk::Button,
     /// The entries of `effect`.
     kinds: RefCell<Vec<Kind>>,
-    /// What the ring light was filled with. If it shows something else, the user has changed it.
+    /// What the ring light was filled with: what the controller shows, or else what it has stored. If the group shows
+    /// something else, the user has changed it.
     filled: Cell<Rings>,
-    /// The effect that is shown, and what the user has changed on others without saving it.
+    /// The effect that is in the group, and what the user has changed on others without saving it.
     shown: Cell<Kind>,
     drafts: RefCell<Vec<Rings>>,
     home: Part,
@@ -228,7 +238,7 @@ impl Section {
         let rings = Part::new(
             &RINGS,
             "Ring light",
-            "Effects of this project, not 8BitDo's. One for all profiles, and not in a backup.",
+            ABOUT_RINGS,
             vec![
                 effect.clone().upcast(),
                 speed.row.clone().upcast(),
@@ -315,6 +325,7 @@ impl Section {
         let s = Rc::downgrade(self);
         ctl.listeners.borrow_mut().push(Box::new(move |ctl| {
             let Some(s) = s.upgrade() else { return };
+            s.follow(ctl);
             s.changed();
             s.look_again(ctl);
         }));
@@ -359,10 +370,28 @@ impl Section {
         }
     }
 
+    /// Shows another effect that the controller has now, by its star button.
+    fn follow(&self, ctl: &Ctl) {
+        // Not before the group was filled the first time.
+        let known = ctl.known.extras.borrow().rings.clone().filter(|_| !self.kinds.borrow().is_empty());
+        if known.as_ref().is_some_and(|r| self.on_controller(r) != self.filled.get()) {
+            self.show_rings(&known.expect("just looked"), false);
+        }
+    }
+
+    /// What [`Section::filled`] should be.
+    fn on_controller(&self, r: &RingLight) -> Rings {
+        let led = self.ctl.upgrade().and_then(|c| *c.led.borrow());
+        let shown = led.and_then(|led| rings::shown(led, r.rings, r.version));
+        shown.or(r.rings).unwrap_or_else(|| Rings::standard(Kind::ALL[0]))
+    }
+
     /// What the user has changed stays, unless `all`.
     fn show_rings(&self, r: &RingLight, all: bool) {
-        let stored = r.rings.unwrap_or_else(|| Rings::standard(Kind::ALL[0]));
+        let now = if all { r.rings } else { None }.unwrap_or_else(|| self.on_controller(r));
         let keep = (!all && self.wanted() != self.filled.get()).then(|| self.wanted());
+        // The same for an effect that is not in the group at the moment.
+        let keep = keep.or_else(|| self.take_draft(now.kind).filter(|_| !all));
         if *self.kinds.borrow() != r.effects {
             self.filling.set(true);
             let names: Vec<_> = r.effects.iter().map(|k| about(*k).0).collect();
@@ -370,8 +399,10 @@ impl Section {
             self.kinds.borrow_mut().clone_from(&r.effects);
             self.filling.set(false);
         }
-        self.filled.set(stored);
-        self.fill(keep.unwrap_or(stored));
+        self.filled.set(now);
+        self.fill(keep.unwrap_or(now));
+        let star = if r.version >= STAR_SINCE { format!("{ABOUT_RINGS} {ABOUT_STAR}") } else { ABOUT_RINGS.to_owned() };
+        self.rings.group.set_description(Some(&star));
         self.rings.show_settings(true);
         self.show_kind();
         self.changed();
@@ -421,10 +452,18 @@ impl Section {
         }
     }
 
-    /// What an effect has if the user changes nothing: what is stored for it, or else its standard.
+    /// What an effect has if the user changes nothing: what the controller shows or has stored for it, or else its standard.
     fn unchanged(&self, kind: Kind) -> Rings {
-        let stored = self.filled.get();
-        if stored.kind == kind { stored } else { Rings::standard(kind) }
+        let stored = self.ctl.upgrade().and_then(|c| c.known.extras.borrow().stored_rings());
+        let known = [Some(self.filled.get()), stored].into_iter().flatten();
+        known.into_iter().find(|r| r.kind == kind).unwrap_or_else(|| Rings::standard(kind))
+    }
+
+    /// What the user has changed on an effect that was left, once.
+    fn take_draft(&self, kind: Kind) -> Option<Rings> {
+        let mut drafts = self.drafts.borrow_mut();
+        let i = drafts.iter().position(|d| d.kind == kind)?;
+        Some(drafts.swap_remove(i))
     }
 
     /// Another effect: as the user has left it, or unchanged.
@@ -433,15 +472,11 @@ impl Section {
             return;
         }
         let (kind, left) = (self.kind(), Rings { kind: self.shown.get(), ..self.wanted() });
-        let draft = {
-            let mut drafts = self.drafts.borrow_mut();
-            drafts.retain(|d| d.kind != left.kind);
-            if left != self.unchanged(left.kind) {
-                drafts.push(left);
-            }
-            drafts.iter().find(|d| d.kind == kind).copied()
-        };
-        self.fill(draft.unwrap_or_else(|| self.unchanged(kind)));
+        self.take_draft(left.kind);
+        if left != self.unchanged(left.kind) {
+            self.drafts.borrow_mut().push(left);
+        }
+        self.fill(self.take_draft(kind).unwrap_or_else(|| self.unchanged(kind)));
         self.show_kind();
         self.changed();
     }
@@ -462,9 +497,11 @@ impl Section {
     /// Says whether the controller has what the groups show.
     fn changed(&self) {
         let Some(ctl) = self.ctl.upgrade().filter(|_| !self.filling.get()) else { return };
-        let stored = ctl.known.extras.borrow().stored_rings();
-        let (on, same) = (is_on(&ctl), stored == Some(self.wanted()));
+        let shown = ctl.known.extras.borrow().shown_rings(*ctl.led.borrow());
+        let (on, same) = (is_on(&ctl), shown == Some(self.wanted()));
+        let by_star = shown.is_some_and(|s| ctl.known.extras.borrow().stored_rings().is_some_and(|r| r.kind != s.kind));
         let (title, text) = match (on, same) {
+            (true, true) if by_star => ("On", "The controller shows this effect. You chose it with the star button."),
             (true, true) => ("On", "The controller shows this effect."),
             (true, false) => ("Not saved yet", "The controller does not show your changes before you save them."),
             (false, _) => ("Off", "Switching it on replaces the lighting effect of 8BitDo."),
@@ -611,9 +648,9 @@ impl Section {
             Section::own_change(ctl);
             let known = {
                 let mut known = ctl.known.extras.borrow_mut();
-                // This reply does not say which effects there are.
-                let effects = known.rings.take().map(|r| r.effects).unwrap_or_default();
-                known.rings.insert(RingLight { effects, ..r }).clone()
+                // This reply does not say which effects there are, nor the version.
+                let (effects, version) = known.rings.take().map(|r| (r.effects, r.version)).unwrap_or_default();
+                known.rings.insert(RingLight { effects, version, ..r }).clone()
             };
             s.show_rings(&known, true);
             ctl.effect_set(known.led, replaces.as_ref());
@@ -656,7 +693,7 @@ impl Section {
 
 /// The controller shows the ring light, or nothing if none is stored.
 fn is_on(ctl: &Ctl) -> bool {
-    *ctl.led.borrow() == Some(EFFECT)
+    ctl.led.borrow().is_some_and(rings::is_ours)
 }
 
 fn no_reply() -> Result<Value, RpcError> {

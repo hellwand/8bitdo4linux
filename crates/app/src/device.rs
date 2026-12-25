@@ -21,7 +21,7 @@ use crate::pages;
 use crate::status::StatusBar;
 use adw::prelude::*;
 use eightbitdo_proto::profile::{Button, GamepadMode, LedEffect, Slot};
-use eightbitdo_proto::rings::{EFFECT, Rings};
+use eightbitdo_proto::rings::{self, EFFECT, Rings};
 use gtk::glib;
 use serde::Deserialize;
 use serde_json::Value;
@@ -264,17 +264,17 @@ struct Undo {
 }
 
 impl Undo {
-    /// A write that failed again changes nothing about what was there before the first one. `rings`: the ring light that
-    /// is stored; it has a command of its own.
-    fn note(&mut self, stored: &Shown, sent: &[Args], rings: Option<Rings>) {
+    /// A write that failed again changes nothing about what was there before the first one. `light`: the ring light that
+    /// is stored; it has a command of its own. An effect of it that the star button chose is not brought back, but that one.
+    fn note(&mut self, stored: &Shown, sent: &[Args], light: Option<Rings>) {
         let slot = serde_json::to_value(&stored.0).unwrap_or(Value::Null);
         for c in sent {
             let words: Vec<&str> = c.iter().map(String::as_str).collect();
             let records = match words.as_slice() {
                 ["settings", "set", _, patch] => serde_json::from_str(patch).unwrap_or_default(),
                 ["settings", "led", _] => {
-                    let old = stored.1.map(|led| match rings {
-                        Some(r) if led == EFFECT => commands::rings_set(&r),
+                    let old = stored.1.map(|led| match light {
+                        Some(r) if rings::is_ours(led) => commands::rings_set(&r),
                         _ => commands::led_set(led),
                     });
                     self.led = self.led.take().or(old);
@@ -2592,9 +2592,11 @@ mod tests {
         let records = ["rumble", "map", "macros"].map(|k| (k.to_owned(), old[k].clone()));
         assert_eq!(patch, Value::Object(serde_json::Map::from_iter(records)));
         // "off" in place of the ring light would leave the rings dark.
-        let (mut undo, r) = (Undo::default(), Rings::standard(eightbitdo_proto::rings::Kind::Comet));
-        undo.note(&(None, Some(EFFECT)), &[commands::led_set(LedEffect::Dynamic)], Some(r));
-        assert_eq!(undo.commands(), [commands::rings_set(&r)]);
+        for led in [EFFECT, LedEffect::Other(12)] {
+            let (mut undo, r) = (Undo::default(), Rings::standard(eightbitdo_proto::rings::Kind::Comet));
+            undo.note(&(None, Some(led)), &[commands::led_set(LedEffect::Dynamic)], Some(r));
+            assert_eq!(undo.commands(), [commands::rings_set(&r)]);
+        }
     }
 
     /// After Apply on Buttons (its flag is cleared first) the reload must not overwrite the

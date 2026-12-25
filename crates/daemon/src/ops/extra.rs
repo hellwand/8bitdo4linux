@@ -12,7 +12,7 @@ use eightbitdo_proto::extra::{self, Sector, Setting, Stored};
 use eightbitdo_proto::firmware::{Target, parse_checksum, parse_read};
 use eightbitdo_proto::home_led::HomeLed;
 use eightbitdo_proto::profile::{Colour, LedEffect};
-use eightbitdo_proto::rings::{self, Kind, Percent, Rings};
+use eightbitdo_proto::rings::{self, Kind, Percent, Rings, STAR_SINCE};
 use eightbitdo_proto::switch_off::SwitchOff;
 use eightbitdo_proto::ultimate2::parse_status;
 use eightbitdo_proto::update::Record;
@@ -20,7 +20,7 @@ use eightbitdo_proto::update::modules::{ALL, Contents, HOME_LED, Module, RINGS, 
 use serde_json::{Value, json};
 
 use super::firmware::{Runs, ask, attached, runs};
-use super::{OpError, Outcome, Transport, execute, read_led};
+use super::{OpError, Outcome, Transport, execute, read_led, set_led};
 
 /// What a message calls the value of `m`, and what is true without one.
 fn words(m: &Module) -> (&'static str, &'static str) {
@@ -353,13 +353,17 @@ impl RingsWant {
     }
 }
 
-/// `on`: the rings show what is stored. `led` is the lighting effect of the controller.
-fn ring_light(s: Stored, led: LedEffect) -> Outcome {
+/// `on`: the function draws. `shown`: which effect, which is another one than the stored if the star button chose it.
+/// `led` is the lighting effect of the controller, `version` the one of the function.
+fn ring_light(s: Stored, led: LedEffect, version: u8) -> Outcome {
     let result = match s {
-        Stored::Value(Setting::Rings(r)) => json!({
-            "on": led == rings::EFFECT, "stored": true, "effect": r.kind.name(), "speed": r.speed.get(),
-            "brightness": r.brightness.get(), "color": hex(r.color), "color2": hex(r.color2), "led": led,
-        }),
+        Stored::Value(Setting::Rings(r)) => {
+            let shown = rings::shown(led, Some(r), version).map(|s| s.kind.name());
+            json!({
+                "on": shown.is_some(), "shown": shown, "stored": true, "effect": r.kind.name(), "speed": r.speed.get(),
+                "brightness": r.brightness.get(), "color": hex(r.color), "color2": hex(r.color2), "led": led,
+            })
+        }
         _ => json!({"on": false, "stored": false, "led": led}),
     };
     Outcome { result, led: Some(led), ..Outcome::default() }
@@ -367,8 +371,10 @@ fn ring_light(s: Stored, led: LedEffect) -> Outcome {
 
 pub fn rings_get(t: &mut dyn Transport) -> Result<Outcome, OpError> {
     let (stored, has) = get(t, &RINGS)?;
-    let mut o = ring_light(stored, read_led(t, &mut |_, _, _| {})?);
-    o.result["effects"] = Kind::shown_by(has.older).iter().map(|k| k.name()).collect();
+    let version = has.version(&RINGS);
+    let mut o = ring_light(stored, read_led(t, &mut |_, _, _| {})?, version);
+    o.result["version"] = json!(version);
+    o.result["effects"] = Kind::shown_by(version).iter().map(|k| k.name()).collect();
     Ok(o)
 }
 
@@ -390,12 +396,16 @@ fn no_update_waits(t: &mut dyn Transport, over_dongle: bool) -> Result<(), OpErr
     }
 }
 
-/// First the record, then the lighting effect with which it is shown, and that only if it is another one: it is a write
-/// in the second chip. The one from before is in `stock` before that, for if the link breaks then, nobody can ask for it
-/// any more.
+/// First the record, then the lighting effect with which it is shown. The one from before is in `stock` before that, for if
+/// the link breaks then, nobody can ask for it any more.
+///
+/// The effect is a write in the second chip, so with an older version it is only set if it is another one. With the star
+/// button of version 3 that is not known: the second chip hears of a press up to 3 s later, and until then only this
+/// command makes the controller forget it.
 pub fn rings_set(t: &mut dyn Transport, want: RingsWant, stock: &mut Option<LedEffect>) -> Result<Outcome, OpError> {
     let (over_dongle, has) = find(t, Some(&RINGS))?;
-    if !Kind::shown_by(has.older).contains(&want.kind) {
+    let version = has.version(&RINGS);
+    if !Kind::shown_by(version).contains(&want.kind) {
         return Err(OpError {
             code: "older_function",
             msg: format!(
@@ -415,48 +425,52 @@ pub fn rings_set(t: &mut dyn Transport, want: RingsWant, stock: &mut Option<LedE
         ..e
     };
     let before = read_led(t, &mut |_, _, _| {}).map_err(off)?;
-    if before == rings::EFFECT {
-        return Ok(ring_light(stored, before));
+    if before == rings::EFFECT && version < STAR_SINCE {
+        return Ok(ring_light(stored, before, version));
     }
-    *stock = Some(before);
-    let now = set_led(t, rings::EFFECT).map_err(off)?;
+    if !rings::is_ours(before) {
+        *stock = Some(before);
+    }
+    let now = set_led(t, rings::EFFECT, &mut |_, _, _| {}).map_err(off)?;
     if now != rings::EFFECT {
         return Err(OpError::device(
             "the ring light is stored in the controller, but the controller did not switch it on. It shows its own lights",
         ));
     }
-    Ok(ring_light(stored, now))
+    Ok(ring_light(stored, now, version))
 }
 
 /// Back to `stock`, a lighting effect of the controller itself. Works with every firmware, for the effect can be left
 /// behind without the function, and then the rings are dark.
 pub fn rings_off(t: &mut dyn Transport, stock: Option<LedEffect>) -> Result<Outcome, OpError> {
-    let (led, _) = leave_rings(t, stock)?;
+    let (mut led, was_on) = leave_rings(t, stock)?;
+    if !was_on {
+        // A press of the star button that the second chip has not heard of yet would switch it on right after this. The same
+        // effect again makes the controller forget it, see `rings_set`.
+        match find(t, Some(&RINGS)) {
+            Ok((_, has)) if has.version(&RINGS) >= STAR_SINCE => led = set_led(t, led, &mut |_, _, _| {})?,
+            Err(e) if e.code != "no_function" => return Err(e),
+            _ => {}
+        }
+        if rings::is_ours(led) {
+            return Err(stays_on());
+        }
+    }
     Ok(Outcome { result: json!({"on": false, "led": led}), led: Some(led), ..Outcome::default() })
 }
 
 /// The lighting effect that the controller has now, never ours, and whether the ring light was on. If not, nothing is written.
 pub(super) fn leave_rings(t: &mut dyn Transport, stock: Option<LedEffect>) -> Result<(LedEffect, bool), OpError> {
     let led = read_led(t, &mut |_, _, _| {})?;
-    if led != rings::EFFECT {
+    if !rings::is_ours(led) {
         return Ok((led, false));
     }
-    match set_led(t, stock.unwrap_or(LedEffect::Dynamic))? {
-        rings::EFFECT => Err(OpError::device("the controller did not switch the ring light off")),
-        led => Ok((led, true)),
-    }
+    let now = set_led(t, stock.unwrap_or(LedEffect::Dynamic), &mut |_, _, _| {})?;
+    if rings::is_ours(now) { Err(stays_on()) } else { Ok((now, true)) }
 }
 
-/// Sets the lighting effect and returns the one that the controller has after that. Each time is a write in the second
-/// chip, so it is sent again only if the first one did not arrive.
-fn set_led(t: &mut dyn Transport, want: LedEffect) -> Result<LedEffect, OpError> {
-    let sent = send(t, commands::led_effect_set(want));
-    let now = read_led(t, &mut |_, _, _| {})?;
-    if now == want || sent.is_ok() {
-        return Ok(now);
-    }
-    _ = send(t, commands::led_effect_set(want));
-    read_led(t, &mut |_, _, _| {})
+fn stays_on() -> OpError {
+    OpError::device("the controller did not switch the ring light off")
 }
 
 #[cfg(test)]

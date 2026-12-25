@@ -227,6 +227,7 @@ fn the_extra_lights_are_there_only_with_their_function_and_sent_only_on_purpose(
     reconnect(&app);
     assert_eq!(app.choices(EFFECT).1, ["Rainbow", "Comet", "Sparks", "Battery"]);
     assert!(shows(&app, "Ring light", "page Firmware") && shows(&app, "Home LED", "page Firmware"));
+    assert!(!shows(&app, "Ring light", "star button"), "only the new one has it");
 
     // A profile on this computer has nothing of the controller, and an older daemon does not know the commands.
     app.stop_daemon();

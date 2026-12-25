@@ -37,6 +37,10 @@ pub trait Transport {
     fn send(&mut self, report: &[u8; 64]) -> io::Result<()>;
     /// The next incoming report, `None` if none arrives within `timeout`.
     fn recv(&mut self, timeout: Duration) -> io::Result<Option<Vec<u8>>>;
+    /// Lets the controller do something.
+    fn pause(&mut self, time: Duration) {
+        std::thread::sleep(time);
+    }
 }
 
 /// A hidraw node.
@@ -125,6 +129,9 @@ impl Transport for Traced<'_> {
             self.bank = Some(h.bank);
         }
         Ok(r)
+    }
+    fn pause(&mut self, time: Duration) {
+        self.t.pause(time);
     }
 }
 
@@ -1063,8 +1070,7 @@ pub fn run(op: &Op, known: Option<&Config>, t: &mut dyn Transport, sink: &mut Si
             Ok(Outcome { result: json!({"effect": effect}), led: Some(effect), ..Outcome::default() })
         }
         Op::LedSet(e) => {
-            execute(t, &[commands::led_effect_set(*e)], "write", sink)?;
-            let effect = read_led(t, sink)?;
+            let effect = set_led(t, *e, sink)?;
             Ok(Outcome {
                 result: json!({"effect": effect, "verified": effect == *e}),
                 changed: true,
@@ -1170,8 +1176,7 @@ fn reset(t: &mut dyn Transport, sink: &mut Sink) -> Result<Outcome, OpError> {
     let deactivate = old.cur_slot != 3;
     let w = write_verified(t, &old, &new, deactivate, sink)?;
     let led = LedEffect::Dynamic; // the app's default effect is not recorded anywhere; Dynamic is the first theme
-    execute(t, &[commands::led_effect_set(led)], "write", sink)?;
-    let effect = read_led(t, sink)?;
+    let effect = set_led(t, led, sink)?;
     let verified = w.result["verified"] == true && effect == led;
     let mut config = w.after;
     config.cur_slot = 3;
@@ -1216,6 +1221,30 @@ fn read_led(t: &mut dyn Transport, sink: &mut Sink) -> Result<LedEffect, OpError
     let acks = execute(t, &[Request { timeout_ms: LED_FIRST_TIMEOUT_MS, ..ask }], "read", sink)
         .or_else(|_| execute(t, &[ask], "read", sink))?;
     commands::parse_led_effect(&acks[0]).ok_or_else(|| OpError::device("unreadable LED effect reply"))
+}
+
+/// How long the second chip may take to save an effect. Until then it can still report the one from before.
+const LED_SAVED: Duration = Duration::from_secs(1);
+
+/// Sets the lighting effect and returns the one that the controller has after that. The controller acknowledges it
+/// before the second chip has it, and a command that comes while that chip saves another one can be lost [V code]. Each
+/// one that arrives is a write in the second chip, so it is sent once more only if the effect is still another one after
+/// a while.
+fn set_led(t: &mut dyn Transport, want: LedEffect, sink: &mut Sink) -> Result<LedEffect, OpError> {
+    let set = [commands::led_effect_set(want)];
+    let sent = execute(t, &set, "write", sink);
+    let now = read_led(t, sink)?;
+    if now == want || sent.is_ok() && read_led_again(t, sink)? == want {
+        return Ok(want);
+    }
+    execute(t, &set, "write", sink)?;
+    let now = read_led(t, sink)?;
+    if now == want { Ok(now) } else { read_led_again(t, sink) }
+}
+
+fn read_led_again(t: &mut dyn Transport, sink: &mut Sink) -> Result<LedEffect, OpError> {
+    t.pause(LED_SAVED);
+    read_led(t, sink)
 }
 
 fn read_macro_steps(

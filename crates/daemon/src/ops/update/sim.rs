@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use eightbitdo_proto::crc16_modbus;
 use eightbitdo_proto::firmware::{self, Target};
-use eightbitdo_proto::update::modules::{Contents, Module};
+use eightbitdo_proto::update::modules::{self, Contents, Module};
 
 use super::*;
 
@@ -80,8 +80,8 @@ pub struct Device {
     pub original: Option<u16>,
     /// With `original`: that one with these extra functions.
     pub functions: &'static [&'static Module],
-    /// These are there in version 1.
-    pub older: bool,
+    /// And this is their release.
+    pub release: u8,
     /// This is a controller, and a dongle 1.06 is at the USB port.
     pub behind_dongle: bool,
     pub controller_linked: bool,
@@ -99,6 +99,13 @@ pub struct Device {
     pub effect_writes: usize,
     /// The second chip acknowledges another effect and keeps its own.
     pub keeps_effect: bool,
+    /// So many commands for another effect do not get to the second chip, and are acknowledged too.
+    pub lost_effects: usize,
+    /// So long the second chip reports the effect from before.
+    pub saves_effect_for: Duration,
+    reported: (u8, Duration),
+    /// An effect that the star button chose, and when the second chip hears of it.
+    star: Option<(u8, Duration)>,
     on_usb: bool,
     /// The user puts a pulled cable back in soon.
     pub is_plugged_in_again: bool,
@@ -186,7 +193,7 @@ impl Device {
             running: Some(image(file).to_vec()),
             original: None,
             functions: &[],
-            older: false,
+            release: modules::RELEASE,
             behind_dongle: false,
             controller_linked: false,
             unused: 0,
@@ -196,6 +203,10 @@ impl Device {
             effect: 3,
             effect_writes: 0,
             keeps_effect: false,
+            lost_effects: 0,
+            saves_effect_for: Duration::ZERO,
+            reported: (0, Duration::ZERO),
+            star: None,
             on_usb: true,
             is_plugged_in_again: false,
             enumeration: 0,
@@ -282,15 +293,58 @@ impl Device {
         light.filter(|_| self.calls((0xF736, [0xFB, 0x97, 0xE3, 0x9C]))).unwrap_or(2000)
     }
 
-    /// What the running firmware draws on the rings: the bytes 4 to 13 of the record. `None`: nothing. Version 1 does
-    /// not know the effect 5.
-    pub fn rings(&self) -> Option<&[u8]> {
+    /// What the running firmware draws on the rings, as the bytes 4 to 13 of a record. `None`: nothing. Version 1 does
+    /// not know the effect 5. Version 3 also draws with the effects 8 to 12, and what the record is not for has fixed colours
+    /// and speeds.
+    pub fn rings(&self) -> Option<Vec<u8>> {
+        const LOOKS: [[u8; 7]; 5] = [
+            [26, 0xFF, 0xFF, 0xFF, 0, 0, 0],
+            [51, 0x60, 0xFF, 0, 0, 0, 0x10],
+            [77, 0xC0, 0x40, 0xFF, 0, 0x08, 0x08],
+            [38, 0xFF, 0, 0x20, 0, 0x18, 0],
+            [38, 0xC0, 0x40, 0xFF, 0, 0, 0x10],
+        ];
         let at = SETTINGS + 0xE0;
         let (values, check) = (&self.flash[at + 4..at + 14], self.half(at + 14));
         let last = if self.has_module([8, 1, 0x00, 0xC0]) { 4 } else { 5 };
         let sum: usize = values.iter().map(|&b| usize::from(b)).sum();
         let whole = self.flash[at..at + 4] == *b"RNG1" && sum + check == 0xFFFF && (1..=last).contains(&values[0]);
-        (whole && self.effect == 7 && self.calls((0xD986, [0xFE, 0x97, 0x3B, 0x9B]))).then_some(values)
+        if !whole || !self.calls((0xD986, [0xFE, 0x97, 0x3B, 0x9B])) {
+            return None;
+        }
+        let kind = match self.effect {
+            7 => values[0],
+            n @ 8..=12 if self.has_star() => n - 7,
+            _ => return None,
+        };
+        if kind == values[0] {
+            return Some(values.to_vec());
+        }
+        let [speed, colours @ ..] = LOOKS[usize::from(kind) - 1];
+        Some([&[kind, speed, values[2], 0], &colours[..]].concat())
+    }
+
+    /// Does the star button go through the effects of the ring light?
+    fn has_star(&self) -> bool {
+        self.has_module([8, 3, 0x00, 0xC0])
+    }
+
+    /// The star button was pressed until `effect` was there. The second chip hears of it after `later`.
+    pub fn press_star(&mut self, effect: u8, later: Duration) {
+        assert!(self.has_star());
+        self.star = Some((effect, self.clock + later));
+    }
+
+    /// Lets time pass, as if nobody asked anything.
+    pub fn wait(&mut self, time: Duration) {
+        self.clock += time;
+        self.hear_of_star();
+    }
+
+    fn hear_of_star(&mut self) {
+        if let Some((effect, _)) = self.star.take_if(|(_, at)| *at <= self.clock) {
+            self.effect = effect;
+        }
     }
 
     fn word(&self, at: usize) -> u32 {
@@ -547,10 +601,22 @@ impl Device {
         if p[1] == 4 {
             a[..6].copy_from_slice(&[2, 4, 4, 0, p[2], p[3]]);
             match (p[2], p[3], self.target) {
-                (0x41, 0, Target::ControllerOnCable) => a[18] = self.effect,
+                (0x41, 0, Target::ControllerOnCable) => {
+                    self.hear_of_star();
+                    let (old, until) = self.reported;
+                    a[18] = if self.clock < until { old } else { self.effect };
+                }
                 (0x40, 0, Target::ControllerOnCable) => {
-                    if !refused && self.second_chip {
+                    self.hear_of_star();
+                    if !refused {
+                        // The module forgets the press, whatever becomes of the command.
+                        self.star = None;
+                    }
+                    if !refused && self.lost_effects > 0 {
+                        self.lost_effects -= 1;
+                    } else if !refused && self.second_chip {
                         self.effect_writes += 1;
+                        self.reported = (self.effect, self.clock + self.saves_effect_for);
                         self.effect = if self.keeps_effect { self.effect } else { p[4] };
                     }
                 }
@@ -622,7 +688,8 @@ impl Device {
                 let at = (self.base as u32).wrapping_add(u32_at(18)) as usize;
                 let part = &self.flash[at..at + ((u32_at(22) as usize & 0x7FFF) >> 7) * 0x80];
                 let builds = self.original.map(|v| firmware::builds(self.target, v)).unwrap_or_default();
-                let has = Contents { functions: self.functions, older: self.older };
+                let release = if self.functions.is_empty() { 0 } else { self.release };
+                let has = Contents { functions: self.functions, release };
                 let build = builds.into_iter().find(|b| b.has == has);
                 let blocks = build.map(|b| b.blocks).unwrap_or_default();
                 let original = blocks.iter().find(|b| b.address as usize == at).map(|b| b.sums);
@@ -729,6 +796,9 @@ impl Transport for Channel {
             d.clock += timeout;
         }
         Ok(reply)
+    }
+    fn pause(&mut self, time: Duration) {
+        self.0.borrow_mut().clock += time;
     }
 }
 

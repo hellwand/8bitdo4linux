@@ -147,8 +147,9 @@ impl UpdateFile {
         modules::build(file, functions)?;
         let new = Self::parse_as_with(file, &VENDOR, functions)?;
         let same = |b: &Build| new.blocks.iter().zip(&b.blocks).all(|(a, b)| a.sums == b.sums);
-        let mut known =
-            builds(new.target, new.version).into_iter().filter(|b| b.has.functions == new.functions && !b.has.older);
+        let mut known = builds(new.target, new.version)
+            .into_iter()
+            .filter(|b| b.has.functions == new.functions && !b.has.is_outdated());
         if known.any(|b| same(&b)) { Ok(new) } else { Err(FileError::NotTested) }
     }
 

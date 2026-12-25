@@ -1485,8 +1485,11 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
         }
         caption.set_text(&match (&ctl.target, ctl.known.active()) {
             (Target::File(_), _) => "Preview only. The lights on the controller do not change.".to_owned(),
-            _ if *ctl.led.borrow() == Some(rings::EFFECT) => {
+            _ if ctl.led.borrow().is_some_and(rings::is_ours) => {
                 "The controller shows the ring light, not the colors of a profile.".to_owned()
+            }
+            _ if matches!(*ctl.led.borrow(), Some(LedEffect::Other(_))) => {
+                "The controller has an effect that this app does not know.".to_owned()
             }
             (_, active) if active == Some(ctl.slot()) => "The controller shows your changes too.".to_owned(),
             (_, active) => {
@@ -1621,9 +1624,13 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
             // Its own two rings show the lights already; the caption is about them too.
             pic.set_visible(!is(LedEffect::Custom));
             caption2.set_margin_top(if is(LedEffect::Custom) { 12 } else { 0 });
-            effect2.set_subtitle(
-                model::LED_CHOICES.get(effect2.selected() as usize).map_or(model::OTHER_EFFECT.1, |c| c.2),
-            );
+            let title = effect2.selected_item().and_downcast::<gtk::StringObject>().map(|s| s.string());
+            let hint = match model::LED_CHOICES.get(effect2.selected() as usize) {
+                Some(c) => c.2,
+                None if title.is_some_and(|t| t == model::UNKNOWN_EFFECT.0) => model::UNKNOWN_EFFECT.1,
+                None => model::RING_LIGHT.1,
+            };
+            effect2.set_subtitle(hint);
         };
         let (u, c) = (update.clone(), Rc::downgrade(ctl));
         effect.connect_selected_notify(move |e| {
@@ -1698,9 +1705,12 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
             let led = *ctl.led.borrow();
             let mut all: Vec<_> = model::LED_CHOICES.iter().map(|(e, n, _)| (*e, *n)).collect();
             // One that is not offered is one more entry: called "Off", it could not be switched off.
-            all.extend(led.filter(|l| matches!(l, LedEffect::Other(_))).map(|l| (l, model::OTHER_EFFECT.0)));
-            if e1.model().map_or(0, |m| m.n_items()) as usize != all.len() {
-                e1.set_model(Some(&gtk::StringList::new(&all.iter().map(|c| c.1).collect::<Vec<_>>())));
+            all.extend(led.filter(|l| matches!(l, LedEffect::Other(_))).map(|l| (l, model::about_effect(l).0)));
+            let names: Vec<_> = all.iter().map(|c| c.1).collect();
+            let list = e1.model().and_downcast::<gtk::StringList>();
+            let shown = list.map_or(vec![], |l| (0..l.n_items()).filter_map(|i| l.string(i)).collect());
+            if shown != names {
+                e1.set_model(Some(&gtk::StringList::new(&names)));
             }
             set_combo_by_value(&e1, &all, led.unwrap_or(LedEffect::Off));
             if let Some(p) = ctl.profile.borrow().as_ref() {

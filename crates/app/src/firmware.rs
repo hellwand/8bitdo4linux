@@ -83,7 +83,8 @@ fn what_it_does(m: &Module) -> &'static str {
         }
         "rings" => {
             "More effects for the lights around the sticks: rainbow, comet, sparks, battery and sticks. They are then on \
-             the page Lighting of every profile."
+             the page Lighting of every profile. Once you have saved one, the star button goes through all effects. After 5 \
+             minutes without input they breathe."
         }
         _ => "",
     }

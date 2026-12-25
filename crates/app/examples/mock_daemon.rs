@@ -44,6 +44,8 @@
 //! `["mock","early"]` answers the next `firmware cancel` as if it had come before the `firmware install` it is for,
 //! `["mock","installs"]` returns how often an install command was given.
 //! `["mock","ring-light"]` switches the ring light on, as the command line does it with the extra function,
+//! `["mock","star"]` is a press of the star button: the next effect in the order of the ring light's version 3,
+//! `["mock","effect","n"]` sets the lighting effect with this number,
 //! `["mock","cable"]` has it on the cable, `["mock","break","n"]` lets n more macro commands through, then one fails; an upload
 //! then leaves the macro incomplete. `["mock","input","<input event JSON>"]` streams that instead of the synthetic input,
 //! `["mock","watching"]` returns how many clients get the input,
@@ -66,7 +68,7 @@ use eightbitdo_proto::plan::{self, Diff};
 use eightbitdo_proto::profile::{
     Button, ButtonMap, Colour, Config, GamepadMode, LedEffect, MACROS_PER_SLOT, Marker, Name, Output, SLOT_COUNT, Slot,
 };
-use eightbitdo_proto::rings::{EFFECT, Kind, Percent, Rings};
+use eightbitdo_proto::rings::{self, EFFECT, Kind, Percent, Rings};
 use eightbitdo_proto::update::RESCUE;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -414,7 +416,7 @@ impl Mock {
     /// `settings rings`.
     fn rings(&mut self, what: &[&str]) -> Result<Value, Fail> {
         if what == ["off"] {
-            if self.led == EFFECT {
+            if rings::is_ours(self.led) {
                 self.led = self.led_before;
             }
             return Ok(json!({"on": false, "led": self.led}));
@@ -424,7 +426,7 @@ impl Mock {
         if let ["set", kind, flags @ ..] = what {
             let usage = || bad("usage: settings rings set <effect> [--speed <0-100>] ...");
             let kind = Kind::by_name(kind).ok_or_else(usage)?;
-            if !Kind::shown_by(self.older).contains(&kind) {
+            if !Kind::shown_by(self.rings_version()).contains(&kind) {
                 return Err(("older_function", "the ring light in the controller is an older version (mock)".into()));
             }
             let mut r = self.rings.filter(|r| r.kind == kind).unwrap_or(Rings::standard(kind));
@@ -445,24 +447,31 @@ impl Mock {
                 return Err(("device_error", "the controller did not answer. No ring light is stored now".into()));
             }
             self.rings = Some(r);
-            if self.led != EFFECT {
-                self.led_before = std::mem::replace(&mut self.led, EFFECT);
+            if !rings::is_ours(self.led) {
+                self.led_before = self.led;
             }
+            self.led = EFFECT;
         } else if what != ["get"] {
             return Err(bad("usage: settings rings get | set <effect> | off"));
         }
         let mut v = json!({"on": false, "stored": false, "led": self.led});
         if let Some(r) = self.rings {
+            let shown = rings::shown(self.led, self.rings, self.rings_version()).map(|s| s.kind.name());
             v = json!({
-                "on": self.led == EFFECT, "stored": true, "effect": r.kind.name(), "speed": r.speed.get(),
+                "on": shown.is_some(), "shown": shown, "stored": true, "effect": r.kind.name(), "speed": r.speed.get(),
                 "brightness": r.brightness.get(), "color": format!("{:06x}", r.color.0),
                 "color2": format!("{:06x}", r.color2.0), "led": self.led,
             });
         }
         if what == ["get"] {
-            v["effects"] = Kind::shown_by(self.older).iter().map(|k| k.name()).collect();
+            v["version"] = json!(self.rings_version());
+            v["effects"] = Kind::shown_by(self.rings_version()).iter().map(|k| k.name()).collect();
         }
         Ok(v)
+    }
+
+    fn rings_version(&self) -> u8 {
+        if self.older { 1 } else { rings::STAR_SINCE }
     }
 
     /// The functions that are there in an older version.
@@ -963,6 +972,22 @@ impl Mock {
                 self.led = EFFECT;
                 Ok(Value::Null)
             }
+            ["mock", "star"] => {
+                self.led = match (self.led, self.rings) {
+                    (LedEffect::Dynamic, _) => LedEffect::Hotwheel,
+                    (LedEffect::Hotwheel, _) => LedEffect::Custom,
+                    (LedEffect::Custom, _) => LedEffect::Off,
+                    (LedEffect::Off, Some(_)) => LedEffect::Other(8),
+                    (EFFECT, Some(r)) if r.kind != Kind::Sticks => LedEffect::Other(8 + r.kind as u8),
+                    (LedEffect::Other(n @ 8..=11), Some(_)) => LedEffect::Other(n + 1),
+                    _ => LedEffect::Dynamic,
+                };
+                Ok(Value::Null)
+            }
+            ["mock", "effect", n] => {
+                self.led = LedEffect::Other(n.parse().map_err(|_| bad("a number"))?);
+                Ok(Value::Null)
+            }
             ["mock", "cable"] => {
                 self.cable = true;
                 Ok(json!({}))
@@ -1365,7 +1390,7 @@ fn install(shared: &Mutex<Shared>, args: &[String], id: u64, out: &mut UnixStrea
         let mut sh = mock();
         sh.mock.update = Update::Installing;
         sh.mock.installs += 1;
-        if sh.mock.led == EFFECT {
+        if rings::is_ours(sh.mock.led) {
             sh.mock.led = sh.mock.led_before;
         }
         std::mem::replace(&mut sh.mock.update_ends, "installed".into())

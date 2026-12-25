@@ -379,10 +379,11 @@ pub fn rings_off() -> Args {
 pub struct RingLight {
     /// `None` if nothing is stored, and in the reply to [`rings_off`].
     pub rings: Option<Rings>,
-    /// The lighting effect of the controller. The ring light shows only with [`eightbitdo_proto::rings::EFFECT`].
+    /// The lighting effect of the controller. What the ring light shows with it: [`eightbitdo_proto::rings::shown`].
     pub led: LedEffect,
-    /// What can be set; only from [`rings_get`].
+    /// What can be set, and the version of the function, 0 if the daemon does not say; only from [`rings_get`].
     pub effects: Vec<Kind>,
+    pub version: u8,
 }
 
 /// The reply to [`rings_get`], [`rings_set`] and [`rings_off`].
@@ -399,7 +400,8 @@ pub fn parse_rings(v: &Value) -> Result<RingLight, String> {
     let led = v.get("led").and_then(|l| LedEffect::deserialize(l).ok()).ok_or_else(bad)?;
     // A newer daemon may know others.
     let names = v["effects"].as_array().into_iter().flatten().filter_map(Value::as_str);
-    Ok(RingLight { rings, led, effects: names.filter_map(Kind::by_name).collect() })
+    let version = v["version"].as_u64().and_then(|v| u8::try_from(v).ok()).unwrap_or(0);
+    Ok(RingLight { rings, led, effects: names.filter_map(Kind::by_name).collect(), version })
 }
 
 /// The optional `--device <id>` pair. The contract omits where it goes; assumption: appended.
@@ -634,9 +636,13 @@ mod tests {
         let words = "rings set comet --speed 20 --brightness 100 --color ff6000 --color2 000010";
         assert_eq!(rings_set(&comet)[1..].join(" "), words);
         let mut v = json!({"on": true, "stored": true, "effect": "comet", "speed": 20, "brightness": 100,
-            "color": "ff6000", "color2": "000010", "led": {"Other": 7}, "effects": ["rainbow", "comet", "a later one"]});
+            "color": "ff6000", "color2": "000010", "led": {"Other": 7}, "version": 3,
+            "effects": ["rainbow", "comet", "a later one"]});
         let effects = vec![Kind::Rainbow, Kind::Comet];
-        assert_eq!(parse_rings(&v), Ok(RingLight { rings: Some(comet), led: LedEffect::Other(7), effects }));
+        assert_eq!(
+            parse_rings(&v),
+            Ok(RingLight { rings: Some(comet), led: LedEffect::Other(7), effects, version: 3 })
+        );
         // Shown as another one, the next click would overwrite it.
         v["effect"] = json!("a later one");
         assert!(parse_rings(&v).is_err());

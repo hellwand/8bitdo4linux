@@ -158,11 +158,10 @@ pub struct Build {
 pub fn builds(target: Target, version: u16) -> Vec<Build> {
     let Some(blocks) = original(target, version) else { return Vec::new() };
     let ours = target != Target::Dongle && version == modules::VERSION;
-    let older = modules::OLDER_BUILDS.iter().map(|p| (p, true));
-    let with = modules::BUILDS.iter().map(|p| (p, false)).chain(older).filter(|_| ours).map(|(p, older)| {
+    let with = modules::releases().filter(|_| ours).map(|(release, p)| {
         let sums = |b: &Block| p.blocks.iter().find(|(at, _)| *at == b.address).map_or(b.sums, |(_, sums)| *sums);
         Build {
-            has: Contents { functions: p.functions, older },
+            has: Contents { functions: p.functions, release },
             blocks: blocks.iter().map(|b| Block { sums: sums(b), ..*b }).collect(),
         }
     });
@@ -389,7 +388,7 @@ mod tests {
     #[test]
     fn only_all_blocks_together_are_a_known_firmware() {
         let all = builds(Target::ControllerOverDongle, 110);
-        assert_eq!(all.len(), 14, "the original, every set of three functions, and the older versions");
+        assert_eq!(all.len(), 18, "the original, every set of three functions, and the older versions");
         for build in &all {
             let sums: Vec<_> = build.blocks.iter().map(|b| b.sums).collect();
             assert_eq!(recognise(Target::ControllerOnCable, 110, &sums), Some(build.has));

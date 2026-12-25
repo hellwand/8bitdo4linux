@@ -1,56 +1,56 @@
 //! The code of [`RINGS`](super::RINGS), as bytes with the source of each. It is our own.
 //!
-//! The second chip draws nothing while its effect is 7, but it still takes message 05: a colour for each of the 24 LEDs.
-//! 8BitDo's firmware never sends that one. This code does every 30 ms, if the second chip reports effect 7, there is a
-//! valid record at 0x780E0, and the lights are to be on. It has 40 bytes of RAM behind the variables of 8BitDo's
-//! firmware (0x847780), which may hold anything at the start.
+//! The second chip draws nothing while its effect is 7 or more, but it still takes message 05: a colour for each of the
+//! 24 LEDs. 8BitDo's firmware never sends that one. This code does every 30 ms, if the second chip reports effect 7 or one
+//! of 8 to 12, there is a valid record at 0x780E0, and the lights are to be on. After 5 minutes without input it lets them
+//! breathe. It has 40 bytes of RAM behind the variables of 8BitDo's firmware (0x847780), which may hold anything at the
+//! start.
 
-pub(super) const CODE: [u8; 1044] = [
+pub(super) const CODE: [u8; 1236] = [
     // light:
     0xF0, 0x65, // tpush {r4,r5,r6,r7,lr}
-    0xF4, 0x97, 0xD5,
-    0x99, // tjl 0x3B0    what stood here: the check that runs the battery measurement once per second
-    0xDA, 0x0C, // tloadr r4, state
-    0xDA, 0x08, // tloadr r0, last04
+    0xF4, 0x97, 0xD5, 0x99, // tjl 0x3B0    stock routine: the battery measurement, once per second
+    0xEB, 0x0C, // tloadr r4, state
+    0xEB, 0x08, // tloadr r0, last04
     0x05, 0x58, // tloadr r5, [r0, #0]
     0x21, 0x58, // tloadr r1, [r4, #0]
     0x8D, 0x02, // tcmp r5, r1
     0x28, 0xC0, // tjeq leave    this message 04 has had its frame
-    0xDB, 0x08, // tloadr r0, reported
+    0xEC, 0x08, // tloadr r0, reported
     0x00, 0x48, // tloadrb r0, [r0, #0]
     0x07, 0xA8, // tcmp r0, #7
-    0x24, 0xC1, // tjne leave    the second chip draws itself
-    0xDC, 0x08, // tloadr r0, timer
+    0x24, 0xC3, // tjcc leave    the second chip draws itself
+    0xED, 0x08, // tloadr r0, timer
     0x06, 0x58, // tloadr r6, [r0, #0]
     0x70, 0xEB, // tsubs r0, r6, r5
-    0xDB, 0x09, // tloadr r1, ms8
+    0xEC, 0x09, // tloadr r1, ms8
     0x40, 0xEA, // tsubs r0, r0, r1
-    0xDB, 0x09, // tloadr r1, ms14
+    0xEC, 0x09, // tloadr r1, ms14
     0x88, 0x02, // tcmp r0, r1
     0x1C, 0xC8, // tjhi leave    only 8 to 22 ms after message 04, the next one comes after 30 ms
-    0xD3, 0x08, // tloadr r0, last17
+    0xE4, 0x08, // tloadr r0, last17
     0x00, 0x58, // tloadr r0, [r0, #0]
     0x30, 0xEA, // tsubs r0, r6, r0
-    0xD9, 0x09, // tloadr r1, ms6
+    0xEA, 0x09, // tloadr r1, ms6
     0x40, 0xEA, // tsubs r0, r0, r1
-    0xD9, 0x09, // tloadr r1, ms1
+    0xEA, 0x09, // tloadr r1, ms1
     0x88, 0x02, // tcmp r0, r1
     0x14, 0xC3, // tjcc leave    message 17 (motion, every 7.5 ms) is due: let it go first
-    0xD0, 0x08, // tloadr r0, last06
+    0xE1, 0x08, // tloadr r0, last06
     0x00, 0x58, // tloadr r0, [r0, #0]
     0x30, 0xEA, // tsubs r0, r6, r0
-    0xD7, 0x09, // tloadr r1, ms498
+    0xE8, 0x09, // tloadr r1, ms498
     0x88, 0x02, // tcmp r0, r1
     0x0E, 0xC8, // tjhi leave    the same for message 06, every 500 ms
     0x60, 0x58, // tloadr r0, [r4, #4]
     0x30, 0xEA, // tsubs r0, r6, r0
     0x0B, 0xC4, // tjmi leave    another message may still be on the wire
-    0xCE, 0x08, // tloadr r0, sender
+    0xDF, 0x08, // tloadr r0, sender
     0x00, 0x48, // tloadrb r0, [r0, #0]
     0xC0, 0xF7, // tshftls r0, r0, #31
     0x07, 0xC5, // tjpl leave    it is: a short one that came behind a long one has set the time too early
     0x25, 0x50, // tstorer r5, [r4, #0]
-    0xCB, 0x08, // tloadr r0, shown
+    0xDC, 0x08, // tloadr r0, shown
     0x01, 0x48, // tloadrb r1, [r0, #0]
     0x01, 0xA9, // tcmp r1, #1
     0x02, 0xC1, // tjne leave    on the dock: the second chip shows black
@@ -66,54 +66,56 @@ pub(super) const CODE: [u8; 1044] = [
     0x01, 0xB0, // tadds r0, #1
     0x28, 0x44, // tstorerb r0, [r5, #16]
     0xC0, 0xF6, // tshftls r0, r0, #27
-    0x04, 0xC1, // tjne check
-    0xCB, 0x08, // tloadr r0, place
+    0x0A, 0xC1, // tjne check
+    0xEE, 0x29, // tloadrh r6, [r5, #14]
+    0xDC, 0x08, // tloadr r0, place
     0x29, 0xEC, // tmovs r1, r5
     0x10, 0xA2, // tmovs r2, #16
-    0x02, 0x90, 0x8F, 0x9C, // tjl 0xE99C    stock routine: read r2 bytes of flash from r0 to r1
-    // check:
-    0x28, 0x58, // tloadr r0, [r5, #0]
-    0xC9, 0x09, // tloadr r1, marker
-    0x88, 0x02, // tcmp r0, r1
-    0xEE, 0xC1, // tjne leave
+    0x02, 0x90, 0x8E, 0x9C, // tjl 0xE99C    stock routine: read r2 bytes of flash from r0 to r1
     0xE8, 0x29, // tloadrh r0, [r5, #14]
-    0x04, 0xA1, // tmovs r1, #4
-    0x6A, 0x1C, // add: tloadrb r2, [r5, r1]
-    0x80, 0xE8, // tadds r0, r0, r2
-    0x01, 0xB1, // tadds r1, #1
-    0x0E, 0xA9, // tcmp r1, #14
-    0xFA, 0xC1, // tjne add
-    0xC5, 0x09, // tloadr r1, all_ones
-    0x88, 0x02, // tcmp r0, r1
-    0xE4, 0xC1, // tjne leave
-    0x28, 0x49, // tloadrb r0, [r5, #4]
+    0xB0, 0x02, // tcmp r0, r6
+    0x01, 0xC0, // tjeq check
+    0x00, 0xA0, // tmovs r0, #0
+    0xE0, 0x24, // tstorerh r0, [r4, #38]    somebody is choosing colours: do not breathe now
+    // check:
+    0x2B, 0xEC, // tmovs r3, r5
+    0x00, 0x90, 0x64, 0x9E, // tjl valid
+    0x00, 0xA8, // tcmp r0, #0
+    0xE7, 0xC1, // tjne leave
+    0x00, 0x90, 0x58, 0x9E, // tjl star_which
     0x01, 0xB8, // tsubs r0, #1
     0x04, 0xA8, // tcmp r0, #4
-    0xE0, 0xC8, // tjhi leave
-    // One frame. Stack: +0 brightness 0-256, +4 effect 0-4, +8 speed, +12 first colour of this LED, +16 colours,
+    0xE2, 0xC8, // tjhi leave    the star button has chosen one of 8BitDo's, or there is an unknown number
+    // One frame. Stack: +0 brightness 1-256, +28 what breathing leaves of it 16-256, +4 effect 0-4, +8 speed, +12 first colour of this LED, +16 colours,
     // +24 what the effect needs
-    0x87, 0x60, // tsub sp, #28
+    0x88, 0x60, // tsub sp, #32
     0x01, 0x30, // tstorer r0, [sp, #4]
     0x69, 0x49, // tloadrb r1, [r5, #5]
+    0x2B, 0xEC, // tmovs r3, r5
+    0x08, 0xB3, // tadds r3, #8    r1 = speed, r3 = both colours: 6 bytes
+    0x2A, 0x49, // tloadrb r2, [r5, #4]
+    0x01, 0xBA, // tsubs r2, #1
+    0x82, 0x02, // tcmp r2, r0
+    0x03, 0xC0, // tjeq stored    the record is for this effect
+    0xC3, 0xF0, // tshftls r3, r0, #3    it is for another one: only its brightness counts
+    0xBC, 0x0A, // tloadr r2, looks_at
+    0x9B, 0xE8, // tadds r3, r3, r2
+    0x99, 0x49, // tloadrb r1, [r3, #6]
+    // stored:
     0x02, 0x31, // tstorer r1, [sp, #8]
+    0x18, 0x58, // tloadr r0, [r3, #0]
+    0x04, 0x30, // tstorer r0, [sp, #16]
+    0x58, 0x58, // tloadr r0, [r3, #4]
+    0x05, 0x30, // tstorer r0, [sp, #20]
     0xC9, 0xF0, // tshftls r1, r1, #3
     0xA0, 0x29, // tloadrh r0, [r4, #12]
     0x40, 0xE8, // tadds r0, r0, r1
     0xA0, 0x21, // tstorerh r0, [r4, #12]    phase
     0xA9, 0x49, // tloadrb r1, [r5, #6]
     0x01, 0xB1, // tadds r1, #1
-    0xBE, 0x08, // tloadr r0, idle
-    0x00, 0x28, // tloadrh r0, [r0, #0]
-    0xBE, 0x0A, // tloadr r2, five_minutes
-    0x90, 0x02, // tcmp r0, r2
-    0x00, 0xC3, // tjcc awake
-    0x00, 0xA1, // tmovs r1, #0    dark after 5 minutes without input
-    // awake:
     0x00, 0x31, // tstorer r1, [sp, #0]
-    0xA8, 0x58, // tloadr r0, [r5, #8]    both colours: 6 bytes
-    0x04, 0x30, // tstorer r0, [sp, #16]
-    0xE8, 0x58, // tloadr r0, [r5, #12]
-    0x05, 0x30, // tstorer r0, [sp, #20]
+    0x00, 0x90, 0xBA, 0x99, // tjl breathing
+    0x07, 0x37, // tstorer r7, [sp, #28]
     // less green if there is more red: green - green * (red - green) / (2 * red)
     0x04, 0x7B, // tadd r3, sp, #16
     0x02, 0xA7, // tmovs r7, #2
@@ -134,14 +136,14 @@ pub(super) const CODE: [u8; 1044] = [
     0x01, 0xBF, // tsubs r7, #1
     0xF1, 0xC1, // tjne warm
     // buttons that are newly pressed start a wave
-    0xB2, 0x08, // tloadr r0, keys
+    0xBD, 0x08, // tloadr r0, keys
     0x00, 0x58, // tloadr r0, [r0, #0]
     0xA1, 0x58, // tloadr r1, [r4, #8]
     0xA0, 0x50, // tstorer r0, [r4, #8]
     0x88, 0x03, // tbclrs r0, r1    r0 = new ones
     0x1B, 0xC0, // tjeq battery
     0x00, 0xA1, // tmovs r1, #0    r1 = 0-7: down left up right of the left ring, then of the right one
-    0x9A, 0x0F, // tloadr r7, bits_at
+    0xA8, 0x0F, // tloadr r7, bits_at
     0x00, 0xA6, // tmovs r6, #0    r6 = 1: one of those was found
     0x7B, 0x1C, // side: tloadrb r3, [r7, r1]
     0x02, 0xEC, // tmovs r2, r0
@@ -159,7 +161,7 @@ pub(super) const CODE: [u8; 1044] = [
     0xBF, 0xE8, // tadds r7, r7, r2
     0x00, 0xA3, // tmovs r3, #0
     0xFB, 0x21, // tstorerh r3, [r7, #14]
-    0x91, 0x0F, // tloadr r7, bits_at
+    0x9F, 0x0F, // tloadr r7, bits_at
     // next_side:
     0x01, 0xB1, // tadds r1, #1
     0x08, 0xA9, // tcmp r1, #8
@@ -170,11 +172,11 @@ pub(super) const CODE: [u8; 1044] = [
     0x26, 0x22, // tstorerh r6, [r4, #16]
     0x66, 0x22, // tstorerh r6, [r4, #18]
     // battery:    how much of a ring is lit, 256 per LED: percent * 31, 100 is more than 12 LEDs
-    0xA2, 0x08, // tloadr r0, percent
+    0xAD, 0x08, // tloadr r0, percent
     0x00, 0x48, // tloadrb r0, [r0, #0]
     0x41, 0xF1, // tshftls r1, r0, #5
     0x09, 0xEA, // tsubs r1, r1, r0
-    0xA1, 0x08, // tloadr r0, usb_power
+    0xAC, 0x08, // tloadr r0, usb_power
     0x00, 0x48, // tloadrb r0, [r0, #0]
     0x80, 0xF7, // tshftls r0, r0, #30
     0x02, 0xC5, // tjpl no_cable
@@ -183,7 +185,7 @@ pub(super) const CODE: [u8; 1044] = [
     0x09, 0xE8, // tadds r1, r1, r0    on the cable it runs up to 4 LEDs ahead, again and again
     // no_cable:
     0x06, 0x31, // tstorer r1, [sp, #24]
-    0x9E, 0x0D, // tloadr r5, buffer    r5 = place for the next LED, r6 = its number
+    0xA9, 0x0D, // tloadr r5, buffer    r5 = place for the next LED, r6 = its number
     0x00, 0xA6, // tmovs r6, #0
     // led:    r7 = LED within its ring, r2 = ring
     0x37, 0xEC, // tmovs r7, r6
@@ -276,7 +278,7 @@ pub(super) const CODE: [u8; 1044] = [
     // else D-pad or A B X Y and the click of the stick. First colour on the second one. The values come from the second chip, so
     // settings of a profile (swapped or inverted sticks) change nothing here.
     // sticks:
-    0x5F,
+    0x6E,
     0x0B, // tloadr r3, stick_at    two bytes per axis, the upper one: x 255 = left, y 255 = down, 127 = middle
     0x90, 0xF0, // tshftls r0, r2, #2
     0x1B, 0xE8, // tadds r3, r3, r0
@@ -302,10 +304,10 @@ pub(super) const CODE: [u8; 1044] = [
     0x16, 0xC3, // tjcc trigger
     0x80, 0xF1, // tshftls r0, r0, #6
     0x40, 0x02, // tnegs r0, r0
-    0x53, 0x0B, // tloadr r3, stick_at
+    0x62, 0x0B, // tloadr r3, stick_at
     0x92, 0xF0, // tshftls r2, r2, #2
     0x9B, 0xE8, // tadds r3, r3, r2
-    0x51, 0x0A, // tloadr r2, sines_at
+    0x5F, 0x0A, // tloadr r2, sines_at
     0xD2, 0xE9, // tadds r2, r2, r7
     0x59, 0x48, // tloadrb r1, [r3, #1]
     0x7F, 0xB9, // tsubs r1, #127
@@ -325,14 +327,14 @@ pub(super) const CODE: [u8; 1044] = [
     0x40, 0xE1, // tasrs r0, r0, #5
     0x41, 0x80, // tj limit
     // trigger:
-    0x5C, 0x0B, // tloadr r3, keys
+    0x66, 0x0B, // tloadr r3, keys
     0x1B, 0x58, // tloadr r3, [r3, #0]
     0x18, 0xEC, // tmovs r0, r3
     0xC0, 0xFC, // tshftrs r0, r0, #19    LT, RT as a switch: pressed all the way
     0xD0, 0x00, // tshftrs r0, r2
     0xC0, 0xF7, // tshftls r0, r0, #31
     0x05, 0xC1, // tjne all_the_way
-    0x45, 0x08, // tloadr r0, stick_at
+    0x54, 0x08, // tloadr r0, stick_at
     0x80, 0xE8, // tadds r0, r0, r2
     0x00, 0x4A, // tloadrb r0, [r0, #8]
     0x0B, 0xA8, // tcmp r0, #11
@@ -364,7 +366,7 @@ pub(super) const CODE: [u8; 1044] = [
     0x00, 0xA1, // tmovs r1, #0
     0x92, 0xF0, // click: tshftls r2, r2, #2
     0xBF, 0xE8, // tadds r7, r7, r2
-    0x35, 0x08, // tloadr r0, bits_at
+    0x43, 0x08, // tloadr r0, bits_at
     0xC0, 0x1D, // tloadrb r0, [r0, r7]
     0xC3, 0x00, // tshftrs r3, r0
     0x19, 0x03, // tors r1, r3
@@ -418,15 +420,22 @@ pub(super) const CODE: [u8; 1044] = [
     0x00, 0x39, // tloadr r1, [sp, #0]
     0x48, 0x03, // tmuls r0, r1
     0x40, 0xFA, // tshftrs r0, r0, #9    half, like the stock firmware does with every colour: never above 127
-    0x28, 0x40, // tstorerb r0, [r5, #0]
+    0x05, 0xC0, // tjeq black
+    0x07, 0x39, // tloadr r1, [sp, #28]
+    0x48, 0x03, // tmuls r0, r1
+    0x80, 0xB0, // tadds r0, #128
+    0x00, 0xFA, // tshftrs r0, r0, #8    256: the same as before
+    0x00, 0xC1, // tjne black
+    0x01, 0xA0, // tmovs r0, #1    what is lit does not go out while it breathes
+    0x28, 0x40, // black: tstorerb r0, [r5, #0]
     0x01, 0xB5, // tadds r5, #1
     0x01, 0xB2, // tadds r2, #1
     0x01, 0xBB, // tsubs r3, #1
-    0xF1, 0xC1, // tjne channel
+    0xEA, 0xC1, // tjne channel
     0x01, 0xB6, // tadds r6, #1
     0x18, 0xAE, // tcmp r6, #24
     0x00, 0xC2, // tjcs drawn
-    0x24, 0x87, // tj led
+    0x1D, 0x87, // tj led
     // drawn:
     // Move the waves
     0x0E, 0xA3, // tmovs r3, #14
@@ -441,13 +450,13 @@ pub(super) const CODE: [u8; 1044] = [
     0x02, 0xB3, // over: tadds r3, #2
     0x12, 0xAB, // tcmp r3, #18
     0xF4, 0xC1, // tjne wave
-    0x07, 0x60, // tadd sp, #28
+    0x08, 0x60, // tadd sp, #32
     // Send it: 0x846D88 is the stock send buffer, length first
-    0x29, 0x08, // tloadr r0, buffer
+    0x30, 0x08, // tloadr r0, buffer
     0x08, 0xB8, // tsubs r0, #8
     0x4E, 0xA1, // tmovs r1, #78
     0x01, 0x50, // tstorer r1, [r0, #0]
-    0x28, 0x09, // tloadr r1, head
+    0x2F, 0x09, // tloadr r1, head
     0x41, 0x50, // tstorer r1, [r0, #4]    AA 05 48 00
     0x4D, 0xA1, // tmovs r1, #77    sum of 05 48 00
     0x02, 0xEC, // tmovs r2, r0
@@ -458,20 +467,28 @@ pub(super) const CODE: [u8; 1044] = [
     0xAA, 0x02, // tcmp r2, r5
     0xFA, 0xC1, // tjne sum
     0x29, 0x20, // tstorerh r1, [r5, #0]
-    0x14, 0x09, // tloadr r1, timer
+    0x1F, 0x09, // tloadr r1, timer
     0x09, 0x58, // tloadr r1, [r1, #0]
-    0x23, 0x0A, // tloadr r2, on_wire
+    0x2A, 0x0A, // tloadr r2, on_wire
     0x89, 0xE8, // tadds r1, r1, r2
     0x61, 0x50, // tstorer r1, [r4, #4]
-    0x03, 0x90, 0x1E, 0x9D, // tjl 0xFD84    stock routine: start the sender with this buffer
+    0x03, 0x90, 0x12, 0x9D, // tjl 0xFD84    stock routine: start the sender with this buffer
     0xF0, 0x6D, // tpop {r4,r5,r6,r7,pc}
     0x08, 0x07, 0x09, 0x06, 0x0D, 0x04, 0x05,
-    0x0C, // bits: .byte 8, 7, 9, 6, 13, 4, 5, 12    down left up right, then A X Y B as the stock effect 2 has them
+    0x0C, // bits: 8, 7, 9, 6, 13, 4, 5, 12    down left up right, then A X Y B as the stock effect 2 has them
     0x51, 0x6D, 0x7E, 0x7E, 0x6D, 0x51, 0x2F, 0x13, 0x02, 0x02, 0x13, 0x2F, 0x51, 0x6D,
-    0x7E, // sines: .byte 81, 109, 126, 126, 109, 81, 47, 19, 2, 2, 19, 47, 81, 109, 126    64 + 64 * sine of 15, 45, 75 ... degrees
+    0x7E, // sines: 81, 109, 126, 126, 109, 81, 47, 19, 2, 2, 19, 47, 81, 109, 126    64 + 64 * sine of 15, 45, 75 ... degrees
+    // What an effect looks like when the star button leads to it and the record is for another one: its colours can be black or make no
+    // sense here. First and second colour (G R B), speed, 0. The same values as Rings::standard in 8bitdo4linux: 10, 20, 30, 15, 15 %.
     0x00, 0x00, 0x00, // .align 4
-    0x4A, 0xC3, 0x00, 0x00, // bits_at: bits
-    0x52, 0xC3, 0x00, 0x00, // sines_at: sines
+    0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x1A, 0x00, // looks: 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 26, 0    rainbow
+    0x60, 0xFF, 0x00, 0x00, 0x00, 0x10, 0x33, 0x00, // 0x60, 0xFF, 0x00, 0x00, 0x00, 0x10, 51, 0    comet
+    0xC0, 0x40, 0xFF, 0x00, 0x08, 0x08, 0x4D, 0x00, // 0xC0, 0x40, 0xFF, 0x00, 0x08, 0x08, 77, 0    sparks
+    0xFF, 0x00, 0x20, 0x00, 0x18, 0x00, 0x26, 0x00, // 0xFF, 0x00, 0x20, 0x00, 0x18, 0x00, 38, 0    battery
+    0xC0, 0x40, 0xFF, 0x00, 0x00, 0x10, 0x26, 0x00, // 0xC0, 0x40, 0xFF, 0x00, 0x00, 0x10, 38, 0    sticks
+    0x7C, 0xC3, 0x00, 0x00, // looks_at: looks
+    0x62, 0xC3, 0x00, 0x00, // bits_at: bits
+    0x6A, 0xC3, 0x00, 0x00, // sines_at: sines
     0x38, 0x6D, 0x84,
     0x00, // stick_at: 0x846D38    as the second chip sent them: left x y, right x y, 2 bytes each, then LT, RT, a byte each
     0x80, 0x77, 0x84, 0x00, // state: 0x847780
@@ -480,8 +497,7 @@ pub(super) const CODE: [u8; 1044] = [
     0xA8, 0x5F, 0x84, 0x00, // last06: 0x845FA8    time of the last message 06
     0x5C, 0x71, 0x84, 0x00, // reported: 0x84715C    effect in the last input frame of the second chip
     0x34, 0x60, 0x84, 0x00, // shown: 0x846034    state in message 04; 12 bytes behind it the factory flag
-    0x9E, 0x00, 0x80,
-    0x00, // sender: 0x80009E    bit 0: the serial line has nothing more to send, as the stock routine 0x13368 tests it
+    0x9E, 0x00, 0x80, 0x00, // sender: 0x80009E    bit 0: the serial line has nothing more to send
     0x40, 0x07, 0x80, 0x00, // timer: 0x800740    16 per microsecond
     0x00, 0xF4, 0x01, 0x00, // ms8: 128000
     0x00, 0x6B, 0x03, 0x00, // ms14: 224000
@@ -489,10 +505,6 @@ pub(super) const CODE: [u8; 1044] = [
     0xC0, 0x5D, 0x00, 0x00, // ms1: 24000    1.5 ms
     0x40, 0xB4, 0x79, 0x00, // ms498: 7976000    498.5 ms
     0xE0, 0x80, 0x07, 0x00, // place: 0x780E0
-    0x52, 0x4E, 0x47, 0x31, // marker: 0x31474E52    "RNG1"
-    0xFF, 0xFF, 0x00, 0x00, // all_ones: 0xFFFF
-    0xE4, 0x5F, 0x84, 0x00, // idle: 0x845FE4    stock idle counter, steps of 100 ms
-    0xB8, 0x0B, 0x00, 0x00, // five_minutes: 3000
     0xE8, 0x5F, 0x84, 0x00, // keys: 0x845FE8    buttons as in message 04
     0x89, 0x5F, 0x84, 0x00, // percent: 0x845F89    battery, as in the stock status answer
     0x98, 0x05, 0x80, 0x00, // usb_power: 0x800598    bit 1
@@ -501,7 +513,7 @@ pub(super) const CODE: [u8; 1044] = [
     0x00, 0x37, 0x00, 0x00, // on_wire: 14080    78 bytes at 1 Mbaud and 0.1 ms, 0.88 ms
     // In front of every stock message. The stock firmware copies it into the send buffer without looking whether the
     // last one is still being sent. Only if that is a frame of ours it waits, 0.88 ms at most; else nothing changes.
-    // In: r2, r1 = length, r3 = message. Out: r0 = r4 = buffer, as the two replaced instructions left it
+    // In: r2, r1 = length, r3 = message. Out: r0 = r4 = buffer
     // before_send:
     0x0C, 0x0C, // tloadr r4, send_buffer
     0x60, 0x49, // tloadrb r0, [r4, #5]
@@ -533,4 +545,348 @@ pub(super) const CODE: [u8; 1044] = [
     0x40, 0x07, 0x80, 0x00, // clock: 0x800740
     0x84, 0x77, 0x84, 0x00, // free_at: 0x847784
     0x00, 0x37, 0x00, 0x00, // longest: 14080    as on_wire
+    // Five minutes without input: breathe. Out: r7 = what is left of the light, 256 = all of it. Changes r0 to r3; r4 = state
+    // breathing:
+    0x01, 0xA7, // tmovs r7, #1
+    0x3F, 0xF2, // tshftls r7, r7, #8    r7 = 256: all of the light
+    0x1E, 0x0A, // tloadr r2, started
+    0x10, 0x48, // tloadrb r0, [r2, #0]
+    0x00, 0xA8, // tcmp r0, #0
+    0x31, 0xC0, // tjeq input    after a start (the count is random), a press of star, command 40
+    0x1D, 0x08, // tloadr r0, all_keys
+    0x00, 0x58, // tloadr r0, [r0, #0]
+    0x00, 0xA8, // tcmp r0, #0
+    0x2D, 0xC1, // tjne input
+    0x1C, 0x0B, // tloadr r3, all_sticks
+    0x18, 0x4A, // tloadrb r0, [r3, #8]
+    0x0B, 0xA8, // tcmp r0, #11
+    0x29, 0xC2, // tjcs input
+    0x58, 0x4A, // tloadrb r0, [r3, #9]
+    0x0B, 0xA8, // tcmp r0, #11
+    0x26, 0xC2, // tjcs input
+    0x07, 0xA1, // tmovs r1, #7
+    0x58,
+    0x1C, // axis: tloadrb r0, [r3, r1]    both sticks: 13 of 127 to each side are rest, as in the second chip
+    0x72, 0xB8, // tsubs r0, #114
+    0x1B, 0xA8, // tcmp r0, #27
+    0x21, 0xC2, // tjcs input
+    0x02, 0xB9, // tsubs r1, #2
+    0xF9, 0xC5, // tjpl axis
+    0xE3, 0x2C, // tloadrh r3, [r4, #38]
+    0x01, 0xB3, // tadds r3, #1
+    0x11, 0x09, // tloadr r1, five_minutes
+    0x58, 0xEA, // tsubs r0, r3, r1
+    0x1D, 0xC4, // tjmi counted
+    0xB6, 0xA8, // tcmp r0, #182
+    0x01, 0xC3, // tjcc breath
+    0x0B, 0xEC, // tmovs r3, r1    one breath is over: the next one. So the count never gets further
+    0x00, 0xA0, // tmovs r0, #0
+    0x5B, 0xA8, // breath: tcmp r0, #91    down for 91 frames, up for 91, as the stock effects: 5.5 s together
+    0x01, 0xC9, // tjls down
+    0xB6, 0xA2, // tmovs r2, #182
+    0x10, 0xEA, // tsubs r0, r2, r0
+    0x2D, 0xA2, // down: tmovs r2, #45
+    0x50, 0x03, // tmuls r0, r2
+    0x40, 0xF9, // tshftrs r0, r0, #5    0-127
+    0x02, 0xEC, // tmovs r2, r0
+    0x42, 0x03, // tmuls r2, r0
+    0x40, 0xF0, // tshftls r0, r0, #1
+    0x40, 0x02, // tnegs r0, r0
+    0xC0, 0xB0, // tadds r0, #192
+    0xC0, 0xB0, // tadds r0, #192
+    0x50, 0x03, // tmuls r0, r2
+    0x40, 0xFB, // tshftrs r0, r0, #13    0-255, slow at both ends
+    0x38, 0xEA, // tsubs r0, r7, r0
+    0x40, 0x03, // tmuls r0, r0    squared, since the eye sees small differences best where it is dark
+    0xF0, 0xA2, // tmovs r2, #240
+    0x50, 0x03, // tmuls r0, r2
+    0x00, 0xFC, // tshftrs r0, r0, #16
+    0x10, 0xB0, // tadds r0, #16    256 down to 16: a sixteenth of the light always stays
+    0x07, 0xEC, // tmovs r7, r0
+    0x02, 0x80, // tj counted
+    0x00, 0xA3, // input: tmovs r3, #0
+    0x01, 0xA0, // tmovs r0, #1
+    0x10, 0x40, // tstorerb r0, [r2, #0]
+    // counted:
+    0xE3, 0x24, // tstorerh r3, [r4, #38]
+    0x70, 0x07, // tjex lr
+    0x00, 0x00, // .align 4
+    0xAC, 0x26, 0x00, 0x00, // five_minutes: 9900    frames, one every 30 ms. The number of the stock effects
+    0x7F, 0x77, 0x84, 0x00, // started: 0x84777F    0 after a start
+    0xE8, 0x5F, 0x84, 0x00, // all_keys: 0x845FE8    as keys
+    0x38, 0x6D, 0x84, 0x00, // all_sticks: 0x846D38    as stick_at
+];
+
+/// The star button.
+pub(super) const STAR: [u8; 468] = [
+    // With a valid record it goes through all effects, in every edition: 2 dynamic, 3 fire ring, 4
+    // custom, 6 off, 8 rainbow, 9 comet, 10 sparks, 11 battery, 12 sticks, 2 ... (7 = the effect in the record. The
+    // program sets it, the button never does.) Without a valid record, on the dock and in factory mode everything is
+    // as in the original.
+    //
+    // The main chip reads the button and tells the second chip about it only in message 04, every 30 ms. This code
+    // stands in front of that message. It hides a short press from the second chip and tells it the new effect
+    // itself, with message 19, as command 40 does. For the second chip that is the same as a press: the same two
+    // routines, set and save. It draws nothing for 7 and more, but saves and reports the number like any other.
+    //   - While the second chip saves, it neither hears nor says anything. So the number that was chosen last counts,
+    //     not the report. 5 (another "off", which only a program sets) is followed by 8, as 6 is.
+    //   - From one of ours to the next: the rings show it at once, the second chip is told 3 s after the last press.
+    //     That saves saves. All other steps: told at once, or as soon as it speaks again if it is just saving.
+    //   - Message lost: again after 240 ms, twice, then given up. Only the time counts in which the second chip
+    //     speaks.
+    //   - Command 40 from the PC while something is waiting: that is dropped, the PC wins (star_pc).
+    // Held for a second: from then on the second chip sees the button, as in the original. So letting go leads to the
+    // next one of its own effects (from ours: to the first), and 7 s later comes its reset, 8 s in all. With another
+    // button: in 8BitDo's effects the second chip sees both (brightness, speed, preset). In ours nothing happens.
+    // While it is hidden the second chip gets bit 31 instead, which nothing there looks at but the check whether it
+    // is idle.
+    //
+    // RAM: three bytes behind the variables of the stock firmware. Its start code clears whole words up to 0x84777F,
+    // the variables end at 0x84777C. So they are 0 after each start.
+    //   0x84777D  effect that the button has chosen and the second chip has not reported yet. 0 = none
+    //   0x84777E  state: 0 nothing, 1-33 star held that long (30 ms each), 0x40 star with another button, 0x41 the
+    //     second chip sees it, 0x80-0xFF time since the last press; message 19 is sent at 0xE8, 0xF0 and 0xF8, as
+    //     long as something is waiting
+    //   0x84777F  1: the count of frames without input (+38) is right. 0: it has to start again
+    0xF0, 0x65, // star: tpush {r4,r5,r6,r7,lr}
+    0x81, 0x60, // tsub sp, #4
+    0x66, 0x0C, // tloadr r4, star_keys    +0 buttons, +8 time of the last message 04
+    0x67, 0x08, // tloadr r0, star_timer
+    0x00, 0x58, // tloadr r0, [r0, #0]
+    0xA1, 0x58, // tloadr r1, [r4, #8]
+    0x40, 0xEA, // tsubs r0, r0, r1
+    0x66, 0x09, // tloadr r1, star_30ms
+    0x88, 0x02, // tcmp r0, r1
+    0x45, 0xC9, // tjls star_out    no message 04 now
+    0x65, 0x0D, // tloadr r5, star_own
+    0x27, 0x58, // tloadr r7, [r4, #0]    r7 = buttons
+    0x65, 0x08, // tloadr r0, star_reported
+    0x06, 0x48, // tloadrb r6, [r0, #0]    r6 = effect of the second chip
+    0x68, 0x48, // tloadrb r0, [r5, #1]
+    0xB0, 0x02, // tcmp r0, r6
+    0x01, 0xC1, // tjne star_open
+    0x00, 0xA0, // tmovs r0, #0    it has the one that was chosen: done
+    0x68, 0x40, // tstorerb r0, [r5, #1]
+    // star_open:
+    0xAA, 0x48, // tloadrb r2, [r5, #2]    r2 = state
+    0xF8, 0xF3, // tshftls r0, r7, #15
+    0x3B, 0xC4, // tjmi star_down
+    // not pressed
+    0x80, 0xAA, // tcmp r2, #128
+    0x11, 0xC2, // tjcs star_wait
+    0x41, 0xAA, // tcmp r2, #0x41
+    0x01, 0xC1, // tjne star_mine
+    0x00, 0xA0, // tmovs r0, #0    the second chip has seen the press and does what it likes
+    0x68, 0x40, // tstorerb r0, [r5, #1]
+    // star_mine:
+    0x10, 0xEC, // tmovs r0, r2
+    0x01, 0xB8, // tsubs r0, #1
+    0x21, 0xA8, // tcmp r0, #33
+    0x02, 0xC2, // tjcs star_idle    was not held, or that was no short press
+    0x00, 0x90, 0x6D, 0x98, // tjl star_next
+    0x68, 0x40, // tstorerb r0, [r5, #1]
+    // star_idle:
+    0xE8, 0xA2, // tmovs r2, #0xE8    at once
+    0x07, 0xAE, // tcmp r6, #7
+    0x03, 0xC3, // tjcc star_wait
+    0x68, 0x48, // tloadrb r0, [r5, #1]
+    0x07, 0xA8, // tcmp r0, #7
+    0x00, 0xC3, // tjcc star_wait
+    0x80, 0xA2, // tmovs r2, #0x80    from ours to ours: that has time
+    // star_wait:
+    0x68, 0x48, // tloadrb r0, [r5, #1]    r0 = what it shall get
+    0x00, 0xA8, // tcmp r0, #0
+    0x01, 0xC1, // tjne star_count
+    0x00, 0xA2, // tmovs r2, #0
+    0x51, 0x80, // tj star_send04
+    // star_count:
+    0xAA, 0x40, // tstorerb r2, [r5, #2]    also if it is silent now, or this press would count again
+    0xE8, 0xAA, // tcmp r2, #0xE8
+    0x09, 0xC3, // tjcc star_step
+    0x53, 0x09, // tloadr r1, star_heard
+    0x09, 0x28, // tloadrh r1, [r1, #0]
+    0x09, 0xF5, // tshftls r1, r1, #20
+    0x09,
+    0xFE, // tshftrs r1, r1, #24    bits 4 to 11: 3,000 bytes at most come in 30 ms, so they are never the same by chance
+    0x52, 0x08, // tloadr r0, star_last
+    0x03, 0x48, // tloadrb r3, [r0, #0]
+    0x01, 0x40, // tstorerb r1, [r0, #0]
+    0x68, 0x48, // tloadrb r0, [r5, #1]
+    0x99, 0x02, // tcmp r1, r3
+    0x4E, 0xC0, // tjeq star_stock    it said nothing since the last look: it is saving. Do not count, do not send
+    // star_step:
+    0x11, 0xEC, // tmovs r1, r2
+    0x01, 0xB1, // tadds r1, #1
+    0xA9, 0x40, // tstorerb r1, [r5, #2]
+    0xFF, 0xAA, // tcmp r2, #0xFF
+    0x01, 0xC1, // tjne star_due
+    0x00, 0xA1, // tmovs r1, #0    three times without success: leave it
+    0x69, 0x40, // tstorerb r1, [r5, #1]
+    // star_due:
+    0xE8, 0xAA, // tcmp r2, #0xE8
+    0x45, 0xC3, // tjcc star_stock
+    0x51, 0xF7, // tshftls r1, r2, #29
+    0x43, 0xC1, // tjne star_stock
+    // message 19 in the place of this message 04
+    0x00, 0x30, // tstorer r0, [sp, #0]
+    0x44, 0x08, // tloadr r0, star_timer
+    0x00, 0x58, // tloadr r0, [r0, #0]
+    0xA0, 0x50, // tstorer r0, [r4, #8]
+    0x19, 0xA0, // tmovs r0, #0x19
+    0x00, 0x79, // tadd r1, sp, #0
+    0x01, 0xA2, // tmovs r2, #1
+    0xF4, 0x97, 0x14, 0x9C, // tjl 0x14C8    stock routine: send message r0 with r2 bytes from r1, once
+    // star_out:
+    0x01, 0x60, // tadd sp, #4
+    0xF0, 0x6D, // tpop {r4,r5,r6,r7,pc}
+    // star_down:    ---- pressed
+    0x00, 0xAA, // tcmp r2, #0
+    0x10, 0xC0, // tjeq star_begins
+    0x80, 0xAA, // tcmp r2, #128
+    0x0E, 0xC2, // tjcs star_begins
+    0x40, 0xAA, // tcmp r2, #0x40
+    0x28, 0xC2, // tjcs star_send04
+    0x42, 0x08, // tloadr r0, star_bit
+    0x87, 0x02, // tcmp r7, r0
+    0x03, 0xC1, // tjne star_other
+    0x01, 0xB2, // tadds r2, #1
+    0x22, 0xAA, // tcmp r2, #34
+    0x22, 0xC1, // tjne star_send04
+    0x20, 0x80, // tj star_give
+    // star_other:    another button with it
+    0x00, 0x90, 0x3C, 0x98, // tjl star_base
+    0x07, 0xA8, // tcmp r0, #7
+    0x1C, 0xC3, // tjcc star_give    8BitDo's effect: the second chip does what it does with both
+    0x40, 0xA2, // tmovs r2, #0x40
+    0x1B, 0x80, // tj star_send04
+    // star_begins:
+    0x00, 0xA0, // tmovs r0, #0
+    0xE8, 0x40, // tstorerb r0, [r5, #3]    the time without input starts again, also if no frame sees this press
+    0x3C, 0x08, // tloadr r0, star_shown
+    0x01, 0x48, // tloadrb r1, [r0, #0]
+    0x01, 0xA9, // tcmp r1, #1
+    0x14, 0xC1, // tjne star_give
+    0x01, 0x4B, // tloadrb r1, [r0, #12]
+    0x00, 0xA9, // tcmp r1, #0
+    0x11, 0xC1, // tjne star_give
+    0x39, 0x08, // tloadr r0, star_place
+    0x3A, 0x09, // tloadr r1, star_record
+    0x10, 0xA2, // tmovs r2, #16
+    0x01, 0x90, 0x5B, 0x9E, // tjl 0xE99C    stock routine: read r2 bytes of flash from r0 to r1
+    0x38, 0x0B, // tloadr r3, star_record
+    0x00, 0x90, 0x36, 0x98, // tjl valid
+    0x00, 0xA8, // tcmp r0, #0
+    0x07, 0xC1, // tjne star_give
+    0x32, 0x08, // tloadr r0, star_bit
+    0x87, 0x02, // tcmp r7, r0
+    0xE3, 0xC1, // tjne star_other    the other one was first
+    0x00, 0x90, 0x12, 0x98, // tjl star_next
+    0x01, 0xA2, // tmovs r2, #1
+    0x00, 0xA8, // tcmp r0, #0
+    0x00, 0xC1, // tjne star_send04
+    // star_give:
+    0x41, 0xA2, // tmovs r2, #0x41
+    // star_send04:    r2 = new state
+    0xAA, 0x40, // tstorerb r2, [r5, #2]
+    0x01, 0xBA, // tsubs r2, #1
+    0x40, 0xAA, // tcmp r2, #0x40
+    0x05, 0xC2, // tjcs star_stock
+    0x38, 0xEC, // tmovs r0, r7    hide the button in this message
+    0x2B, 0x09, // tloadr r1, star_bit
+    0x88, 0x03, // tbclrs r0, r1
+    0xC9, 0xF3, // tshftls r1, r1, #15
+    0x08, 0x03, // tors r0, r1
+    0x20, 0x50, // tstorer r0, [r4, #0]
+    // star_stock:
+    0xF3, 0x97, 0x4B, 0x9D, // tjl 0x7B0    stock routine: message 04
+    0x27, 0x50, // tstorer r7, [r4, #0]
+    0xC0, 0x87, // tj star_out
+    // Which effect comes next, as number of the second chip? r0; 0 = there is none, leave it to the second chip
+    // star_next:
+    0x00, 0x65, // tpush {lr}
+    0x00, 0x90, 0x0B, 0x98, // tjl star_base
+    0x07, 0xA8, // tcmp r0, #7
+    0x02, 0xC1, // tjne star_plain
+    0x27, 0x09, // tloadr r1, star_record
+    0x08, 0x49, // tloadrb r0, [r1, #4]
+    0x07, 0xB0, // tadds r0, #7    the one of the record, by its own number
+    // star_plain:
+    0x0D, 0xA8, // tcmp r0, #13
+    0x00, 0xC3, // tjcc star_known
+    0x0C, 0xA0, // tmovs r0, #12
+    // star_known:
+    0x19, 0x09, // tloadr r1, star_order_at
+    0x08, 0x1C, // tloadrb r0, [r1, r0]
+    0x00, 0x6D, // tpop {pc}
+    // Which effect is it now, as number of the second chip? r0. Changes r1
+    // star_base:
+    0x1C, 0x09, // tloadr r1, star_own
+    0x48, 0x48, // tloadrb r0, [r1, #1]
+    0x00, 0xA8, // tcmp r0, #0
+    0x01, 0xC1, // tjne star_chosen
+    0x1B, 0x09, // tloadr r1, star_reported
+    0x08, 0x48, // tloadrb r0, [r1, #0]
+    // star_chosen:
+    0x70, 0x07, // tjex lr
+    // Which effect of ours is on? r0 = 1 to 5, anything else = none. For the first half
+    // star_which:
+    0x00, 0x65, // tpush {lr}
+    0xFF, 0x97, 0xF6, 0x9F, // tjl star_base
+    0x07, 0xB8, // tsubs r0, #7
+    0x01, 0xC1, // tjne star_own_number
+    0x1D, 0x09, // tloadr r1, star_record
+    0x08, 0x49, // tloadrb r0, [r1, #4]
+    // star_own_number:
+    0x00, 0x6D, // tpop {pc}
+    // Is the record at r3 valid? r0 = 0: yes. Changes r1, r2
+    // valid:
+    0x18, 0x58, // tloadr r0, [r3, #0]
+    0x1C, 0x09, // tloadr r1, star_marker
+    0x88, 0x02, // tcmp r0, r1
+    0x0D, 0xC1, // tjne not_valid
+    0x18, 0x49, // tloadrb r0, [r3, #4]
+    0x01, 0xB8, // tsubs r0, #1
+    0x04, 0xA8, // tcmp r0, #4
+    0x09, 0xC8, // tjhi not_valid
+    0xD8, 0x29, // tloadrh r0, [r3, #14]
+    0x04, 0xA1, // tmovs r1, #4
+    // valid_add:
+    0x5A, 0x1C, // tloadrb r2, [r3, r1]
+    0x80, 0xE8, // tadds r0, r0, r2
+    0x01, 0xB1, // tadds r1, #1
+    0x0E, 0xA9, // tcmp r1, #14
+    0xFA, 0xC1, // tjne valid_add
+    0x16, 0x09, // tloadr r1, star_ones
+    0x40, 0xEA, // tsubs r0, r0, r1
+    0x70, 0x07, // tjex lr
+    // not_valid:
+    0x01, 0xA0, // tmovs r0, #1
+    0x70, 0x07, // tjex lr
+    // Command 40 from the PC: forget what the button has chosen.
+    // star_pc:
+    0x0A, 0x08, // tloadr r0, star_own
+    0x00, 0xA2, // tmovs r2, #0
+    0x42, 0x40, // tstorerb r2, [r0, #1]
+    0xC2, 0x40, // tstorerb r2, [r0, #3]    and somebody wants to see the lights: no breathing now
+    0x01, 0xA2, // tmovs r2, #1    what the caller goes on with
+    0x19, 0xA0, // tmovs r0, #0x19
+    0x70, 0x07, // tjex lr
+    0x00, 0x00, 0x03, 0x04, 0x06, 0x08, 0x08, 0x08, 0x09, 0x0A, 0x0B, 0x0C,
+    0x02, // star_order: 0, 0, 3, 4, 6, 8, 8, 8, 9, 10, 11, 12, 2
+    0x00, // .align 4
+    0x8E, 0xCD, 0x00, 0x00, // star_order_at: star_order
+    0xE8, 0x5F, 0x84, 0x00, // star_keys: 0x845FE8
+    0x40, 0x07, 0x80, 0x00, // star_timer: 0x800740    16 per microsecond
+    0x00, 0x53, 0x07, 0x00, // star_30ms: 0x75300
+    0x7C, 0x77, 0x84, 0x00, // star_own: 0x84777C
+    0x5C, 0x71, 0x84, 0x00, // star_reported: 0x84715C    effect in the last input frame of the second chip
+    0xE4, 0x62, 0x84, 0x00, // star_heard: 0x8462E4    number of bytes that came from the second chip
+    0xA5, 0x77, 0x84, 0x00, // star_last: 0x8477A5
+    0x00, 0x00, 0x01, 0x00, // star_bit: 0x10000
+    0x34, 0x60, 0x84, 0x00, // star_shown: 0x846034    state in message 04; 12 bytes behind it the factory flag
+    0xE0, 0x80, 0x07, 0x00, // star_place: 0x780E0
+    0x94, 0x77, 0x84, 0x00, // star_record: 0x847794    where the first half keeps the record
+    0x52, 0x4E, 0x47, 0x31, // star_marker: 0x31474E52    "RNG1"
+    0xFF, 0xFF, 0x00, 0x00, // star_ones: 0xFFFF
+          // The four calls
 ];
