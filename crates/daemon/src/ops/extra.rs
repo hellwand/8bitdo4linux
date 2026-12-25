@@ -443,34 +443,35 @@ pub fn rings_set(t: &mut dyn Transport, want: RingsWant, stock: &mut Option<LedE
 /// Back to `stock`, a lighting effect of the controller itself. Works with every firmware, for the effect can be left
 /// behind without the function, and then the rings are dark.
 pub fn rings_off(t: &mut dyn Transport, stock: Option<LedEffect>) -> Result<Outcome, OpError> {
-    let (mut led, was_on) = leave_rings(t, stock)?;
+    let (mut led, was_on) = leave_rings(t, stock, false)?;
     if !was_on {
-        // A press of the star button that the second chip has not heard of yet would switch it on right after this. The same
-        // effect again makes the controller forget it, see `rings_set`.
         match find(t, Some(&RINGS)) {
-            Ok((_, has)) if has.version(&RINGS) >= STAR_SINCE => led = set_led(t, led, &mut |_, _, _| {})?,
+            Ok((_, has)) if has.version(&RINGS) >= STAR_SINCE => (led, _) = leave_rings(t, Some(led), true)?,
             Err(e) if e.code != "no_function" => return Err(e),
             _ => {}
-        }
-        if rings::is_ours(led) {
-            return Err(stays_on());
         }
     }
     Ok(Outcome { result: json!({"on": false, "led": led}), led: Some(led), ..Outcome::default() })
 }
 
-/// The lighting effect that the controller has now, never ours, and whether the ring light was on. If not, nothing is written.
-pub(super) fn leave_rings(t: &mut dyn Transport, stock: Option<LedEffect>) -> Result<(LedEffect, bool), OpError> {
+/// The lighting effect that the controller has now, never ours, and whether the ring light was on. If not, nothing is
+/// written, unless the function has the `star` button: a press that the second chip has not heard of yet would switch it
+/// on right after this. The same effect again makes the controller forget it, see [`rings_set`].
+pub(super) fn leave_rings(
+    t: &mut dyn Transport,
+    stock: Option<LedEffect>,
+    star: bool,
+) -> Result<(LedEffect, bool), OpError> {
     let led = read_led(t, &mut |_, _, _| {})?;
-    if !rings::is_ours(led) {
+    let was_on = rings::is_ours(led);
+    if !was_on && !star {
         return Ok((led, false));
     }
-    let now = set_led(t, stock.unwrap_or(LedEffect::Dynamic), &mut |_, _, _| {})?;
-    if rings::is_ours(now) { Err(stays_on()) } else { Ok((now, true)) }
-}
-
-fn stays_on() -> OpError {
-    OpError::device("the controller did not switch the ring light off")
+    let now = set_led(t, if was_on { stock.unwrap_or(LedEffect::Dynamic) } else { led }, &mut |_, _, _| {})?;
+    if rings::is_ours(now) {
+        return Err(OpError::device("the controller did not switch the ring light off"));
+    }
+    Ok((now, was_on))
 }
 
 #[cfg(test)]

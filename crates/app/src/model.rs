@@ -552,8 +552,10 @@ pub const LED_CHOICES: &[(LedEffect, &str, &str)] = &[
 /// Title and hint for effects that are not offered here: those of the extra function "ring light", and any that we do not
 /// know.
 pub const RING_LIGHT: (&str, &str) = ("Ring light", "Any other effect switches it off.");
-pub const UNKNOWN_EFFECT: (&str, &str) =
-    ("Unknown", "An effect that this app does not know. Any other one replaces it.");
+/// The hint if the controller cannot show it.
+pub const RING_LIGHT_DARK: &str = "The lights are dark now.";
+/// The hint is short, or a narrow window cuts the title off.
+pub const UNKNOWN_EFFECT: (&str, &str) = ("Unknown", "Not offered here.");
 
 /// Title and hint of an effect.
 pub fn about_effect(led: LedEffect) -> (&'static str, &'static str) {

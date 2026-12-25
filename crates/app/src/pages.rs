@@ -1445,6 +1445,22 @@ fn bright_bar(adj: &gtk::Adjustment, factory: u8) -> gtk::Widget {
     bar.upcast()
 }
 
+/// The controller is set to the ring light, but shows nothing.
+fn ring_light_is_dark(ctl: &Ctl) -> bool {
+    ctl.led.borrow().is_some_and(|led| ctl.known.extras.borrow().are_dark(led))
+}
+
+/// What the list of lighting effects says about the chosen one.
+fn effect_hint(ctl: &Ctl, list: &adw::ComboRow) -> &'static str {
+    let title = list.selected_item().and_downcast::<gtk::StringObject>().map(|s| s.string());
+    match model::LED_CHOICES.get(list.selected() as usize) {
+        Some(c) => c.2,
+        None if title.is_some_and(|t| t == model::UNKNOWN_EFFECT.0) => model::UNKNOWN_EFFECT.1,
+        None if ring_light_is_dark(ctl) => model::RING_LIGHT_DARK,
+        None => model::RING_LIGHT.1,
+    }
+}
+
 fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     let page = EditPage::new(ctl, "lighting");
     page.set_instant();
@@ -1476,7 +1492,7 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
         .build();
     picture.append(&caption);
     let caption2 = caption.clone();
-    let g2 = g.clone();
+    let (g2, effect2) = (g.clone(), effect.clone());
     // Settings of the controller too, but not of 8BitDo's firmware.
     let extra = (!is_file).then(|| Section::new(ctl));
     ctl.listeners.borrow_mut().push(Box::new(move |ctl| {
@@ -1485,6 +1501,9 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
         }
         caption.set_text(&match (&ctl.target, ctl.known.active()) {
             (Target::File(_), _) => "Preview only. The lights on the controller do not change.".to_owned(),
+            _ if ring_light_is_dark(ctl) => {
+                "The lights are dark: the controller is set to a ring light that it cannot show.".to_owned()
+            }
             _ if ctl.led.borrow().is_some_and(rings::is_ours) => {
                 "The controller shows the ring light, not the colors of a profile.".to_owned()
             }
@@ -1498,6 +1517,7 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
                 format!("Preview of {}. The controller shows the lights of {other}.", ctl.name())
             }
         });
+        effect2.set_subtitle(effect_hint(ctl, &effect2)); // what the controller can show is known later
     }));
     let bright = ScaleRow::new(
         &page,
@@ -1611,7 +1631,7 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     {
         let (page, effect2) = (page.clone(), effect.clone());
         let (dr, hr, sr, pic) = (dyn_g.clone(), hot_g.clone(), speed_g.clone(), art);
-        let (sg, cu, tl) = (sel_g.clone(), custom.clone(), tools.clone());
+        let (sg, cu, tl, c) = (sel_g.clone(), custom.clone(), tools.clone(), Rc::downgrade(ctl));
         let update = move || {
             let e = model::LED_CHOICES.get(effect2.selected() as usize).map(|(e, _, _)| *e);
             let is = |x: LedEffect| e == Some(x);
@@ -1624,13 +1644,9 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
             // Its own two rings show the lights already; the caption is about them too.
             pic.set_visible(!is(LedEffect::Custom));
             caption2.set_margin_top(if is(LedEffect::Custom) { 12 } else { 0 });
-            let title = effect2.selected_item().and_downcast::<gtk::StringObject>().map(|s| s.string());
-            let hint = match model::LED_CHOICES.get(effect2.selected() as usize) {
-                Some(c) => c.2,
-                None if title.is_some_and(|t| t == model::UNKNOWN_EFFECT.0) => model::UNKNOWN_EFFECT.1,
-                None => model::RING_LIGHT.1,
-            };
-            effect2.set_subtitle(hint);
+            if let Some(c) = c.upgrade() {
+                effect2.set_subtitle(effect_hint(&c, &effect2));
+            }
         };
         let (u, c) = (update.clone(), Rc::downgrade(ctl));
         effect.connect_selected_notify(move |e| {

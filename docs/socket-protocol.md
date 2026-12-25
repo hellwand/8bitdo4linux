@@ -200,9 +200,9 @@ image, and the result has to have the known checksums of that combination. `bad_
   (`older` in `firmware compare`): then it is an update of the functions, which needs no flag either. The settings stay.
 - `text` and `checks` name the functions, and which of them are older versions; `from` and `to` are only the versions.
 - If the ring light is on (the lighting effects 7 to 12), whatever firmware is installed, `--confirm` sets a lighting
-  effect of the controller itself before anything is transferred, as `settings rings off` does. If that is not possible,
-  it ends as `stopped`. `text` says that it was switched off. It stays off, also if the new firmware has `rings` or
-  nothing was installed.
+  effect of the controller itself before anything is transferred, as `settings rings off` does, and again before the
+  install command, for the star button can have switched it on meanwhile. If that is not possible, it ends as `stopped`.
+  `text` says that it was switched off. It stays off, also if the new firmware has `rings` or nothing was installed.
 - If a firmware without `rings` runs at the end and the effect of the ring light is still set, `text` says why the lights
   are dark. `firmware recover` does that too: it cannot switch the ring light off before.
 - `firmware recover` knows only the originals and has no `--with`.
@@ -268,7 +268,8 @@ for `battery` and `sticks`. `sticks` needs version 2 or later of the function: w
   button up to 3 s later, and until then only this command makes the controller forget it. A `device_error` says so if
   the values are stored but the light is not on.
 - `set`, `off`, `settings led` and `reset` read the effect back. If it is another one, they read it again after a second,
-  and if it still is, they set it once more.
+  and if it still is, they set it once more. They also read again if it was the wanted one before already: the second chip
+  reports the old effect while it saves a new one, which the star button can have chosen.
 - `set` is refused with `device_busy` while an installed firmware waits for the restart of the controller: it may not
   have the function, and the rings would be dark then.
 - `{"on":false,"stored":false,"led":{"Other":7}}`: the effect is set, but there is nothing to draw. The rings are dark or

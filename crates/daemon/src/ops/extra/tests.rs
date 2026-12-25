@@ -517,6 +517,15 @@ fn a_lost_effect_is_sent_once_more_and_a_late_answer_is_waited_for() {
     d.borrow_mut().saves_effect_for = Duration::from_millis(900);
     assert_eq!(rings_off(&mut *open(d), Some(LedEffect::Custom)).unwrap().result["led"], "Custom");
     assert_eq!((d.borrow().effect, sent(d)), (4, 1));
+
+    // Already the wanted one, but only because the second chip is still saving what the star button chose.
+    let d = &with_all(false, true);
+    d.borrow_mut().effect = 2;
+    d.borrow_mut().saves_effect_for = Duration::from_millis(500);
+    d.borrow_mut().lost_effects = 1;
+    d.borrow_mut().press_star(8, Duration::ZERO);
+    assert_eq!(rings_off(&mut *open(d), None).unwrap().result["led"], "Dynamic");
+    assert_eq!((d.borrow().effect, sent(d)), (2, 2));
 }
 
 /// Every command for the effect is sent, for only that beats a star press on its way (see above).

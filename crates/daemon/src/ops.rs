@@ -1229,17 +1229,18 @@ const LED_SAVED: Duration = Duration::from_secs(1);
 /// Sets the lighting effect and returns the one that the controller has after that. The controller acknowledges it
 /// before the second chip has it, and a command that comes while that chip saves another one can be lost [V code]. Each
 /// one that arrives is a write in the second chip, so it is sent once more only if the effect is still another one after
-/// a while.
+/// a while. If it was the wanted one before, that says nothing yet: a press of the star button may be saved right now.
 fn set_led(t: &mut dyn Transport, want: LedEffect, sink: &mut Sink) -> Result<LedEffect, OpError> {
     let set = [commands::led_effect_set(want)];
+    let is_news = read_led(t, sink)? != want;
     let sent = execute(t, &set, "write", sink);
     let now = read_led(t, sink)?;
-    if now == want || sent.is_ok() && read_led_again(t, sink)? == want {
+    if is_news && now == want || sent.is_ok() && read_led_again(t, sink)? == want {
         return Ok(want);
     }
     execute(t, &set, "write", sink)?;
     let now = read_led(t, sink)?;
-    if now == want { Ok(now) } else { read_led_again(t, sink) }
+    if is_news && now == want { Ok(now) } else { read_led_again(t, sink) }
 }
 
 fn read_led_again(t: &mut dyn Transport, sink: &mut Sink) -> Result<LedEffect, OpError> {

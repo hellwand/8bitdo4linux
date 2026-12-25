@@ -25,6 +25,7 @@ use gtk::glib;
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
 /// What is known of the extra functions of a controller, for all its pages.
 #[derive(Debug, Clone, Default)]
@@ -33,6 +34,8 @@ pub struct Extras {
     functions: Option<Vec<String>>,
     /// Those of them that are there in an older version.
     older: Vec<String>,
+    /// The firmware is known, and has no ring light.
+    no_rings: bool,
     rings: Option<RingLight>,
     home: Option<u8>,
     /// The switch-off time.
@@ -55,6 +58,11 @@ impl Extras {
     fn shown_rings(&self, led: Option<LedEffect>) -> Option<Rings> {
         self.rings.as_ref().and_then(|r| rings::shown(led?, r.rings, r.version))
     }
+
+    /// Do the lights show nothing, because the controller is set to a ring light that it does not have?
+    pub fn are_dark(&self, led: LedEffect) -> bool {
+        rings::is_ours(led) && (self.no_rings || self.rings.is_some() && self.shown_rings(Some(led)).is_none())
+    }
 }
 
 /// Name, hint (short, or a narrow window cuts the name off) and the names of the two colors of an effect. Without names it has its own colors.
@@ -70,6 +78,11 @@ fn about(kind: Kind) -> (&'static str, &'static str, Option<[&'static str; 2]>) 
 
 fn has_speed(kind: Kind) -> bool {
     !matches!(kind, Kind::Battery | Kind::Sticks)
+}
+
+/// More than the brightness, which counts for every effect?
+fn has_own_settings(r: Rings) -> bool {
+    r != Rings { brightness: r.brightness, ..Rings::standard(r.kind) }
 }
 
 /// A color as one of full brightness for the wheel, and how bright it is. [`dimmed`] gives it back exactly.
@@ -194,11 +207,11 @@ pub struct Section {
     off: gtk::Button,
     /// The entries of `effect`.
     kinds: RefCell<Vec<Kind>>,
-    /// What the ring light was filled with: what the controller shows, or else what it has stored. If the group shows
-    /// something else, the user has changed it.
-    filled: Cell<Rings>,
-    /// The effect that is in the group, and what the user has changed on others without saving it.
-    shown: Cell<Kind>,
+    /// What the effect in the group has without a change of the user, see [`Section::unchanged`].
+    base: Cell<Rings>,
+    /// The user has chosen it from the list, and the controller has not shown it since then.
+    picked: Cell<bool>,
+    /// What the user has changed on other effects without saving it.
     drafts: RefCell<Vec<Rings>>,
     home: Part,
     percent: Slider,
@@ -272,8 +285,8 @@ impl Section {
             picks,
             off,
             kinds: RefCell::default(),
-            filled: Cell::new(Rings::standard(Kind::ALL[0])),
-            shown: Cell::new(Kind::ALL[0]),
+            base: Cell::new(Rings::standard(Kind::ALL[0])),
+            picked: Cell::default(),
             drafts: RefCell::default(),
             home,
             percent,
@@ -306,7 +319,7 @@ impl Section {
         let f = on(Section::save_home);
         self.home.save.connect_clicked(move |_| f());
         for slider in [&self.speed, &self.brightness, &self.background, &self.percent] {
-            let f = on(|s| s.changed());
+            let f = on(Section::edited);
             slider.scale.connect_value_changed(move |_| f());
         }
         for (k, pick) in self.picks.iter().enumerate() {
@@ -316,7 +329,7 @@ impl Section {
                 if k == 1 && s.background.get() == 0 {
                     s.background.scale.set_value(VISIBLE);
                 }
-                s.changed();
+                s.edited();
             });
         }
         let f = on(Section::chosen);
@@ -370,16 +383,43 @@ impl Section {
         }
     }
 
-    /// Shows another effect that the controller has now, by its star button.
+    /// Shows another effect that the controller has now, by its star button. Not before the group was filled the first
+    /// time, nor in place of an error.
     fn follow(&self, ctl: &Ctl) {
-        // Not before the group was filled the first time.
-        let known = ctl.known.extras.borrow().rings.clone().filter(|_| !self.kinds.borrow().is_empty());
-        if known.as_ref().is_some_and(|r| self.on_controller(r) != self.filled.get()) {
-            self.show_rings(&known.expect("just looked"), false);
+        let ready = !self.kinds.borrow().is_empty() && !self.rings.problem.get_visible();
+        let Some(r) = ctl.known.extras.borrow().rings.clone().filter(|_| ready) else { return };
+        let now = self.on_controller(&r);
+        if now.kind == self.base.get().kind {
+            self.picked.set(false);
+        }
+        if now != self.wanted() && !self.is_unsaved() {
+            self.show_rings(&r, false);
         }
     }
 
-    /// What [`Section::filled`] should be.
+    /// Has the user changed or chosen what the group shows?
+    fn is_unsaved(&self) -> bool {
+        self.picked.get() || self.wanted() != self.base.get()
+    }
+
+    /// A setting was moved. If that took a change back, the group follows the controller again, but not while the user is
+    /// still moving it.
+    fn edited(self: &Rc<Self>) {
+        self.changed();
+        if self.filling.get() || self.is_unsaved() {
+            return;
+        }
+        let s = Rc::downgrade(self);
+        glib::timeout_add_local_once(Duration::from_secs(1), move || {
+            if let Some(s) = s.upgrade()
+                && let Some(ctl) = s.ctl.upgrade()
+            {
+                s.follow(&ctl);
+            }
+        });
+    }
+
+    /// What the controller shows, or else what it has stored.
     fn on_controller(&self, r: &RingLight) -> Rings {
         let led = self.ctl.upgrade().and_then(|c| *c.led.borrow());
         let shown = led.and_then(|led| rings::shown(led, r.rings, r.version));
@@ -389,7 +429,7 @@ impl Section {
     /// What the user has changed stays, unless `all`.
     fn show_rings(&self, r: &RingLight, all: bool) {
         let now = if all { r.rings } else { None }.unwrap_or_else(|| self.on_controller(r));
-        let keep = (!all && self.wanted() != self.filled.get()).then(|| self.wanted());
+        let keep = (!all && self.is_unsaved()).then(|| self.wanted());
         // The same for an effect that is not in the group at the moment.
         let keep = keep.or_else(|| self.take_draft(now.kind).filter(|_| !all));
         if *self.kinds.borrow() != r.effects {
@@ -399,8 +439,9 @@ impl Section {
             self.kinds.borrow_mut().clone_from(&r.effects);
             self.filling.set(false);
         }
-        self.filled.set(now);
-        self.fill(keep.unwrap_or(now));
+        let show = keep.unwrap_or(now);
+        self.picked.set(self.picked.get() && show.kind != now.kind);
+        self.fill(show);
         let star = if r.version >= STAR_SINCE { format!("{ABOUT_RINGS} {ABOUT_STAR}") } else { ABOUT_RINGS.to_owned() };
         self.rings.group.set_description(Some(&star));
         self.rings.show_settings(true);
@@ -420,7 +461,7 @@ impl Section {
 
     fn fill(&self, r: Rings) {
         self.filling.set(true);
-        self.shown.set(r.kind);
+        self.base.set(self.unchanged(r.kind));
         let at = self.kinds.borrow().iter().position(|k| *k == r.kind);
         self.effect.set_selected(at.unwrap_or_default() as u32);
         self.speed.scale.set_value(f64::from(r.speed.get()));
@@ -434,13 +475,13 @@ impl Section {
 
     fn kind(&self) -> Kind {
         let kinds = self.kinds.borrow();
-        kinds.get(self.effect.selected() as usize).copied().unwrap_or(self.filled.get().kind)
+        kinds.get(self.effect.selected() as usize).copied().unwrap_or(self.base.get().kind)
     }
 
     /// What the group shows.
     fn wanted(&self) -> Rings {
         if self.kinds.borrow().is_empty() {
-            return self.filled.get(); // not filled yet
+            return self.base.get(); // not filled yet
         }
         let colour = |(r, g, b): Rgb| Colour::from_rgb(r, g, b);
         Rings {
@@ -452,11 +493,14 @@ impl Section {
         }
     }
 
-    /// What an effect has if the user changes nothing: what the controller shows or has stored for it, or else its standard.
+    /// What an effect has if the user changes nothing: what is stored for it, or else what the star button would show, or
+    /// its standard.
     fn unchanged(&self, kind: Kind) -> Rings {
-        let stored = self.ctl.upgrade().and_then(|c| c.known.extras.borrow().stored_rings());
-        let known = [Some(self.filled.get()), stored].into_iter().flatten();
-        known.into_iter().find(|r| r.kind == kind).unwrap_or_else(|| Rings::standard(kind))
+        let ctl = self.ctl.upgrade();
+        let known = ctl.as_ref().map(|c| c.known.extras.borrow());
+        let stored = known.as_ref().and_then(|k| k.stored_rings()).filter(|r| r.kind == kind);
+        let by_star = || known.as_ref()?.shown_rings(Some(rings::by_star(kind)));
+        stored.or_else(by_star).unwrap_or_else(|| Rings::standard(kind))
     }
 
     /// What the user has changed on an effect that was left, once.
@@ -471,11 +515,14 @@ impl Section {
         if self.filling.get() {
             return;
         }
-        let (kind, left) = (self.kind(), Rings { kind: self.shown.get(), ..self.wanted() });
+        let (kind, base) = (self.kind(), self.base.get());
+        let left = Rings { kind: base.kind, ..self.wanted() };
         self.take_draft(left.kind);
-        if left != self.unchanged(left.kind) {
+        if left != base {
             self.drafts.borrow_mut().push(left);
         }
+        let known = self.ctl.upgrade().and_then(|c| c.known.extras.borrow().rings.clone());
+        self.picked.set(known.is_none_or(|r| self.on_controller(&r).kind != kind));
         self.fill(self.take_draft(kind).unwrap_or_else(|| self.unchanged(kind)));
         self.show_kind();
         self.changed();
@@ -497,18 +544,34 @@ impl Section {
     /// Says whether the controller has what the groups show.
     fn changed(&self) {
         let Some(ctl) = self.ctl.upgrade().filter(|_| !self.filling.get()) else { return };
-        let shown = ctl.known.extras.borrow().shown_rings(*ctl.led.borrow());
-        let (on, same) = (is_on(&ctl), shown == Some(self.wanted()));
-        let by_star = shown.is_some_and(|s| ctl.known.extras.borrow().stored_rings().is_some_and(|r| r.kind != s.kind));
-        let (title, text) = match (on, same) {
+        let (shown, stored) = {
+            let known = ctl.known.extras.borrow();
+            (known.shown_rings(*ctl.led.borrow()), known.stored_rings())
+        };
+        // The older version does not have every effect that the star button of the new one chooses.
+        let (ours, dark) = (is_on(&ctl), stored.is_some() && shown.is_none());
+        let (on, same) = (ours && !dark, shown == Some(self.wanted()));
+        let by_star = shown.zip(stored).is_some_and(|(s, r)| r.kind != s.kind);
+        // There is only one record. Without a word, saving another effect would take the settings of this one.
+        let lost = stored.filter(|r| r.kind != self.kind() && has_own_settings(*r)).map(|r| about(r.kind).0);
+        let (title, mut text) = match (on, same) {
             (true, true) if by_star => ("On", "The controller shows this effect. You chose it with the star button."),
             (true, true) => ("On", "The controller shows this effect."),
             (true, false) => ("Not saved yet", "The controller does not show your changes before you save them."),
+            (false, _) if ours => {
+                ("Off", "The lights are dark: this version does not have the effect that was chosen.")
+            }
             (false, _) => ("Off", "Switching it on replaces the lighting effect of 8BitDo."),
         };
+        let with_lost;
+        if let Some(name) = lost.filter(|_| !on || !same) {
+            let what = if on { "Saving" } else { "Switching it on" };
+            with_lost = format!("{text} {what} also replaces your settings for {name}.");
+            text = &with_lost;
+        }
         self.rings.save.set_label(if on { "Save" } else { "Switch On" });
         self.rings.set_state(title, text, !on || !same);
-        self.off.set_visible(on);
+        self.off.set_visible(ours);
         if self.percent.get() == self.home_filled.get() {
             self.home.set_state("Saved", "The controller has this brightness.", false);
         } else {
@@ -545,9 +608,12 @@ impl Section {
         if extras.borrow().functions.is_none() {
             match ctl.ask_beside(commands::firmware_compare()).await.map(|v| commands::parse_firmware(&v)) {
                 Ok(Ok(f)) if f.controller.result != Some(Comparison::Failed) => {
-                    let (functions, older) = (Some(f.controller.functions), f.controller.older);
+                    let known = matches!(f.controller.result, Some(Comparison::Original | Comparison::Extended));
+                    let (functions, older) = (f.controller.functions, f.controller.older);
+                    let no_rings = known && functions.iter().all(|n| n != RINGS.name);
                     let rev = extras.borrow().rev;
-                    *extras.borrow_mut() = Extras { functions, older, rev, ..Extras::default() };
+                    *extras.borrow_mut() =
+                        Extras { functions: Some(functions), older, no_rings, rev, ..Extras::default() };
                 }
                 // An older daemon.
                 Err(e) if matches!(e.code(), Some("unknown_command" | "bad_args")) => {
@@ -558,6 +624,9 @@ impl Section {
             }
             let known = extras.borrow().clone();
             self.show(&known);
+            if known.no_rings {
+                ctl.notify_listeners(); // the page may have to say that the lights are dark
+            }
         }
         let has = |m| extras.borrow().has(m);
         if has(&RINGS) {
@@ -566,6 +635,7 @@ impl Section {
                     extras.borrow_mut().rings = Some(r.clone());
                     self.rings.show(&extras.borrow(), true);
                     self.show_rings(&r, false);
+                    ctl.notify_listeners();
                 }
                 Err(e) => self.not_read(ctl, &self.rings, &e),
             }
@@ -691,7 +761,7 @@ impl Section {
     }
 }
 
-/// The controller shows the ring light, or nothing if none is stored.
+/// The controller is set to the ring light. It can still show nothing, see [`Extras::are_dark`].
 fn is_on(ctl: &Ctl) -> bool {
     ctl.led.borrow().is_some_and(rings::is_ours)
 }

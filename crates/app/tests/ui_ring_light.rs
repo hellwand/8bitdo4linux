@@ -14,6 +14,7 @@ const ROW: &str = "Lighting effect for all profiles";
 #[ignore = "needs a display and the mock daemon"]
 fn a_ring_light_is_shown_and_only_switched_off_on_purpose() {
     let app = App::start(None);
+    app.request(["mock", "firmware", "extended", "rings"].map(str::to_owned).into());
     let led =
         |app: &App| -> Value { app.request(["settings", "led", "get"].map(str::to_owned).into())["effect"].clone() };
     app.open("Profile 2: Racing");
@@ -23,7 +24,7 @@ fn a_ring_light_is_shown_and_only_switched_off_on_purpose() {
     app.back();
 
     // Now somebody switches it on, on the command line.
-    app.request(["mock", "ring-light"].map(str::to_owned).into());
+    app.request(["settings", "rings", "set", "comet"].map(str::to_owned).into());
     app.open("Profile 2: Racing");
     app.section("lighting");
     pump(3000); // reading it again can come behind the question for the extra functions

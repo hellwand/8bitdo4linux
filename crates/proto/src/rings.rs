@@ -26,6 +26,11 @@ pub fn is_ours(led: LedEffect) -> bool {
     matches!(led, LedEffect::Other(7..=12))
 }
 
+/// The lighting effect that the star button sets for `kind`.
+pub fn by_star(kind: Kind) -> LedEffect {
+    LedEffect::Other(7 + kind as u8)
+}
+
 /// What version `version` of the function shows with the lighting effect `led` if `stored` is its record. The star button
 /// can choose another effect than the one of the record. That one has its standard, and the brightness of the record.
 pub fn shown(led: LedEffect, stored: Option<Rings>, version: u8) -> Option<Rings> {
@@ -171,7 +176,7 @@ mod tests {
                 let other = Rings { brightness: Percent(100), ..Rings::standard(kind) };
                 let want = if kind == Kind::Comet { mine } else { other };
                 let led = LedEffect::Other(n);
-                assert!(is_ours(led) && shown(led, None, version).is_none());
+                assert!(by_star(kind) == led && is_ours(led) && shown(led, None, version).is_none());
                 assert_eq!(shown(led, Some(mine), version), (version == 3).then_some(want), "{n}");
             }
         }

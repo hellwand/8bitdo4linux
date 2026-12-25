@@ -21,7 +21,7 @@ use eightbitdo_proto::commands::{self, Ack, Request};
 use eightbitdo_proto::crc16_modbus;
 use eightbitdo_proto::firmware::{self, Target};
 use eightbitdo_proto::profile::LedEffect;
-use eightbitdo_proto::rings;
+use eightbitdo_proto::rings::{self, STAR_SINCE};
 use eightbitdo_proto::ultimate2::{firmware_string, parse_status};
 use eightbitdo_proto::update::modules::{Contents, Module, RINGS, suffix};
 use eightbitdo_proto::update::{self, FileError, Record, UpdateFile};
@@ -251,8 +251,8 @@ struct Ready<'a> {
     before: Vec<(u16, u32)>,
     /// What runs is a known original, or one with extra functions.
     known: bool,
-    /// What runs has the ring light.
-    rings: bool,
+    /// The version of the ring light in what runs, 0 without it.
+    rings: u8,
 }
 
 #[derive(Default)]
@@ -342,7 +342,7 @@ impl Checks {
 
         match self.look(&mut *t, &node, file, want, sink) {
             Ok(Some((before, runs))) => {
-                let rings = runs.is_some_and(|has| has.functions.contains(&&RINGS));
+                let rings = runs.map_or(0, |has| has.version(&RINGS));
                 Some(Ready { file, node, t, before, known: runs.is_some(), rings })
             }
             Ok(None) => None,
@@ -635,31 +635,50 @@ fn record(t: &mut dyn Transport, file: &UpdateFile) -> Recorded {
     if waiting { Recorded::Unclear } else { Recorded::No }
 }
 
-/// Switches the ring light off before anything is written. Without its function the rings would stay dark, and nobody
-/// has tried what happens if it draws while a firmware is installed. Asked of every controller: one with a firmware that is
-/// not known may have the function too, and one without it can have been left with dark rings.
-fn update(bus: &mut dyn Bus, mut ready: Ready, stock: Option<LedEffect>, gate: &Gate, sink: &mut Sink) -> End {
-    let (target, known, has) = (ready.file.target(), ready.known, ready.rings);
-    let stays = ready.file.functions().contains(&&RINGS);
-    let left = match target {
-        Target::Dongle => Ok(false),
-        // An installation is also the way to repair the second chip, which does not answer then.
-        _ => match read_led(&mut *ready.t, &mut |_, _, _| {}) {
-            Err(_) if !has => Ok(false),
+/// The ring light has to be off, or the controller cannot be updated.
+struct RingsOff {
+    /// The version of the function in what runs.
+    version: u8,
+    /// The effect that takes its place.
+    stock: Option<LedEffect>,
+    was_on: bool,
+}
+
+impl RingsOff {
+    /// Asked of every controller: one with a firmware that is not known may have the function too, and one without it can
+    /// have been left with dark rings.
+    fn ensure(&mut self, t: &mut dyn Transport, (target, known): (Target, bool)) -> Result<(), End> {
+        if target == Target::Dongle {
+            return Ok(());
+        }
+        let left = match read_led(t, &mut |_, _, _| {}) {
+            // An installation is also the way to repair the second chip, which does not answer then.
+            Err(_) if self.version == 0 => return Ok(()),
             Err(e) => Err(e),
-            Ok(_) => extra::leave_rings(&mut *ready.t, stock).map(|(_, on)| on),
-        },
-    };
-    let was_on = match left {
-        Ok(on) => on,
-        Err(e) => {
+            Ok(_) => extra::leave_rings(t, self.stock, self.version >= STAR_SINCE),
+        };
+        let (led, on) = left.map_err(|e| {
             let text =
                 "nothing was installed, because the ring light has to be off for it and could not be switched off";
-            return end("stopped", format!("{text}: {}; {}", e.msg, keeps(target, known)));
-        }
-    };
-    let mut e = transfer_and_install(bus, ready, gate, sink);
-    if was_on {
+            end("stopped", format!("{text}: {}; {}", e.msg, keeps(target, known)))
+        })?;
+        (self.stock, self.was_on) = (Some(led), self.was_on || on);
+        Ok(())
+    }
+}
+
+/// Switches the ring light off before anything is written: nobody has tried what happens if it draws while a firmware is
+/// installed. And once more before there is no way back, for the star button can switch it on during the transfer, and
+/// without its function the rings would stay dark.
+fn update(bus: &mut dyn Bus, mut ready: Ready, stock: Option<LedEffect>, gate: &Gate, sink: &mut Sink) -> End {
+    let has = ready.rings > 0;
+    let stays = ready.file.functions().contains(&&RINGS);
+    let mut rings = RingsOff { version: ready.rings, stock, was_on: false };
+    if let Err(e) = rings.ensure(&mut *ready.t, (ready.file.target(), ready.known)) {
+        return e;
+    }
+    let mut e = transfer_and_install(bus, ready, &mut rings, gate, sink);
+    if rings.was_on {
         e.text += ". The ring light was switched off for the installation";
         // Only if its function is there now and also after the next restart.
         let there = match e.state {
@@ -675,7 +694,7 @@ fn update(bus: &mut dyn Bus, mut ready: Ready, stock: Option<LedEffect>, gate: &
     e
 }
 
-fn transfer_and_install(bus: &mut dyn Bus, ready: Ready, gate: &Gate, sink: &mut Sink) -> End {
+fn transfer_and_install(bus: &mut dyn Bus, ready: Ready, rings: &mut RingsOff, gate: &Gate, sink: &mut Sink) -> End {
     let Ready { file, node, mut t, before, known, .. } = ready;
     let (target, it) = (file.target(), name(file.target()));
     let cancelled = || end("cancelled", format!("cancelled; {}", keeps(target, known)));
@@ -691,6 +710,9 @@ fn transfer_and_install(bus: &mut dyn Bus, ready: Ready, gate: &Gate, sink: &mut
         Err(Stop::Cancelled) => return cancelled(),
         Err(Stop::Trouble(e)) => return stopped(e.to_string()),
         Err(Stop::Differs) => return stopped("it does not hold what was written".into()),
+    }
+    if let Err(e) = rings.ensure(&mut *t, (target, known)) {
+        return e;
     }
     // Once more, right before there is no way back.
     match ask(&mut *t, &commands::attached_pid(), TRIES) {

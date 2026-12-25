@@ -107,7 +107,7 @@ fn the_page_follows_the_star_button_and_keeps_what_is_not_saved() {
     ask(&app, &["mock", "effect", "13"]);
     pump(2500);
     assert_eq!(app.chosen(ROW), "Unknown");
-    assert!(app.shows("An effect that this app does not know") && !app.shows("The controller shows your changes too"));
+    assert!(app.shows("an effect that this app does not know") && !app.shows("The controller shows your changes too"));
     ask(&app, &["mock", "effect", "12"]);
     pump(2500);
     assert_eq!((app.chosen(ROW).as_str(), app.chosen(EFFECT).as_str()), ("Ring light", "Sticks"));

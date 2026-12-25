@@ -280,8 +280,10 @@ Ring light:
 - A command counts also if you pressed the star button right before it. For that, `settings rings set` sets the effect
   each time with version 3, which is a write in the memory of that chip.
 - `settings rings off` brings back the effect from before, or "Dynamic" if the daemon was restarted since then.
-- An installation switches the ring light off first, and you switch it on again if the function is still there. While
-  an installed firmware waits for the restart of the controller, the ring light cannot be switched on.
+- An installation switches the ring light off first, and you switch it on again if the function is still there. Leave the
+  star button alone until it is done: it could switch the ring light on during the transfer, and then it is only switched
+  off at the end of that. While an installed firmware waits for the restart of the controller, the ring light cannot be
+  switched on.
 - If the function is taken out while the ring light is on, by 8BitDo's software or by `firmware recover`, the rings stay
   dark. They are not broken: `settings rings off` or the star button brings them back.
 - A backup has a ring light that is on as the lighting effect "Off". Restoring any backup switches the ring light off.
@@ -398,8 +400,9 @@ all off and installing again brings back 8BitDo's original. With an older versio
 
 If the controller has them, "Ring light" and "Home LED" are on the page Lighting of every profile. They are for all
 profiles, and unlike the rest of that page they are not saved by themselves: nothing is sent before you press "Save" or
-"Switch On". "Switch Off" brings back the lighting effect from before, and choosing one of 8BitDo's effects on that page
-switches the ring light off too.
+"Switch On". Only one effect is stored: if you save another one, the page says before that this replaces your settings.
+"Switch Off" brings back the lighting effect from before, and choosing one of 8BitDo's effects on that page switches the
+ring light off too.
 
 If the controller has the switch-off time, the page Maintenance shows "Switch off after": 5 to 90 minutes or never, saved as soon as you choose it. Any other
 time from 1 to 109 minutes can be set on the command line; the page shows it when you open it again. Over the dongle the

@@ -470,7 +470,9 @@ fn every_set_of_functions_replaces_every_other_one() {
         assert_eq!(text.contains("The ring light was switched off"), had, "{what}");
         assert_eq!(text.contains("settings rings set <effect>"), had && has, "{what}");
         let (effect, writes) = (c.device.borrow().effect, c.device.borrow().effect_writes);
-        assert_eq!((effect, writes), if had { (6, 1) } else { (3, 0) }, "what was there before, written once: {what}");
+        // With the star button once more at the end, see `a_star_press_does_not_leave_the_ring_light_on`.
+        let want = if had { (6, 1 + usize::from(star)) } else { (3, 0) };
+        assert_eq!((effect, writes), want, "what was there before: {what}");
         c.check("installed", &what);
     }
 }
@@ -487,11 +489,34 @@ fn nothing_is_installed_while_the_ring_light_stays_on() {
         "{text}"
     );
     assert!(c.device.borrow().got.iter().all(|g| !matches!(g, (5, 0xC1 | 0x04 | 0x03 | 0xC4 | 0x07))));
-    // If it is off, nothing is written into the second chip for it.
-    let mut c = Case::changing(&modules::ALL, &[]).nearly_staged();
+    // If it is off, nothing is written into the second chip for it, unless there is the star button.
+    let mut c = Case::updating(&modules::ALL, 2, &[]).nearly_staged();
     c.device.borrow_mut().effect = 4;
     assert_eq!(c.state(), "installed");
     assert_eq!((c.device.borrow().effect, c.device.borrow().effect_writes), (4, 0));
+}
+
+/// The second chip hears of a press up to 3 s later, and a press during the transfer is possible at any time. Either way
+/// the firmware without the function would come up with dark rings.
+#[test]
+fn a_star_press_does_not_leave_the_ring_light_on() {
+    // How many packets come before the press, and how long after it the second chip hears of it.
+    let (record, _) = packets(|| Case::changing(&modules::ALL, &TIME_ONLY).nearly_staged());
+    for (before, led) in [(3, LedEffect::Hotwheel), (6, LedEffect::Off)] {
+        for (packet, later) in [(0, 0), (0, 1500), (0, 3000), (record / 2, 0), (record - 12, 0), (record - 12, 3000)] {
+            for to in [&[][..], &TIME_ONLY] {
+                let mut c = Case::changing(&modules::ALL, to).nearly_staged();
+                c.device.borrow_mut().effect = before;
+                c.device.borrow_mut().star_at = Some((packet, 8, Duration::from_millis(later)));
+                let r = c.install(&Install { stock_led: Some(led), ..WANT }).unwrap();
+                c.device.borrow_mut().wait(Duration::from_secs(5));
+                let what = format!("{before}, packet {packet}, {later} ms: {r}");
+                assert!(r["state"] == "installed" && c.device.borrow().star_at.is_none(), "{what}");
+                assert_eq!(c.device.borrow().effect, before, "{what}");
+                c.check("installed", &what);
+            }
+        }
+    }
 }
 
 /// As the command line does it.

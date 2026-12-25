@@ -106,6 +106,8 @@ pub struct Device {
     reported: (u8, Duration),
     /// An effect that the star button chose, and when the second chip hears of it.
     star: Option<(u8, Duration)>,
+    /// [`Device::press_star`] at the packet with this number.
+    pub star_at: Option<(usize, u8, Duration)>,
     on_usb: bool,
     /// The user puts a pulled cable back in soon.
     pub is_plugged_in_again: bool,
@@ -207,6 +209,7 @@ impl Device {
             saves_effect_for: Duration::ZERO,
             reported: (0, Duration::ZERO),
             star: None,
+            star_at: None,
             on_usb: true,
             is_plugged_in_again: false,
             enumeration: 0,
@@ -343,6 +346,7 @@ impl Device {
 
     fn hear_of_star(&mut self) {
         if let Some((effect, _)) = self.star.take_if(|(_, at)| *at <= self.clock) {
+            self.reported = (self.effect, self.clock + self.saves_effect_for);
             self.effect = effect;
         }
     }
@@ -536,6 +540,9 @@ impl Device {
         if let Some(mut f) = self.before_packet.take() {
             f(n);
             self.before_packet = Some(f);
+        }
+        if let Some((_, effect, later)) = self.star_at.take_if(|(at, ..)| *at == n) {
+            self.press_star(effect, later);
         }
         let boot = self.bootloader;
         self.got.push(if boot { (0, p[1]) } else { (p[1], p[2]) });
