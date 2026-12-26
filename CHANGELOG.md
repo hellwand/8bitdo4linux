@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-26
+
 ### Changed
 
 - Page Lighting: the effects of the ring light are in the same list as 8BitDo's, and the settings of the chosen one are
