@@ -70,6 +70,17 @@ pub fn combo_row(title: &str, subtitle: &str, items: &[&str]) -> adw::ComboRow {
     row
 }
 
+/// Shows the chosen entry of a combo row in full: in a narrow window the title wraps instead. Only for short entries.
+fn full_text_value() -> gtk::SignalListItemFactory {
+    let f = gtk::SignalListItemFactory::new();
+    f.connect_bind(|_, li| {
+        let Some(li) = li.downcast_ref::<gtk::ListItem>() else { return };
+        let text = li.item().and_downcast::<gtk::StringObject>().map(|s| s.string());
+        li.set_child(Some(&gtk::Label::new(text.as_deref())));
+    });
+    f
+}
+
 /// Heads the macros in the list of functions of a button. It is an entry that cannot be chosen: a
 /// combo row has no sections before libadwaita 1.6.
 const MACROS_HEADING: &str = "Macros";
@@ -1476,6 +1487,7 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     };
     let names: Vec<&str> = model::LED_CHOICES.iter().map(|(_, n, _)| *n).collect();
     let effect = combo_row(title, model::LED_CHOICES[0].2, &names);
+    effect.set_factory(Some(&full_text_value()));
     g.add(&effect);
     let (picture, art) = art_card(ctl);
     picture.set_orientation(gtk::Orientation::Vertical);
