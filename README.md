@@ -19,6 +19,10 @@ Configure 8BitDo controllers on Linux, without the vendor's Windows software. Fi
 - **D-input mode:** battery and live view there too; settings need X-input mode ([Modes](#modes-of-the-controller)).
 - **Controller settings:** motion control, a vibration test per motor from the controller, guided stick and trigger
   calibration and a reset to defaults (page Maintenance in the app).
+- **Firmware:** compare what runs on the controller and the dongle with 8BitDo's original, and install a newer or older
+  original ([Firmware](#firmware)).
+- **Extra functions**, only if you want them: another switch-off time, the brightness of the Home LED, and new effects for
+  the lights around the sticks. They change 8BitDo's firmware, at your own risk ([Extra functions](#extra-functions)).
 - **Desktop app** (GTK4/libadwaita), a **command line** and a documented **socket** for your own tools.
 
 Unofficial: 8BitDo is a trademark of its owner; this project is not affiliated with it. The protocol
