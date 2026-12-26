@@ -444,7 +444,7 @@ fn no_fault_at_any_packet_leaves_dark_rings_or_a_wrong_answer() {
         every_fault(|| Case::changing(from, to).nearly_staged());
     }
     // From the older versions to the new one, and to the original.
-    for (release, to) in [(1, &ALL[..]), (2, &ALL), (2, &[])] {
+    for (release, to) in [(1, &ALL[..]), (2, &ALL), (3, &ALL), (3, &[])] {
         every_fault(|| Case::updating(&ALL, release, to).nearly_staged());
     }
 }
@@ -454,11 +454,11 @@ fn no_fault_at_any_packet_leaves_dark_rings_or_a_wrong_answer() {
 fn every_set_of_functions_replaces_every_other_one() {
     let sets: Vec<_> = firmware::builds(CABLE, 110).iter().map(|b| b.has).collect();
     let new: Vec<_> = sets.iter().filter(|has| !has.is_outdated()).collect();
-    assert_eq!((sets.len(), new.len()), (18, 8));
+    assert_eq!((sets.len(), new.len()), (22, 8));
     // The older versions are also replaced by the new one of the same functions. None of it needs a flag.
     for (from, to) in sets.iter().flat_map(|a| new.iter().map(move |b| (a, *b))).filter(|(a, b)| a != b) {
         let c = Case::updating(from.functions, from.release.max(1), to.functions);
-        let (mut c, star, from, to) = (c.nearly_staged(), from.version(&RINGS) == 3, from.functions, to.functions);
+        let (mut c, star, from, to) = (c.nearly_staged(), from.version(&RINGS) >= 3, from.functions, to.functions);
         if star {
             c.device.borrow_mut().effect = 11; // chosen with the star button
         }
@@ -604,7 +604,8 @@ fn extra_functions_are_put_in_and_taken_out_without_a_flag() {
     }
     // From an older version to the new one, and the user is told which of them are older.
     let new = "1.10 with extra functions: switch-off time, Home LED, ring light";
-    let olds = ["switch-off time, Home LED (older version), ring light", "switch-off time, Home LED, ring light"];
+    let two = "switch-off time, Home LED, ring light";
+    let olds = ["switch-off time, Home LED (older version), ring light", two, two];
     for (release, old) in (1..).zip(olds) {
         let c = &mut Case::updating(&modules::ALL, release, &modules::ALL);
         let dry = c.install(&Install { confirm: false, ..WANT }).unwrap();
@@ -965,7 +966,7 @@ fn the_real_older_versions_are_replaced_and_their_settings_stay() {
     };
     let files = files_in(&dir);
     let file = vendors_1_10(&files);
-    let dirs = ["version-1", "version-2"].map(|d| std::path::Path::new(&dir).join(d));
+    let dirs = ["version-1", "version-2", "version-3"].map(|d| std::path::Path::new(&dir).join(d));
     let old: Vec<_> = dirs.iter().filter(|d| d.is_dir()).flat_map(|d| files_in(d.as_os_str())).collect();
     let mut seen = 0;
     for old in &old {

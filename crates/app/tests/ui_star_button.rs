@@ -1,4 +1,4 @@
-//! GTK test of the page Lighting with version 3 of the ring light: its star button goes through all effects, so the page
+//! GTK test of the page Lighting with the star button of the ring light, which goes through all effects, so the page
 //! has to follow the controller, and must not lose what the user is about to save.
 //!
 //! Needs a display and the mock daemon; run it like `ui_unplug`.
@@ -63,7 +63,7 @@ fn the_page_follows_the_star_button_and_keeps_what_is_not_saved() {
     pump(2000);
     assert!(app.shows("The controller shows this effect."));
 
-    // The same way with version 3: after "Off" come the five, and never "Off" for them.
+    // The same way with one stored: after "Off" come the five, and never "Off" for them.
     for name in ["Sparks", "Battery", "Sticks"] {
         star(&app);
         assert_eq!((app.chosen(ROW).as_str(), app.chosen(EFFECT).as_str()), ("Ring light", name));

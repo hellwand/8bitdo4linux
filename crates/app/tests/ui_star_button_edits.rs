@@ -1,4 +1,4 @@
-//! GTK test of the page Lighting with version 3 of the ring light, while somebody changes a setting and presses the star
+//! GTK test of the page Lighting with the ring light, while somebody changes a setting and presses the star
 //! button in between: what is changed stays, and what is not changed must never be called unsaved.
 //!
 //! Needs a display and the mock daemon; run it like `ui_unplug`.

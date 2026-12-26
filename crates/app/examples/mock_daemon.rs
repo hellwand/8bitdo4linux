@@ -27,8 +27,9 @@
 //! finds the original.
 //! For tests only: `["mock","firmware","modified"]` is the result for the controller from then on,
 //! `"extended"` is the firmware with the extra function for the switch-off time, or with those that are named behind it;
-//! `"older"` instead has the ones that have one in an older version. `firmware install --with` puts them in, and one without
-//! it takes them out. Only then `settings switch-off`, `home-led` and `rings` work.
+//! `"older"` instead has them in version 1, and `"older-3"` with version 3 of the ring light.
+//! `firmware install --with` puts them in, and one without it takes them out. Only then `settings switch-off`, `home-led`
+//! and `rings` work.
 //! `["mock","lights","lose"]` lets the next change of the Home LED or the ring light fail with nothing stored, `"foreign"`
 //! has something else in their places, until `""`.
 //! `["mock","switch-off","lose"]` lets the next change of the time fail with the standard left, `"foreign"` has something
@@ -44,7 +45,7 @@
 //! `["mock","early"]` answers the next `firmware cancel` as if it had come before the `firmware install` it is for,
 //! `["mock","installs"]` returns how often an install command was given.
 //! `["mock","ring-light"]` switches the ring light on, as the command line does it with the extra function,
-//! `["mock","star"]` is a press of the star button: the next effect in the order of the ring light's version 3,
+//! `["mock","star"]` is a press of the star button: the next effect in the order that the ring light has since version 3,
 //! `["mock","effect","n"]` sets the lighting effect with this number,
 //! `["mock","cable"]` has it on the cable, `["mock","break","n"]` lets n more macro commands through, then one fails; an upload
 //! then leaves the macro incomplete. `["mock","input","<input event JSON>"]` streams that instead of the synthetic input,
@@ -70,6 +71,7 @@ use eightbitdo_proto::profile::{
 };
 use eightbitdo_proto::rings::{self, EFFECT, Kind, Percent, Rings};
 use eightbitdo_proto::update::RESCUE;
+use eightbitdo_proto::update::modules;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -124,9 +126,9 @@ pub struct Mock {
     pub refused: u64,
     /// Set by `mock firmware`.
     pub compared: String,
-    /// Extra functions in it, and whether those with an older version are there in that one.
+    /// Extra functions in it, and their release.
     pub functions: Vec<String>,
-    pub older: bool,
+    pub release: u8,
     /// Counts the commands that may have changed a setting of them.
     pub extra_rev: u64,
     pub home_led: Option<u8>,
@@ -241,7 +243,7 @@ impl Mock {
             refused: 0,
             compared: "original".into(),
             functions: vec![],
-            older: false,
+            release: modules::RELEASE,
             home_led: None,
             extra_rev: 0,
             rings: None,
@@ -429,7 +431,7 @@ impl Mock {
             if !Kind::shown_by(self.rings_version()).contains(&kind) {
                 return Err(("older_function", "the ring light in the controller is an older version (mock)".into()));
             }
-            let mut r = self.rings.filter(|r| r.kind == kind).unwrap_or(Rings::standard(kind));
+            let mut r = self.rings.filter(|r| r.kind == kind).unwrap_or(Rings::standard_in(self.rings_version(), kind));
             for f in flags.chunks(2) {
                 let [flag, v] = f else { return Err(usage()) };
                 let percent = || v.parse().ok().and_then(Percent::new).ok_or_else(usage);
@@ -471,12 +473,18 @@ impl Mock {
     }
 
     fn rings_version(&self) -> u8 {
-        if self.older { 1 } else { rings::STAR_SINCE }
+        self.with(&modules::ALL).version(&modules::RINGS)
     }
 
     /// The functions that are there in an older version.
     fn older(&self) -> Vec<&str> {
-        self.functions.iter().map(String::as_str).filter(|f| self.older && *f != "switch-off").collect()
+        let older: Vec<_> = self.with(&modules::ALL).outdated().map(|m| m.name).collect();
+        self.functions.iter().map(String::as_str).filter(|f| older.contains(f)).collect()
+    }
+
+    /// `functions` as they are in the installed firmware.
+    fn with(&self, functions: &'static [&'static modules::Module]) -> modules::Contents {
+        modules::Contents { functions, release: self.release }
     }
 
     /// `settings switch-off`, with the texts of the daemon in short.
@@ -943,8 +951,12 @@ impl Mock {
                 Ok(json!({}))
             }
             ["mock", "firmware", result, functions @ ..] => {
-                self.older = *result == "older";
-                self.compared = if self.older { "extended" } else { result }.to_owned();
+                self.release = match *result {
+                    "older" => 1,
+                    "older-3" => 3,
+                    _ => modules::RELEASE,
+                };
+                self.compared = if self.release < modules::RELEASE { "extended" } else { result }.to_owned();
                 self.functions = functions.iter().map(|f| (*f).to_owned()).collect();
                 if self.compared == "extended" && functions.is_empty() {
                     self.functions = vec!["switch-off".to_owned()];
@@ -1417,7 +1429,7 @@ fn install(shared: &Mutex<Shared>, args: &[String], id: u64, out: &mut UnixStrea
         sh.mock.versions[n].clone_from(&to);
         if !dongle {
             sh.mock.compared = if with { "extended" } else { "original" }.into();
-            (sh.mock.functions, sh.mock.older) = (functions, false);
+            (sh.mock.functions, sh.mock.release) = (functions, modules::RELEASE);
         }
     }
     if state == "damaged" {

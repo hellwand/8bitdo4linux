@@ -127,6 +127,14 @@ fn the_extra_lights_are_there_only_with_their_function_and_sent_only_on_purpose(
         assert_eq!(slider(&app, "Ring light", "Background").is_some(), colours, "{effect}");
         assert!(slider(&app, "Ring light", "Brightness").is_some());
     }
+    // Sparks come by themselves, and their speed is how many there are.
+    app.choose(EFFECT, "Sparks");
+    for text in ["Short flashes at random places", "Flash", "How many flashes"] {
+        assert!(shows(&app, "Ring light", text), "{text}");
+    }
+    assert!(!shows(&app, "Ring light", "button starts") && !shows(&app, "Ring light", "Wave"));
+    app.choose(EFFECT, "Comet");
+    assert!(!shows(&app, "Ring light", "How many flashes"));
     // In a narrow window too, everything can be read.
     app.win.set_default_size(380, 800);
     for effect in ["Rainbow", "Comet", "Sparks", "Battery", "Sticks"] {
@@ -228,6 +236,24 @@ fn the_extra_lights_are_there_only_with_their_function_and_sent_only_on_purpose(
     assert_eq!(app.choices(EFFECT).1, ["Rainbow", "Comet", "Sparks", "Battery"]);
     assert!(shows(&app, "Ring light", "page Firmware") && shows(&app, "Home LED", "page Firmware"));
     assert!(!shows(&app, "Ring light", "star button"), "only the new one has it");
+
+    // Version 3 has the star button, but its sparks are waves, with other standard colors. What the page says and saves has
+    // to be what those rings do.
+    mock(&app, &["firmware", "older-3", ALL[0], ALL[1], ALL[2]]);
+    reconnect(&app);
+    assert!(shows(&app, "Ring light", "star button") && shows(&app, "Ring light", "page Firmware"));
+    assert!(!shows(&app, "Home LED", "page Firmware"), "that one is the newest");
+    app.choose(EFFECT, "Battery");
+    app.choose(EFFECT, "Sparks");
+    assert!(shows(&app, "Ring light", "Each button starts a wave") && shows(&app, "Ring light", "Wave"));
+    assert!(!shows(&app, "Ring light", "flashes") && !shows(&app, "Ring light", "Flash"));
+    ask(&app, &["settings", "rings", "set", "comet"]);
+    pump(5000);
+    app.choose(EFFECT, "Sparks");
+    press(&app, "Ring light", "Save");
+    app.answer("go"); // the switch-off time is still another one
+    let v = rings(&app);
+    assert_eq!((&v["version"], &v["color"], &v["color2"]), (&json!(3), &json!("40c0ff"), &json!("080008")));
 
     // A profile on this computer has nothing of the controller, and an older daemon does not know the commands.
     app.stop_daemon();

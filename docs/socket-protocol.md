@@ -187,11 +187,10 @@ from any connection, closing the connection that sent `install`, and stopping th
 ### Extra functions
 
 With `--with` the daemon puts changes of this project into 8BitDo's file and installs the result like any other. It
-installs `switch-off` in version 1, `home-led` in version 2 and `rings` in version 3. All three were installed on one
-controller and work with the cable and over Bluetooth. Over 2.4 GHz the switch-off time works too; of the other two only
-version 1 was tried there. Version 3 of `rings` was not tried on a controller yet, only version 1 and 2. All
-combinations are possible, in any order. The daemon takes only 8BitDo's own file of controller 1.10, never a finished
-image, and the result has to have the known checksums of that combination. `bad_args` for an unknown function.
+installs `switch-off` in version 1, `home-led` in version 2 and `rings` in version 4. What was tried on a controller:
+[profile-protocol.md](profile-protocol.md), "Extra functions"; version 4 of `rings` was not tried yet. All combinations
+are possible, in any order. The daemon takes only 8BitDo's own file of controller 1.10, never a finished image, and the
+result has to have the known checksums of that combination. `bad_args` for an unknown function.
 
 - The controller has to run 1.10 already, or the check `extra functions` fails, whatever the flags: its second chip
   is only written if the version changes, and that part cannot be undone if it breaks off.
@@ -242,15 +241,17 @@ on the dongle. Otherwise `no_function`. Only `settings rings off` works with eve
 `settings rings set <effect>`: `rainbow`, `comet`, `sparks`, `battery` or `sticks`, with the flags `--speed <0-100>`,
 `--brightness <0-100>`, `--color <RRGGBB>` and `--color2 <RRGGBB>` in any order. What is left out stays as it is stored
 for the same effect; if another effect was stored, or none, it is the standard of the new one. The speed means nothing
-for `battery` and `sticks`. `sticks` needs version 2 or later of the function: with version 1 it is refused with
-`older_function`, and nothing is changed. The reply of `get` and `set`:
+for `battery` and `sticks`; for `sparks` it is how many flashes there are, a few also with 0. Before version 4 of the
+function each button starts a wave there, and the standard colors are `40c0ff` and `080008` instead of `ffe0a0` and
+`080200`. `sticks` needs version 2 or later of the function: with version 1 it is refused with `older_function`, and
+nothing is changed. The reply of `get` and `set`:
 
 ```json
 {"on":true,"shown":"comet","stored":true,"effect":"comet","speed":20,"brightness":100,"color":"ff6000","color2":"000010","led":{"Other":7}}
 ```
 
 - Only `get` also has `"effects":["rainbow","comet","sparks","battery","sticks"]`: those that the function in the
-  controller can show. With version 1 `sticks` is not in it. And `"version":3`, the version of the function.
+  controller can show. With version 1 `sticks` is not in it. And `"version":4`, the version of the function.
 - `led` is the lighting effect of the controller, as in the state object. With `{"Other":7}` to `{"Other":12}` the
   controller draws nothing itself and the function draws: with 7 the stored effect, and since version 3 with 8 to 12
   `rainbow`, `comet`, `sparks`, `battery` and `sticks`, whatever is stored. An effect that is not the stored one has its
@@ -264,7 +265,7 @@ for `battery` and `sticks`. `sticks` needs version 2 or later of the function: w
 - `{"on":false,"stored":false,"led":"Dynamic"}` if nothing is stored. `stored` without `on`: the star button on the
   controller or `settings led` has switched it off; `set` switches it on again.
 - `set` stores the values first. Then it sets the lighting effect. Each time is a write in the controller's second chip,
-  so with version 1 and 2 only if it is another one. With version 3 always: the second chip hears of a press of the star
+  so with version 1 and 2 only if it is another one. Since version 3 always: the second chip hears of a press of the star
   button up to 3 s later, and until then only this command makes the controller forget it. A `device_error` says so if
   the values are stored but the light is not on.
 - `set`, `off`, `settings led` and `reset` read the effect back. If it is another one, they read it again after a second,
@@ -275,7 +276,7 @@ for `battery` and `sticks`. `sticks` needs version 2 or later of the function: w
 - `{"on":false,"stored":false,"led":{"Other":7}}`: the effect is set, but there is nothing to draw. The rings are dark or
   keep the last picture until `set` or `off`.
 - `off` sets the lighting effect from before, which the daemon remembers until it ends, else `Dynamic`. If the ring
-  light is not on, it writes nothing, but with version 3 it sets the same effect again, for the reason above. The values
+  light is not on, it writes nothing, but since version 3 it sets the same effect again, for the reason above. The values
   stay stored. The reply is `{"on":false,"led":"Dynamic"}`.
 - `set` and `off` change `led` in the state object. A client that shows the lighting effect has to expect `{"Other":7}`
   to `{"Other":12}` there.

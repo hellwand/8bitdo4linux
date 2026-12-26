@@ -43,13 +43,14 @@ All notable changes to this project are documented in this file. The format foll
 - Command line: two more extra functions, alone or together with the others. `--with home-led`, then `settings
   home-led set 40`, sets the brightness of the Home LED in percent, down to dark. `--with rings`, then `settings rings
   set rainbow|comet|sparks|battery|sticks` with `--speed`, `--brightness`, `--color` and `--color2`, shows new effects
-  on the lights around the sticks; `settings rings off` brings the controller's own effect back. Once a ring light is
-  stored, the star button on the controller goes through all effects: Dynamic, Fire Ring, Custom, Off, Rainbow, Comet,
-  Sparks, Battery, Sticks. After 5 minutes without input the ring light breathes, also with the cable. Both functions
-  were installed on one controller, in version 2, and work with the cable and over Bluetooth; over 2.4 GHz only the
-  older version 1 was tried. **Version 3 of `rings`, with the star button and the breathing, was not tried on a
-  controller yet.** A controller with an older version is recognised, and the new one can be installed over it; the
-  settings stay (#91).
+  on the lights around the sticks: all colors going around, a light that runs through both rings, short flashes at
+  random places, the battery, or what you move and press. `settings rings off` brings the controller's own effect back.
+  Once a ring light is stored, the star button on the controller goes through all effects: Dynamic, Fire Ring, Custom,
+  Off, Rainbow, Comet, Sparks, Battery, Sticks. After 5 minutes without input the ring light breathes, also with the
+  cable. Both functions were installed on one controller. The Home LED works with the cable and over Bluetooth; over
+  2.4 GHz only an older version of it was tried. **The ring light as it is now, version 4, was not tried on a controller
+  yet**, only version 1 to 3: with the cable, the star button and the breathing with rainbow and comet worked. The
+  breathing over Bluetooth and 2.4 GHz was not tried (#91).
 - Command line: `8bitdo4linux settings extra repair --confirm` erases a setting of an extra function of which only a part
   was written, because the power went, and keeps the others. Until then none of them can be changed (#91).
 

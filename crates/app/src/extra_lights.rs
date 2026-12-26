@@ -19,7 +19,7 @@ use crate::versions::Version;
 use crate::wheel::{ColourPick, Rgb};
 use adw::prelude::*;
 use eightbitdo_proto::profile::{Colour, LedEffect};
-use eightbitdo_proto::rings::{self, Kind, Percent, Rings, STAR_SINCE};
+use eightbitdo_proto::rings::{self, FLASHES_SINCE, Kind, Percent, Rings, STAR_SINCE};
 use eightbitdo_proto::update::modules::{self, HOME_LED, Module, RINGS, SWITCH_OFF};
 use gtk::glib;
 use serde_json::Value;
@@ -59,17 +59,26 @@ impl Extras {
         self.rings.as_ref().and_then(|r| rings::shown(led?, r.rings, r.version))
     }
 
+    /// The version of the ring light, 0 if it is not known.
+    fn rings_version(&self) -> u8 {
+        self.rings.as_ref().map_or(0, |r| r.version)
+    }
+
     /// Do the lights show nothing, because the controller is set to a ring light that it does not have?
     pub fn are_dark(&self, led: LedEffect) -> bool {
         rings::is_ours(led) && (self.no_rings || self.rings.is_some() && self.shown_rings(Some(led)).is_none())
     }
 }
 
-/// Name, hint (short, or a narrow window cuts the name off) and the names of the two colors of an effect. Without names it has its own colors.
-fn about(kind: Kind) -> (&'static str, &'static str, Option<[&'static str; 2]>) {
+/// Name, hint (short, or a narrow window cuts the name off) and the names of the two colors of an effect in this version of
+/// the ring light. Without names it has its own colors.
+fn about(version: u8, kind: Kind) -> (&'static str, &'static str, Option<[&'static str; 2]>) {
     match kind {
         Kind::Rainbow => ("Rainbow", "All colors go around the rings.", None),
         Kind::Comet => ("Comet", "A light runs through both rings.", Some(["Comet", "Background"])),
+        Kind::Sparks if version >= FLASHES_SINCE => {
+            ("Sparks", "Short flashes at random places.", Some(["Flash", "Background"]))
+        }
         Kind::Sparks => ("Sparks", "Each button starts a wave.", Some(["Wave", "Background"])),
         Kind::Battery => ("Battery", "As full as the battery.", Some(["Charge", "Background"])),
         Kind::Sticks => ("Sticks", "Shows what you move or press.", Some(["Active", "Background"])),
@@ -80,9 +89,14 @@ fn has_speed(kind: Kind) -> bool {
     !matches!(kind, Kind::Battery | Kind::Sticks)
 }
 
+/// What the slider for the speed changes, where that is not clear from the name.
+fn speed_hint(version: u8, kind: Kind) -> &'static str {
+    if kind == Kind::Sparks && version >= FLASHES_SINCE { "How many flashes. A few even at 0%." } else { "" }
+}
+
 /// More than the brightness, which counts for every effect?
-fn has_own_settings(r: Rings) -> bool {
-    r != Rings { brightness: r.brightness, ..Rings::standard(r.kind) }
+fn has_own_settings(version: u8, r: Rings) -> bool {
+    r != Rings { brightness: r.brightness, ..Rings::standard_in(version, r.kind) }
 }
 
 /// A color as one of full brightness for the wheel, and how bright it is. [`dimmed`] gives it back exactly.
@@ -434,7 +448,7 @@ impl Section {
         let keep = keep.or_else(|| self.take_draft(now.kind).filter(|_| !all));
         if *self.kinds.borrow() != r.effects {
             self.filling.set(true);
-            let names: Vec<_> = r.effects.iter().map(|k| about(*k).0).collect();
+            let names: Vec<_> = r.effects.iter().map(|k| about(r.version, *k).0).collect();
             self.effect.set_model(Some(&gtk::StringList::new(&names)));
             self.kinds.borrow_mut().clone_from(&r.effects);
             self.filling.set(false);
@@ -500,7 +514,10 @@ impl Section {
         let known = ctl.as_ref().map(|c| c.known.extras.borrow());
         let stored = known.as_ref().and_then(|k| k.stored_rings()).filter(|r| r.kind == kind);
         let by_star = || known.as_ref()?.shown_rings(Some(rings::by_star(kind)));
-        stored.or_else(by_star).unwrap_or_else(|| Rings::standard(kind))
+        stored.or_else(by_star).unwrap_or_else(|| {
+            let version = known.as_ref().map_or(0, |k| k.rings_version());
+            Rings::standard_in(version, kind)
+        })
     }
 
     /// What the user has changed on an effect that was left, once.
@@ -531,8 +548,10 @@ impl Section {
     /// Only the settings that count for the effect.
     fn show_kind(&self) {
         let kind = self.kind();
-        let (_, hint, colours) = about(kind);
+        let version = self.ctl.upgrade().map_or(0, |c| c.known.extras.borrow().rings_version());
+        let (_, hint, colours) = about(version, kind);
         self.effect.set_subtitle(hint);
+        self.speed.row.set_subtitle(speed_hint(version, kind));
         self.speed.row.set_visible(has_speed(kind));
         self.colours.set_visible(colours.is_some());
         self.background.row.set_visible(colours.is_some());
@@ -544,16 +563,17 @@ impl Section {
     /// Says whether the controller has what the groups show.
     fn changed(&self) {
         let Some(ctl) = self.ctl.upgrade().filter(|_| !self.filling.get()) else { return };
-        let (shown, stored) = {
+        let (shown, stored, version) = {
             let known = ctl.known.extras.borrow();
-            (known.shown_rings(*ctl.led.borrow()), known.stored_rings())
+            (known.shown_rings(*ctl.led.borrow()), known.stored_rings(), known.rings_version())
         };
         // The older version does not have every effect that the star button of the new one chooses.
         let (ours, dark) = (is_on(&ctl), stored.is_some() && shown.is_none());
         let (on, same) = (ours && !dark, shown == Some(self.wanted()));
         let by_star = shown.zip(stored).is_some_and(|(s, r)| r.kind != s.kind);
         // There is only one record. Without a word, saving another effect would take the settings of this one.
-        let lost = stored.filter(|r| r.kind != self.kind() && has_own_settings(*r)).map(|r| about(r.kind).0);
+        let lost =
+            stored.filter(|r| r.kind != self.kind() && has_own_settings(version, *r)).map(|r| about(version, r.kind).0);
         let (title, mut text) = match (on, same) {
             (true, true) if by_star => ("On", "The controller shows this effect. You chose it with the star button."),
             (true, true) => ("On", "The controller shows this effect."),
@@ -799,7 +819,19 @@ mod tests {
     /// Why: a setting without a meaning looks broken, a missing one cannot be set.
     #[test]
     fn each_effect_has_the_settings_that_count() {
-        let shown = Kind::ALL.map(|k| (has_speed(k), about(k).2.is_some()));
+        let shown = Kind::ALL.map(|k| (has_speed(k), about(FLASHES_SINCE, k).2.is_some()));
         assert_eq!(shown, [(true, false), (true, true), (true, true), (false, true), (false, true)]);
+    }
+
+    /// Why: the colors of an older ring light are not the ones of the new one. Taken for settings of the user, the page would
+    /// warn of a loss that is none, and hide one that is.
+    #[test]
+    fn the_standard_of_an_older_ring_light_is_not_a_setting_of_the_user() {
+        for (version, other) in [(3, 4), (4, 3)] {
+            let sparks = Rings::standard_in(version, Kind::Sparks);
+            let dimmed = Rings { brightness: Percent::new(5).unwrap(), ..sparks };
+            assert!(!has_own_settings(version, sparks) && !has_own_settings(version, dimmed));
+            assert!(has_own_settings(other, sparks));
+        }
     }
 }

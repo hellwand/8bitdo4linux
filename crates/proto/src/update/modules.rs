@@ -5,9 +5,11 @@
 //! takes only that file, so the result is always the same, and [`builds`](crate::firmware::builds) has its checksums.
 //!
 //! The directory is for people who look at an image. It proves nothing about the rest: what runs is only recognised by
-//! the checksums of all blocks. All three were installed on one controller, [`RINGS`] in version 1 and 2, and work with the
-//! cable and over Bluetooth **[V]**. Over 2.4 GHz the switch-off time works too **[V]**; of [`HOME_LED`] and [`RINGS`]
-//! only version 1 was tried there. Version 3 of [`RINGS`] only ran in emulators.
+//! the checksums of all blocks. All three were installed on one controller. [`SWITCH_OFF`] and [`HOME_LED`] work with
+//! the cable and over Bluetooth **[V]**. Over 2.4 GHz the switch-off time works too **[V]**; of [`HOME_LED`] only version 1
+//! was tried there. Of [`RINGS`] version 1 works with the cable and over 2.4 GHz, version 2 with the cable and over Bluetooth,
+//! and version 3 with the cable: the star button through all effects, and the breathing with rainbow and comet **[V]**.
+//! The breathing over Bluetooth and 2.4 GHz was not tried. Version 4 only ran in emulators.
 
 use crate::firmware::{BANK, Target};
 
@@ -19,6 +21,10 @@ mod rings;
 /// The only version that they fit into: every place in it is another one in 1.09.
 pub const VERSION: u16 = 110;
 
+const RINGS_TRIED: &str = "Version 4 of the ring light was not tried on a controller yet. Versions 1 to 3 were installed on \
+                           one controller. With version 3 and the cable, the star button went through all effects, and the \
+                           breathing worked with rainbow and comet. The breathing over Bluetooth and 2.4 GHz was not tried.";
+
 /// How far a set of functions was tried.
 pub fn tried(set: &[&Module]) -> String {
     let new: Vec<_> = ALL.iter().filter(|m| set.contains(m) && m.has_older()).map(|m| m.title).collect();
@@ -26,16 +32,14 @@ pub fn tried(set: &[&Module]) -> String {
         return "This was installed on one controller and works with the cable, over 2.4 GHz and over Bluetooth."
             .to_owned();
     }
-    let what = if set.contains(&&RINGS) {
-        "Version 3 of the ring light, with which the star button goes through its effects, was not tried on a controller \
-         yet. The version before it was installed on one controller"
+    let what = if !set.contains(&&RINGS) {
+        "This was installed on one controller and works with the cable and over Bluetooth."
+    } else if set.iter().all(|m| **m == RINGS) {
+        RINGS_TRIED
     } else {
-        "This was installed on one controller"
+        &format!("{RINGS_TRIED} The other functions work with the cable and over Bluetooth.")
     };
-    format!(
-        "{what} and works with the cable and over Bluetooth. Over 2.4 GHz only version 1 of these was tried: {}.",
-        new.join(", ")
-    )
+    format!("{what} Over 2.4 GHz only version 1 of these was tried: {}.", new.join(", "))
 }
 
 /// For everybody who is about to install them.
@@ -138,13 +142,13 @@ pub static HOME_LED: Module = Module {
 pub static RINGS: Module = Module {
     name: "rings",
     title: "ring light",
-    entry: (8, 3, 0xC000),
+    entry: (8, 4, 0xC000),
     changes: &[
-        Change { address: 0xC000, old: &[0; 1236], new: &rings::CODE },
+        Change { address: 0xC000, old: &[0; 1268], new: &rings::CODE },
         Change { address: 0xCC00, old: &[0; 468], new: &rings::STAR },
         // The call in the main loop, and the one before each message to the second chip.
         Change { address: 0xD986, old: &[], new: &[0xFE, 0x97, 0x3B, 0x9B] },
-        Change { address: 0xFD92, old: &[], new: &[0xFC, 0x97, 0x37, 0x9B] },
+        Change { address: 0xFD92, old: &[], new: &[0xFC, 0x97, 0x3F, 0x9B] },
         // Those for the star button: before the message with the buttons, and when the PC sets a lighting effect.
         Change { address: 0xD99C, old: &[], new: &[0xFF, 0x97, 0x30, 0x99] },
         Change { address: 0x11C7C, old: &[], new: &[0xFB, 0x97, 0x80, 0x98] },
@@ -160,7 +164,7 @@ impl Module {
         (self.entry.0 - 1) * 32
     }
 
-    /// Is there an older version of it, see [`BUILDS_1`] and [`BUILDS_2`]?
+    /// Is there an older version of it, see [`BUILDS_1`] to [`BUILDS_3`]?
     fn has_older(&self) -> bool {
         self.entry.1 > 1
     }
@@ -177,7 +181,7 @@ pub(crate) struct Pinned {
 type BlockSums = (u32, (u16, u32));
 
 /// In every set with [`RINGS`].
-const RINGS_CODE: BlockSums = (0xC000, (0x1026, 0x292AD));
+const RINGS_CODE: BlockSums = (0xC000, (0x2F8C, 0x2992F));
 const RINGS_CALLS: BlockSums = (0xD000, (0x76AE, 0x65B94));
 const RINGS_PC: BlockSums = (0x11000, (0x7F4E, 0x68D59));
 
@@ -195,14 +199,14 @@ pub(crate) static BUILDS: [Pinned; 7] = [
     },
     Pinned {
         functions: &[&RINGS],
-        sha256: "1711e98fc9d28c29a9511b2df4141fbfa0a065bc8f2933615594d21eab1c2194",
+        sha256: "0f6af1977d9ed4f8b5775f1a49b9d55c9914b8cab0767a9b27b67ca2f3467529",
         blocks: &[
-            (0xB000, (0xC708, 0x291)),
+            (0xB000, (0xA7A9, 0x292)),
             RINGS_CODE,
             RINGS_CALLS,
-            (0xF000, (0xF2AA, 0x5CA0D)),
+            (0xF000, (0x1739, 0x5CA15)),
             RINGS_PC,
-            (0x1C000, (0xA869, 0x42069)),
+            (0x1C000, (0x81B0, 0x41F11)),
         ],
     },
     Pinned {
@@ -212,10 +216,69 @@ pub(crate) static BUILDS: [Pinned; 7] = [
     },
     Pinned {
         functions: &[&SWITCH_OFF, &RINGS],
+        sha256: "20197c99ca88ffb1d7fb951aea617f7c5bc9f193cd2781b88e3cb3e6655e1ab3",
+        blocks: &[
+            (0xB000, (0x6F2B, 0x17A7)),
+            RINGS_CODE,
+            RINGS_CALLS,
+            (0xF000, (0x5A82, 0x5CBE1)),
+            RINGS_PC,
+            (0x1C000, (0xBAC1, 0x41FB1)),
+        ],
+    },
+    Pinned {
+        functions: &[&HOME_LED, &RINGS],
+        sha256: "a40f777f622c2aef06bde9181373ee0dd88cbca0d3145d86fe8655c1b69208d1",
+        blocks: &[
+            (0xB000, (0x0085, 0x4D4F)),
+            RINGS_CODE,
+            RINGS_CALLS,
+            (0xF000, (0x8576, 0x5CE35)),
+            RINGS_PC,
+            (0x1C000, (0x8319, 0x41FCF)),
+        ],
+    },
+    Pinned {
+        functions: &[&SWITCH_OFF, &HOME_LED, &RINGS],
+        sha256: "2a75bac284185bbd51c0e285ae9869272ee49b866c2f34345cd1193f13b6f2f2",
+        blocks: &[
+            (0xB000, (0x4B92, 0x6264)),
+            RINGS_CODE,
+            RINGS_CALLS,
+            (0xF000, (0xC8CD, 0x5D001)),
+            RINGS_PC,
+            (0x1C000, (0xBDBA, 0x41E34)),
+        ],
+    },
+];
+
+/// The call in version 1 and 2 of [`RINGS`], which had only that one in this block.
+const RINGS_CALL: BlockSums = (0xD000, (0xD2AC, 0x65B65));
+const RINGS_CODE_3: BlockSums = (0xC000, (0x1026, 0x292AD));
+const RINGS_CODE_2: BlockSums = (0xC000, (0x7FF6, 0x1ABB5));
+const RINGS_CODE_1: BlockSums = (0xC000, (0x8661, 0x139D2));
+
+/// The sets with version 3 of [`RINGS`], and version 2 of [`HOME_LED`]. They run on a controller, so they have to be
+/// recognised, but nothing here makes them any more.
+pub(crate) static BUILDS_3: [Pinned; 4] = [
+    Pinned {
+        functions: &[&RINGS],
+        sha256: "1711e98fc9d28c29a9511b2df4141fbfa0a065bc8f2933615594d21eab1c2194",
+        blocks: &[
+            (0xB000, (0xC708, 0x291)),
+            RINGS_CODE_3,
+            RINGS_CALLS,
+            (0xF000, (0xF2AA, 0x5CA0D)),
+            RINGS_PC,
+            (0x1C000, (0xA869, 0x42069)),
+        ],
+    },
+    Pinned {
+        functions: &[&SWITCH_OFF, &RINGS],
         sha256: "df2a7c806dcb2b3c1459a32fe9632a1fbe4f021df3fee8a8ff2e1a6d7a574160",
         blocks: &[
             (0xB000, (0x2D2C, 0x17A6)),
-            RINGS_CODE,
+            RINGS_CODE_3,
             RINGS_CALLS,
             (0xF000, (0xBF11, 0x5CBD9)),
             RINGS_PC,
@@ -227,7 +290,7 @@ pub(crate) static BUILDS: [Pinned; 7] = [
         sha256: "5e667d7f363390d7cd8a93f6a60381bab9677735cd9e5e07d7733a7a4bf77a81",
         blocks: &[
             (0xB000, (0x4282, 0x4D4E)),
-            RINGS_CODE,
+            RINGS_CODE_3,
             RINGS_CALLS,
             (0xF000, (0x60E5, 0x5CE2D)),
             RINGS_PC,
@@ -239,7 +302,7 @@ pub(crate) static BUILDS: [Pinned; 7] = [
         sha256: "9988cd5dfe7c6f77f51dd8471052514c6d4b422d2b35dfd3869faf5fadb1383e",
         blocks: &[
             (0xB000, (0x2B8B, 0x6263)),
-            RINGS_CODE,
+            RINGS_CODE_3,
             RINGS_CALLS,
             (0xF000, (0x2D5E, 0x5CFF9)),
             RINGS_PC,
@@ -248,13 +311,7 @@ pub(crate) static BUILDS: [Pinned; 7] = [
     },
 ];
 
-/// The call in the older versions of [`RINGS`], which had only that one in this block.
-const RINGS_CALL: BlockSums = (0xD000, (0xD2AC, 0x65B65));
-const RINGS_CODE_2: BlockSums = (0xC000, (0x7FF6, 0x1ABB5));
-const RINGS_CODE_1: BlockSums = (0xC000, (0x8661, 0x139D2));
-
-/// The sets with version 2 of [`RINGS`], and version 2 of [`HOME_LED`]. They run on a controller, so they have to be
-/// recognised, but nothing here makes them any more.
+/// The same with version 2 of [`RINGS`].
 pub(crate) static BUILDS_2: [Pinned; 4] = [
     Pinned {
         functions: &[&RINGS],
@@ -361,12 +418,12 @@ pub(crate) static BUILDS_1: [Pinned; 6] = [
 ];
 
 /// The sets with the versions that [`build`] puts in, see [`Contents::release`].
-pub const RELEASE: u8 = 3;
+pub const RELEASE: u8 = 4;
 
 /// All sets that are known, with their release, the current ones first.
 pub(crate) fn releases() -> impl Iterator<Item = (u8, &'static Pinned)> {
     let of = |release, sets: &'static [Pinned]| sets.iter().map(move |p| (release, p));
-    of(RELEASE, &BUILDS).chain(of(2, &BUILDS_2)).chain(of(1, &BUILDS_1))
+    of(RELEASE, &BUILDS).chain(of(3, &BUILDS_3)).chain(of(2, &BUILDS_2)).chain(of(1, &BUILDS_1))
 }
 
 /// What is in a firmware that we know.
@@ -502,11 +559,11 @@ mod tests {
             SWITCH_OFF.changes.iter().flat_map(|c| [&c.address.to_le_bytes(), c.old, c.new].concat()).collect();
         assert_eq!(sha256(&all), "3c44780e3f89c9da936ac9d5b61c4c6db12b69a7ab19067baa6cc8d36e283ade");
         assert_eq!(directory(&[&SWITCH_OFF]), *b"8B4L-FW\0\x01\x01\0\0\x01\x01\x40\xB0");
-        let all = b"8B4L-FW\0\x01\x03\0\0\x01\x01\x40\xB0\x02\x02\x00\xB1\x08\x03\x00\xC0";
+        let all = b"8B4L-FW\0\x01\x03\0\0\x01\x01\x40\xB0\x02\x02\x00\xB1\x08\x04\x00\xC0";
         assert_eq!(directory(&ALL), *all);
         // The code of the others, as the assembler gave it.
         assert_eq!(sha256(&home_led::CODE), "b6a05aa7ad44a131917009e66f797cea6f281b0026b3ad8098ddf867a32d6404");
-        assert_eq!(sha256(&rings::CODE), "bfb75f93215d8e553ee638ec059166ff8a52e9897e841414b01e0241e8c9379c");
+        assert_eq!(sha256(&rings::CODE), "5201588ff0853a4bcc66c87a8bd04fb8c2e5b9fe7598f177dd33d50efab703f6");
         assert_eq!(sha256(&rings::STAR), "36d0345dec5f5e719687cc2c3828ce84509e81c172e12121b44a01ab9e38fb79");
     }
 
@@ -557,14 +614,15 @@ mod tests {
         });
         // The older ones run on a controller: called modified, they could only be replaced by force.
         let with = |which: fn(&Module) -> bool| sets.clone().filter(move |s| s.iter().any(|m| which(m)));
-        let older = with(|m| m.entry.1 >= 3).map(|s| (s, &BUILDS_2[..]));
+        let older = with(|m| m.entry.1 >= 4).map(|s| (s, &BUILDS_3[..]));
+        let older = older.chain(with(|m| m.entry.1 >= 3).map(|s| (s, &BUILDS_2[..])));
         let older = older.chain(with(Module::has_older).map(|s| (s, &BUILDS_1[..])));
-        assert_eq!(BUILDS_1.len() + BUILDS_2.len(), older.clone().count());
+        assert_eq!(BUILDS_1.len() + BUILDS_2.len() + BUILDS_3.len(), older.clone().count());
         for (set, list) in sets.clone().map(|s| (s, &BUILDS[..])).chain(older) {
             let Pinned { blocks, .. } = list.iter().find(|b| b.functions == set).expect("a build for every set");
             let original = original(CABLE, VERSION).unwrap();
-            // A block that is changed but has no other checksums would never be missed. The older ones had less in it.
-            let current = std::ptr::eq(list, &BUILDS[..]);
+            // A block that is changed but has no other checksums would never be missed. Version 1 and 2 had less in it.
+            let current = [&BUILDS[..], &BUILDS_3].iter().any(|l| std::ptr::eq(list, *l));
             let places = set.iter().flat_map(|m| m.changes).map(|c| c.address & !0xFFF);
             let places = places.filter(|at| current || *at != 0x11000);
             for at in places.chain([DIRECTORY]) {
@@ -575,7 +633,7 @@ mod tests {
             }
         }
         let all = builds(CABLE, VERSION);
-        assert!(all.len() == 18 && all[0].has == Contents::default());
+        assert!(all.len() == 22 && all[0].has == Contents::default());
         // Two with the same checksums could not be told apart.
         assert!(all.iter().enumerate().all(|(i, a)| all[..i].iter().all(|b| a.blocks != b.blocks && a.has != b.has)));
         assert!(all[0].blocks == original(CABLE, VERSION).unwrap());
@@ -632,8 +690,9 @@ mod tests {
         };
         assert_eq!(titles(1), ([1, 1, 1], vec!["home-led", "rings"]));
         assert_eq!(titles(2), ([1, 2, 2], vec!["rings"]));
-        assert_eq!(titles(3), ([1, 2, 3], vec![]));
-        assert_eq!(Contents { functions: &ALL, release: 3 }, Contents::current(&ALL));
+        assert_eq!(titles(3), ([1, 2, 3], vec!["rings"]));
+        assert_eq!(titles(4), ([1, 2, 4], vec![]));
+        assert_eq!(Contents { functions: &ALL, release: 4 }, Contents::current(&ALL));
         assert_eq!(Contents::current(BUILDS[1].functions).version(&RINGS), 0);
         let text = Contents { functions: &ALL, release: 2 }.suffix();
         assert_eq!(text, " with extra functions: switch-off time, Home LED, ring light (older version)");
@@ -647,8 +706,10 @@ mod tests {
             let text = warning(functions);
             let (_, only) = text.split_once("Over 2.4 GHz only version 1 of these was tried").expect(&text);
             assert!(functions.iter().all(|m| only.contains(m.title) == m.has_older()), "{text}");
-            let new = text.contains("Version 3 of the ring light") && text.contains("star button");
-            assert_eq!(new && text.contains("not tried on a controller yet"), functions.contains(&&RINGS), "{text}");
+            let rings = functions.contains(&&RINGS);
+            assert_eq!(text.contains("Version 4 of the ring light was not tried on a controller yet"), rings, "{text}");
+            assert_eq!(text.contains("breathing over Bluetooth and 2.4 GHz was not tried"), rings, "{text}");
+            assert_eq!(text.contains("The other functions work"), rings && functions.len() > 1, "{text}");
         }
         assert!(
             BUILDS.iter().all(|b| warning(b.functions).contains("recover\" from its bootloader, which was not tried"))
@@ -706,7 +767,7 @@ mod tests {
         }
         // Those of the older versions, which only an older state of this project makes, in folders of their own. They are
         // refused as a file.
-        for (release, sets) in [(1, &BUILDS_1[..]), (2, &BUILDS_2[..])] {
+        for (release, sets) in [(1, &BUILDS_1[..]), (2, &BUILDS_2), (3, &BUILDS_3)] {
             let old = std::fs::read_dir(std::path::Path::new(&dir).join(format!("version-{release}")));
             let files: Vec<_> = old.into_iter().flatten().map(|e| std::fs::read(e.unwrap().path()).unwrap()).collect();
             let mut seen = 0;

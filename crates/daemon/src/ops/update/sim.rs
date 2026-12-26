@@ -297,13 +297,13 @@ impl Device {
     }
 
     /// What the running firmware draws on the rings, as the bytes 4 to 13 of a record. `None`: nothing. Version 1 does
-    /// not know the effect 5. Version 3 also draws with the effects 8 to 12, and what the record is not for has fixed colours
-    /// and speeds.
+    /// not know the effect 5. Since version 3 it also draws with the effects 8 to 12, and what the record is not for has fixed
+    /// colours and speeds. Those of the sparks are others since version 4.
     pub fn rings(&self) -> Option<Vec<u8>> {
         const LOOKS: [[u8; 7]; 5] = [
             [26, 0xFF, 0xFF, 0xFF, 0, 0, 0],
             [51, 0x60, 0xFF, 0, 0, 0, 0x10],
-            [77, 0xC0, 0x40, 0xFF, 0, 0x08, 0x08],
+            [77, 0xE0, 0xFF, 0xA0, 0x02, 0x08, 0],
             [38, 0xFF, 0, 0x20, 0, 0x18, 0],
             [38, 0xC0, 0x40, 0xFF, 0, 0, 0x10],
         ];
@@ -323,13 +323,16 @@ impl Device {
         if kind == values[0] {
             return Some(values.to_vec());
         }
-        let [speed, colours @ ..] = LOOKS[usize::from(kind) - 1];
+        let [speed, colours @ ..] = match kind {
+            3 if self.has_module([8, 3, 0x00, 0xC0]) => [77, 0xC0, 0x40, 0xFF, 0, 0x08, 0x08],
+            _ => LOOKS[usize::from(kind) - 1],
+        };
         Some([&[kind, speed, values[2], 0], &colours[..]].concat())
     }
 
     /// Does the star button go through the effects of the ring light?
     fn has_star(&self) -> bool {
-        self.has_module([8, 3, 0x00, 0xC0])
+        [3, 4].iter().any(|v| self.has_module([8, *v, 0x00, 0xC0]))
     }
 
     /// The star button was pressed until `effect` was there. The second chip hears of it after `later`.

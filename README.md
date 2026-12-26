@@ -214,15 +214,17 @@ With an extra function the controller does not run 8BitDo's firmware any more, b
 project in it. Install it only if you accept that risk: if the controller does not start with it, the way back is
 ["Repairing a controller"](#repairing-a-controller), and that was not tried on a controller yet.
 
-All three were installed on one controller and work with the cable and over Bluetooth. Over 2.4 GHz the switch-off time
-works too; of `home-led` and `rings` only the older version 1 was tried there. **Version 3 of `rings`, with the star
-button and the breathing described below, was not tried on a controller yet**, only version 1 and 2.
+All three were installed on one controller. `switch-off` and `home-led` work with the cable and over Bluetooth, and
+`switch-off` over 2.4 GHz too; of `home-led` only the older version 1 was tried there. **Version 4 of `rings`, the one that
+is installed now, was not tried on a controller yet**, only the older ones: version 1 with the cable and over 2.4 GHz,
+version 2 with the cable and over Bluetooth, and version 3 with the cable. There the star button went through all effects,
+and the breathing described below worked with rainbow and comet. The breathing over Bluetooth and 2.4 GHz was not tried.
 
 | `--with` | version | what it adds |
 |---|---|---|
 | `switch-off` | 1 | the time after which the controller switches itself off: 1 to 109 minutes, or never. 8BitDo's firmware: always 15 |
 | `home-led` | 2 | the brightness of the Home LED, 0 to 100 % |
-| `rings` | 3 | effects for the lights around the sticks: `rainbow`, `comet`, `sparks` (each button starts a wave), `battery` (a ring as full as the battery), `sticks` (each side shows where its stick is, or else its trigger or buttons) |
+| `rings` | 4 | effects for the lights around the sticks: `rainbow`, `comet`, `sparks` (short flashes at random places), `battery` (a ring as full as the battery), `sticks` (each side shows where its stick is, or else its trigger or buttons) |
 
     8bitdo4linux firmware install controller-1.10.dat --with switch-off --with home-led             # checks, changes nothing
     8bitdo4linux firmware install controller-1.10.dat --with switch-off --with home-led --confirm   # installs it
@@ -265,6 +267,9 @@ Ring light:
 - Speed and brightness are 0 to 100, colors are RRGGBB. What you leave out stays, or is the standard of the effect if
   another one was stored. `rainbow` has its own colors.
 - `sticks` needs version 2 or later of the function. The speed means nothing for it and for `battery`.
+- `sparks` come by themselves, one LED or two next to each other. The first color is the flash, the second one the ring
+  behind it, and the speed is how many there are: about 6 per second at 30, 11 at 100, and still one now and then at 0.
+  Before version 4 each button started a wave instead, and the speed was how fast it went.
 - Since version 3 the star button on the controller goes through all effects, as soon as a ring light is stored: Dynamic,
   Fire Ring, Custom, Off, Rainbow, Comet, Sparks, Battery, Sticks, and Dynamic again. The one that is stored has your
   settings, the others their standard and your brightness. What is stored does not change, and `settings rings get` says
@@ -278,7 +283,7 @@ Ring light:
   effect of the controller until `settings rings off`, `settings led` or the star button on the controller chooses one of
   8BitDo's.
 - A command counts also if you pressed the star button right before it. For that, `settings rings set` sets the effect
-  each time with version 3, which is a write in the memory of that chip.
+  each time since version 3, which is a write in the memory of that chip.
 - `settings rings off` brings back the effect from before, or "Dynamic" if the daemon was restarted since then.
 - An installation switches the ring light off first, and you switch it on again if the function is still there. Leave the
   star button alone until it is done: it could switch the ring light on during the transfer, and then it is only switched

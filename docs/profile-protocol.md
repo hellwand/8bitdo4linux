@@ -158,10 +158,12 @@ dongle and, over the dongle, a controller [V]. We use channel 5 only: the dongle
 
 ## Extra functions (`update::modules`)
 
-For `firmware install --with`. `build` puts in `switch-off` in version 1, `home-led` in version 2 and `rings` in version 3.
-All three were installed on one controller and work with the cable and over Bluetooth [V]. Over 2.4 GHz the switch-off
-time works too [V]; of the other two only version 1 was tried there. Version 3 of `rings` was not tried on a controller
-yet, only version 1 and 2. A function is a `Module`: the places in the running image of
+For `firmware install --with`. `build` puts in `switch-off` in version 1, `home-led` in version 2 and `rings` in version 4.
+All three were installed on one controller. `switch-off` and `home-led` work with the cable and over Bluetooth [V],
+`switch-off` over 2.4 GHz too [V]; of `home-led` only version 1 was tried there. Version 4 of `rings` was not tried on a
+controller yet, only in emulators. Version 1 works with the cable and over 2.4 GHz, version 2 with the cable and over
+Bluetooth, version 3 with the cable: the star button through all effects, and the breathing with rainbow and comet [V].
+The breathing over Bluetooth and 2.4 GHz was not tried. A function is a `Module`: the places in the running image of
 controller 1.10 that it changes, and its entry in the directory. `build` is one function without I/O: 8BitDo's file,
 known by its SHA-256, and a set of modules give a new file, always the same, whose SHA-256 has to be the known one of
 that set. `UpdateFile::parse_with` makes the packets of it and compares its checksums with the known ones.
@@ -173,7 +175,7 @@ that set. `UpdateFile::parse_with` makes the packets of it and compares its chec
 | 0xF3D0 | 4 | `switch-off`: the call, in place of loading the counter and the limit 8999 |
 | 0xB100 | 256 | `home-led`: its code and constants |
 | 0xF736, 0xFBAC | 4 each | `home-led`: the calls, every 200 ms and before the controller switches off |
-| 0xC000 | 1236 | `rings`: its code and constants |
+| 0xC000 | 1268 | `rings`: its code and constants |
 | 0xCC00 | 468 | `rings`: its code for the star button |
 | 0xD986, 0xFD92 | 4 each | `rings`: the calls, in the main loop and before each message to the second chip |
 | 0xD99C, 0x11C7C | 4 each | `rings`: the calls for the star button, before the message with the buttons and when `40` sets an effect |
@@ -182,9 +184,10 @@ that set. `UpdateFile::parse_with` makes the packets of it and compares its chec
 - The places at 0xB000, 0xB100, 0xC000 and 0xCC00 are empty in the original. The numbers of the modules are 1, 2 and 8.
   Version, headers and the second chip's image stay the same.
 - The directory is no proof. `firmware::builds` has the checksums of all blocks for the original and for every set of
-  modules, and `firmware::recognise` compares all of them. It also knows the older sets: the four with version 2 of
-  `rings` (1044 bytes at 0xC000, without the code and the calls for the star button) and the six with version 1 of
-  `home-led` or `rings` (224 and 796 bytes in the same places). Records of an older version are valid in the later ones.
+  modules, and `firmware::recognise` compares all of them. It also knows the older sets: the four with version 3 of
+  `rings` (1236 bytes at 0xC000), the four with version 2 of it (1044 bytes there, without the code and the calls for the
+  star button) and the six with version 1 of `home-led` or `rings` (224 and 796 bytes in the same places). Records of an
+  older version are valid in the later ones.
 - `home-led`, version 2: if the record reads as erased, the last brightness stays for 2 s, so that the LED does not
   flash while a setting is saved. This needs a chip register that gives back what was written into it, which only the
   controller can show; if it does not, the LED flashes as with version 1.
@@ -193,6 +196,9 @@ that set. `UpdateFile::parse_with` makes the packets of it and compares its chec
 - `rings`, version 3: the star button goes through all effects, see below, and after 5 minutes without input the lights
   breathe, down to a sixteenth, also with the cable. Any input ends that. Version 1 and 2 were dark then, but not with
   the cable.
+- `rings`, version 4: `sparks` are flashes that come by themselves, where each button started a wave before, and have other
+  standard colors (`Rings::standard_in`). A trigger that rests slightly pulled after a short click does not count as
+  input any more, for the game gets 0 for it too; it kept the lights from breathing.
 
 ### Their settings (`extra`, `switch_off`, `home_led`, `rings`)
 
@@ -216,7 +222,7 @@ record a module does what the original does.
 |---|---|---|
 | 0 | 4 | `RNG1` |
 | 4 | 1 | effect: 1 rainbow, 2 comet, 3 sparks, 4 battery, 5 sticks (since version 2; version 1 sends nothing then) |
-| 5 | 1 | speed, 0 to 255. Means nothing for 4 and 5 |
+| 5 | 1 | speed, 0 to 255. Means nothing for 4 and 5. For 3 it is how many flashes there are (since version 4): about 0.8 per second at 0, 5.9 at 30 %, 11 at 100 % |
 | 6 | 1 | brightness, 0 to 255 |
 | 7 | 1 | 0 |
 | 8 | 3 | first color: G, R, B |
@@ -248,7 +254,7 @@ have the effect from before for up to 3 s after a press, and only a `40` makes t
 second chip has not heard of yet.
 
 The second chip keeps the effect over power-off, and each `40` writes a page of its flash, also with the same value. So
-with version 1 and 2 it is sent only if `41` says another one, and with version 3 once for each command of the user. There
+with version 1 and 2 it is sent only if `41` says another one, and since version 3 once for each command of the user. There
 the star button leads from 7 to 2.
 
 ## Repairing a controller from its bootloader

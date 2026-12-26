@@ -19,6 +19,9 @@ const STICKS_SINCE: u8 = 2;
 /// The version of the function since which the star button goes through its effects, and the lights breathe after 5
 /// minutes without input. Before that they went dark then, but not with a cable.
 pub const STAR_SINCE: u8 = 3;
+/// The version of the function since which [`Kind::Sparks`] are flashes that come by themselves. Before that each button
+/// started a wave, with other standard colours.
+pub const FLASHES_SINCE: u8 = 4;
 
 /// Is this lighting effect [`EFFECT`], or one that the star button sets for a [`Kind`]? The second chip draws nothing
 /// with any of them, whatever firmware runs.
@@ -40,7 +43,7 @@ pub fn shown(led: LedEffect, stored: Option<Rings>, version: u8) -> Option<Rings
         LedEffect::Other(n @ 8..=12) if version >= STAR_SINCE => Kind::ALL[usize::from(n) - 8],
         _ => return None,
     };
-    let standard = Rings { brightness: stored.brightness, ..Rings::standard(kind) };
+    let standard = Rings { brightness: stored.brightness, ..Rings::standard_in(version, kind) };
     Some(if kind == stored.kind { stored } else { standard })
 }
 
@@ -51,7 +54,7 @@ pub enum Kind {
     Rainbow = 1,
     /// A light with a tail goes through both rings.
     Comet = 2,
-    /// Each button starts a wave.
+    /// Short flashes at random places. Before version 4 of the function: each button starts a wave.
     Sparks = 3,
     /// So much of a ring is lit as the battery has.
     Battery = 4,
@@ -101,22 +104,34 @@ impl Percent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rings {
     pub kind: Kind,
-    /// 0 stands still, but for [`Kind::Sparks`]. Means nothing for [`Kind::Battery`] and [`Kind::Sticks`].
+    /// 0 stands still. For [`Kind::Sparks`] it is how many there are, and with 0 there is still one now and then; before
+    /// version 4 of the function it was how fast the wave is. Means nothing for [`Kind::Battery`] and [`Kind::Sticks`].
     pub speed: Percent,
     pub brightness: Percent,
-    /// The first colour: the comet, the wave, the full part of the battery, what is moved or pressed. [`Kind::Rainbow`] has its own ones.
+    /// The first colour: the comet, the flash or the wave, the full part of the battery, what is moved or pressed. [`Kind::Rainbow`] has its own ones.
     pub color: Colour,
     /// The second one: everything else.
     pub color2: Colour,
 }
 
 impl Rings {
-    /// What an effect has if nothing else is asked for.
+    /// What an effect has if nothing else is asked for, in version `version` of the function.
+    pub fn standard_in(version: u8, kind: Kind) -> Rings {
+        let new = Rings::standard(kind);
+        match kind {
+            Kind::Sparks if version < FLASHES_SINCE => {
+                Rings { color: Colour(0x40_C0FF), color2: Colour(0x08_0008), ..new }
+            }
+            _ => new,
+        }
+    }
+
+    /// The same in the newest version.
     pub fn standard(kind: Kind) -> Rings {
         let (speed, brightness, color, color2) = match kind {
             Kind::Rainbow => (10, 100, 0xFF_FFFF, 0),
             Kind::Comet => (20, 100, 0xFF_6000, 0x00_0010),
-            Kind::Sparks => (30, 80, 0x40_C0FF, 0x08_0008),
+            Kind::Sparks => (30, 80, 0xFF_E0A0, 0x08_0200),
             Kind::Battery => (15, 50, 0x00_FF20, 0x18_0000),
             Kind::Sticks => (15, 100, 0x40_C0FF, 0x00_0010),
         };
@@ -170,19 +185,31 @@ mod tests {
     #[test]
     fn the_star_button_can_show_another_effect_than_the_stored_one() {
         let mine = Rings { speed: Percent(48), brightness: Percent(100), ..Rings::standard(Kind::Comet) };
-        for version in 1..=3 {
+        for version in 1..=4 {
             assert_eq!(shown(EFFECT, Some(mine), version), Some(mine));
             for (n, kind) in (8..).zip(Kind::ALL) {
-                let other = Rings { brightness: Percent(100), ..Rings::standard(kind) };
+                let other = Rings { brightness: Percent(100), ..Rings::standard_in(version, kind) };
                 let want = if kind == Kind::Comet { mine } else { other };
                 let led = LedEffect::Other(n);
                 assert!(by_star(kind) == led && is_ours(led) && shown(led, None, version).is_none());
-                assert_eq!(shown(led, Some(mine), version), (version == 3).then_some(want), "{n}");
+                assert_eq!(shown(led, Some(mine), version), (version >= 3).then_some(want), "{n}");
             }
         }
         for led in [LedEffect::Dynamic, LedEffect::Off, LedEffect::Other(5), LedEffect::Other(13)] {
-            assert!(!is_ours(led) && shown(led, Some(mine), 3).is_none());
+            assert!(!is_ours(led) && shown(led, Some(mine), 4).is_none());
         }
+    }
+
+    /// Why: these are the colours that each version has in its code. The rings of an older one do not get the new ones
+    /// because this program knows them.
+    #[test]
+    fn only_the_sparks_look_different_in_an_older_version() {
+        for kind in Kind::ALL {
+            let [old, new] = [3, 4].map(|v| Rings::standard_in(v, kind));
+            assert_eq!(old != new, kind == Kind::Sparks, "{kind:?}");
+            assert_eq!((old.speed, old.brightness, new), (new.speed, new.brightness, Rings::standard(kind)));
+        }
+        assert_eq!(Rings::standard_in(3, Kind::Sparks).color, Colour(0x40_C0FF));
     }
 
     /// The record that ran in the emulator: the colours are G R B there.

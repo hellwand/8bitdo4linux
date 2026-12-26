@@ -419,7 +419,7 @@ fn something_foreign_in_any_place_blocks_every_change() {
     }
 }
 
-/// The effect is a write in the second chip, which wears it. Without the star button of version 3 nobody else changes it,
+/// The effect is a write in the second chip, which wears it. Before version 3 with its star button nobody else changes it,
 /// so it is not sent again for a new colour, nor to switch off what is off.
 #[test]
 fn an_older_ring_light_is_switched_on_once() {
@@ -440,6 +440,30 @@ fn an_older_ring_light_is_switched_on_once() {
         assert_eq!((&get["on"], &get["shown"]), (&json!(false), &json!(null)));
         rings_off(&mut *open(d), None).unwrap();
         assert_eq!(d.borrow().effect, 2);
+    }
+}
+
+/// Version 3 is on a controller too. Its rings have other standard colours for the sparks, so the program must not name
+/// or store those of version 4 for it. The rest is the same.
+#[test]
+fn the_standard_of_the_sparks_is_the_one_of_the_ring_light_that_is_there() {
+    let sparks = [
+        (3, "40c0ff", "080008", [3, 77, 204, 0, 0xC0, 0x40, 0xFF, 0, 8, 8]),
+        (4, "ffe0a0", "080200", [3, 77, 204, 0, 0xE0, 0xFF, 0xA0, 2, 8, 0]),
+    ];
+    for (version, color, color2, drawn) in sparks {
+        for over_dongle in [false, true] {
+            let d = &with_older(over_dongle, version);
+            assert_eq!(rings_get(&mut *open(d)).unwrap().result["version"], version);
+            let r = switch_on(&mut *open(d), rings(Kind::Sparks)).unwrap().result;
+            assert_eq!((&r["speed"], &r["color"], &r["color2"]), (&json!(30), &json!(color), &json!(color2)));
+            assert_eq!((d.borrow().rings().unwrap(), d.borrow().effect_writes), (drawn.to_vec(), 1));
+            // What the star button shows with another record is the same, with the brightness of that one.
+            let dim = RingsWant { brightness: Percent::new(80), ..rings(Kind::Comet) };
+            switch_on(&mut *open(d), dim).unwrap();
+            d.borrow_mut().effect = 10;
+            assert_eq!(d.borrow().rings().unwrap(), drawn);
+        }
     }
 }
 
@@ -537,14 +561,14 @@ fn the_ring_light_is_switched_on_and_off_to_what_was_there() {
         d.borrow_mut().effect = 4;
         assert_eq!(
             rings_get(&mut *open(d)).unwrap().result,
-            json!({"on": false, "stored": false, "led": "Custom", "version": 3, "effects": effects})
+            json!({"on": false, "stored": false, "led": "Custom", "version": 4, "effects": effects})
         );
         let mut stock = None;
         let out = rings_set(&mut *open(d), rings(Kind::Comet), &mut stock).unwrap();
         let mut want = json!({"on": true, "shown": "comet", "stored": true, "effect": "comet", "speed": 20, "brightness": 100,
             "color": "ff6000", "color2": "000010", "led": {"Other": 7}});
         assert_eq!((&out.result, out.led, stock), (&want, Some(rings::EFFECT), Some(LedEffect::Custom)));
-        (want["version"], want["effects"]) = (json!(3), json!(effects));
+        (want["version"], want["effects"]) = (json!(4), json!(effects));
         assert_eq!(rings_get(&mut *open(d)).unwrap().result, want);
         assert_eq!(d.borrow().rings().unwrap(), [2, 51, 255, 0, 0x60, 0xFF, 0, 0, 0, 0x10]);
         // What is left out stays, but only for the same effect: the colors of the comet are no level of a battery.

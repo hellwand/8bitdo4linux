@@ -338,10 +338,11 @@ pub struct RingsWant {
 }
 
 impl RingsWant {
-    fn over(self, stored: Stored) -> Rings {
+    /// `version` is the one of the function.
+    fn over(self, stored: Stored, version: u8) -> Rings {
         let base = match stored {
             Stored::Value(Setting::Rings(r)) if r.kind == self.kind => r,
-            _ => Rings::standard(self.kind),
+            _ => Rings::standard_in(version, self.kind),
         };
         Rings {
             kind: self.kind,
@@ -400,7 +401,7 @@ fn no_update_waits(t: &mut dyn Transport, over_dongle: bool) -> Result<(), OpErr
 /// the link breaks then, nobody can ask for it any more.
 ///
 /// The effect is a write in the second chip, so with an older version it is only set if it is another one. With the star
-/// button of version 3 that is not known: the second chip hears of a press up to 3 s later, and until then only this
+/// button (since version 3) that is not known: the second chip hears of a press up to 3 s later, and until then only this
 /// command makes the controller forget it.
 pub fn rings_set(t: &mut dyn Transport, want: RingsWant, stock: &mut Option<LedEffect>) -> Result<Outcome, OpError> {
     let (over_dongle, has) = find(t, Some(&RINGS))?;
@@ -416,7 +417,7 @@ pub fn rings_set(t: &mut dyn Transport, want: RingsWant, stock: &mut Option<LedE
         });
     }
     no_update_waits(t, over_dongle).map_err(nothing_changed)?;
-    let stored = store(t, over_dongle, &RINGS, |old| Some(Setting::Rings(want.over(old))))?;
+    let stored = store(t, over_dongle, &RINGS, |old| Some(Setting::Rings(want.over(old, version))))?;
     let off = |e: OpError| OpError {
         msg: format!(
             "the ring light is stored in the controller, but it is not known whether it is switched on: {}. Try it again",

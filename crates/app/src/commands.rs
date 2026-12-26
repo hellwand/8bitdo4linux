@@ -636,12 +636,12 @@ mod tests {
         let words = "rings set comet --speed 20 --brightness 100 --color ff6000 --color2 000010";
         assert_eq!(rings_set(&comet)[1..].join(" "), words);
         let mut v = json!({"on": true, "stored": true, "effect": "comet", "speed": 20, "brightness": 100,
-            "color": "ff6000", "color2": "000010", "led": {"Other": 7}, "version": 3,
+            "color": "ff6000", "color2": "000010", "led": {"Other": 7}, "version": 4,
             "effects": ["rainbow", "comet", "a later one"]});
         let effects = vec![Kind::Rainbow, Kind::Comet];
         assert_eq!(
             parse_rings(&v),
-            Ok(RingLight { rings: Some(comet), led: LedEffect::Other(7), effects, version: 3 })
+            Ok(RingLight { rings: Some(comet), led: LedEffect::Other(7), effects, version: 4 })
         );
         // Shown as another one, the next click would overwrite it.
         v["effect"] = json!("a later one");

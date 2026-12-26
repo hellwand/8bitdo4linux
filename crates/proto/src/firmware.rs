@@ -388,7 +388,7 @@ mod tests {
     #[test]
     fn only_all_blocks_together_are_a_known_firmware() {
         let all = builds(Target::ControllerOverDongle, 110);
-        assert_eq!(all.len(), 18, "the original, every set of three functions, and the older versions");
+        assert_eq!(all.len(), 22, "the original, every set of three functions, and the older versions");
         for build in &all {
             let sums: Vec<_> = build.blocks.iter().map(|b| b.sums).collect();
             assert_eq!(recognise(Target::ControllerOnCable, 110, &sums), Some(build.has));

@@ -6,51 +6,51 @@
 //! breathe. It has 40 bytes of RAM behind the variables of 8BitDo's firmware (0x847780), which may hold anything at the
 //! start.
 
-pub(super) const CODE: [u8; 1236] = [
+pub(super) const CODE: [u8; 1268] = [
     // light:
     0xF0, 0x65, // tpush {r4,r5,r6,r7,lr}
     0xF4, 0x97, 0xD5, 0x99, // tjl 0x3B0    stock routine: the battery measurement, once per second
-    0xEB, 0x0C, // tloadr r4, state
-    0xEB, 0x08, // tloadr r0, last04
+    0xEF, 0x0C, // tloadr r4, state
+    0xEF, 0x08, // tloadr r0, last04
     0x05, 0x58, // tloadr r5, [r0, #0]
     0x21, 0x58, // tloadr r1, [r4, #0]
     0x8D, 0x02, // tcmp r5, r1
     0x28, 0xC0, // tjeq leave    this message 04 has had its frame
-    0xEC, 0x08, // tloadr r0, reported
+    0xF0, 0x08, // tloadr r0, reported
     0x00, 0x48, // tloadrb r0, [r0, #0]
     0x07, 0xA8, // tcmp r0, #7
     0x24, 0xC3, // tjcc leave    the second chip draws itself
-    0xED, 0x08, // tloadr r0, timer
+    0xF1, 0x08, // tloadr r0, timer
     0x06, 0x58, // tloadr r6, [r0, #0]
     0x70, 0xEB, // tsubs r0, r6, r5
-    0xEC, 0x09, // tloadr r1, ms8
+    0xF0, 0x09, // tloadr r1, ms8
     0x40, 0xEA, // tsubs r0, r0, r1
-    0xEC, 0x09, // tloadr r1, ms14
+    0xF0, 0x09, // tloadr r1, ms14
     0x88, 0x02, // tcmp r0, r1
     0x1C, 0xC8, // tjhi leave    only 8 to 22 ms after message 04, the next one comes after 30 ms
-    0xE4, 0x08, // tloadr r0, last17
+    0xE8, 0x08, // tloadr r0, last17
     0x00, 0x58, // tloadr r0, [r0, #0]
     0x30, 0xEA, // tsubs r0, r6, r0
-    0xEA, 0x09, // tloadr r1, ms6
+    0xEE, 0x09, // tloadr r1, ms6
     0x40, 0xEA, // tsubs r0, r0, r1
-    0xEA, 0x09, // tloadr r1, ms1
+    0xEE, 0x09, // tloadr r1, ms1
     0x88, 0x02, // tcmp r0, r1
     0x14, 0xC3, // tjcc leave    message 17 (motion, every 7.5 ms) is due: let it go first
-    0xE1, 0x08, // tloadr r0, last06
+    0xE5, 0x08, // tloadr r0, last06
     0x00, 0x58, // tloadr r0, [r0, #0]
     0x30, 0xEA, // tsubs r0, r6, r0
-    0xE8, 0x09, // tloadr r1, ms498
+    0xEC, 0x09, // tloadr r1, ms498
     0x88, 0x02, // tcmp r0, r1
     0x0E, 0xC8, // tjhi leave    the same for message 06, every 500 ms
     0x60, 0x58, // tloadr r0, [r4, #4]
     0x30, 0xEA, // tsubs r0, r6, r0
     0x0B, 0xC4, // tjmi leave    another message may still be on the wire
-    0xDF, 0x08, // tloadr r0, sender
+    0xE3, 0x08, // tloadr r0, sender
     0x00, 0x48, // tloadrb r0, [r0, #0]
     0xC0, 0xF7, // tshftls r0, r0, #31
     0x07, 0xC5, // tjpl leave    it is: a short one that came behind a long one has set the time too early
     0x25, 0x50, // tstorer r5, [r4, #0]
-    0xDC, 0x08, // tloadr r0, shown
+    0xE0, 0x08, // tloadr r0, shown
     0x01, 0x48, // tloadrb r1, [r0, #0]
     0x01, 0xA9, // tcmp r1, #1
     0x02, 0xC1, // tjne leave    on the dock: the second chip shows black
@@ -68,7 +68,7 @@ pub(super) const CODE: [u8; 1236] = [
     0xC0, 0xF6, // tshftls r0, r0, #27
     0x0A, 0xC1, // tjne check
     0xEE, 0x29, // tloadrh r6, [r5, #14]
-    0xDC, 0x08, // tloadr r0, place
+    0xE0, 0x08, // tloadr r0, place
     0x29, 0xEC, // tmovs r1, r5
     0x10, 0xA2, // tmovs r2, #16
     0x02, 0x90, 0x8E, 0x9C, // tjl 0xE99C    stock routine: read r2 bytes of flash from r0 to r1
@@ -98,7 +98,7 @@ pub(super) const CODE: [u8; 1236] = [
     0x82, 0x02, // tcmp r2, r0
     0x03, 0xC0, // tjeq stored    the record is for this effect
     0xC3, 0xF0, // tshftls r3, r0, #3    it is for another one: only its brightness counts
-    0xBC, 0x0A, // tloadr r2, looks_at
+    0xBE, 0x0A, // tloadr r2, looks_at
     0x9B, 0xE8, // tadds r3, r3, r2
     0x99, 0x49, // tloadrb r1, [r3, #6]
     // stored:
@@ -114,7 +114,7 @@ pub(super) const CODE: [u8; 1236] = [
     0xA9, 0x49, // tloadrb r1, [r5, #6]
     0x01, 0xB1, // tadds r1, #1
     0x00, 0x31, // tstorer r1, [sp, #0]
-    0x00, 0x90, 0xBA, 0x99, // tjl breathing
+    0x00, 0x90, 0xC2, 0x99, // tjl breathing
     0x07, 0x37, // tstorer r7, [sp, #28]
     // less green if there is more red: green - green * (red - green) / (2 * red)
     0x04, 0x7B, // tadd r3, sp, #16
@@ -135,48 +135,54 @@ pub(super) const CODE: [u8; 1236] = [
     0x03, 0xB3, // tadds r3, #3
     0x01, 0xBF, // tsubs r7, #1
     0xF1, 0xC1, // tjne warm
-    // buttons that are newly pressed start a wave
-    0xBD, 0x08, // tloadr r0, keys
+    // sparks: fade, and light new ones
+    0x01, 0x38, // tloadr r0, [sp, #4]
+    0x02, 0xA8, // tcmp r0, #2
+    0x23, 0xC1, // tjne battery
+    0xA6,
+    0x58, // tloadr r6, [r4, #8]    r6 = random number. It may be anything after a start, also the same each time,
+    0xB8, 0x08, // tloadr r0, timer    so the time of this frame goes into it
     0x00, 0x58, // tloadr r0, [r0, #0]
-    0xA1, 0x58, // tloadr r1, [r4, #8]
-    0xA0, 0x50, // tstorer r0, [r4, #8]
-    0x88, 0x03, // tbclrs r0, r1    r0 = new ones
-    0x1B, 0xC0, // tjeq battery
-    0x00, 0xA1, // tmovs r1, #0    r1 = 0-7: down left up right of the left ring, then of the right one
-    0xA8, 0x0F, // tloadr r7, bits_at
-    0x00, 0xA6, // tmovs r6, #0    r6 = 1: one of those was found
-    0x7B, 0x1C, // side: tloadrb r3, [r7, r1]
-    0x02, 0xEC, // tmovs r2, r0
-    0xDA, 0x00, // tshftrs r2, r3
-    0xD2, 0xF7, // tshftls r2, r2, #31
-    0x0B, 0xC0, // tjeq next_side
-    0x01, 0xA6, // tmovs r6, #1
-    0x8A, 0xF8, // tshftrs r2, r1, #2    ring
-    0x03, 0xA3, // tmovs r3, #3
-    0x0B, 0x00, // tands r3, r1
-    0x5F, 0xF0, // tshftls r7, r3, #1
-    0xDB, 0xE9, // tadds r3, r3, r7    LED 0, 3, 6 or 9
-    0xA7, 0xE8, // tadds r7, r4, r2
-    0xBB, 0x44, // tstorerb r3, [r7, #18]
-    0xBF, 0xE8, // tadds r7, r7, r2
-    0x00, 0xA3, // tmovs r3, #0
-    0xFB, 0x21, // tstorerh r3, [r7, #14]
-    0x9F, 0x0F, // tloadr r7, bits_at
-    // next_side:
-    0x01, 0xB1, // tadds r1, #1
-    0x08, 0xA9, // tcmp r1, #8
-    0xEB, 0xC1, // tjne side
-    0x00, 0xAE, // tcmp r6, #0
-    0x02, 0xC1, // tjne battery
-    0xE6, 0x21, // tstorerh r6, [r4, #14]    any other button: both rings, from the bottom
-    0x26, 0x22, // tstorerh r6, [r4, #16]
-    0x66, 0x22, // tstorerh r6, [r4, #18]
+    0x36, 0xE8, // tadds r6, r6, r0
+    0x02, 0x3F, // tloadr r7, [sp, #8]
+    0x08, 0xB7, // tadds r7, #8
+    0xBF, 0xF1, // tshftls r7, r7, #6    r7 = chance of a dark one to be lit in this frame, of 65536: 1/128 to 1/4
+    0x0E, 0xA3, // tmovs r3, #14
+    0xE2, 0xE8, // one: tadds r2, r4, r3
+    0x50, 0x48, // tloadrb r0, [r2, #1]
+    0x81, 0xF0, // tshftls r1, r0, #2
+    0x40, 0xE8, // tadds r0, r0, r1
+    0xC0, 0xF8, // tshftrs r0, r0, #3    five eighths of the last frame: 255 159 99 61 38 23
+    0x10, 0xA8, // tcmp r0, #16
+    0x0F, 0xC2, // tjcs keep
+    0xA8,
+    0x09, // tloadr r1, factor    * (4n + 1) + an odd number goes through all 2^32 numbers, so it cannot get stuck
+    0x4E, 0x03, // tmuls r6, r1
+    0xFF, 0xB6, // tadds r6, #255
+    0x31, 0xFC, // tshftrs r1, r6, #16    the upper half is the better one
+    0x00, 0xA0, // tmovs r0, #0
+    0xB9, 0x02, // tcmp r1, r7
+    0x08, 0xC2, // tjcs keep
+    0xA4, 0x09, // tloadr r1, factor
+    0x4E, 0x03, // tmuls r6, r1
+    0xFF, 0xB6, // tadds r6, #255
+    0x31, 0xFC, // tshftrs r1, r6, #16
+    0x30, 0xA0, // tmovs r0, #48
+    0x41, 0x03, // tmuls r1, r0
+    0x09, 0xFC, // tshftrs r1, r1, #16    0-47, all as likely
+    0x11, 0x40, // tstorerb r1, [r2, #0]
+    0xFF, 0xA0, // tmovs r0, #255
+    0x50, 0x40, // keep: tstorerb r0, [r2, #1]
+    0x02, 0xB3, // tadds r3, #2
+    0x14, 0xAB, // tcmp r3, #20
+    0xE4, 0xC1, // tjne one
+    0xA6, 0x50, // tstorer r6, [r4, #8]
     // battery:    how much of a ring is lit, 256 per LED: percent * 31, 100 is more than 12 LEDs
-    0xAD, 0x08, // tloadr r0, percent
+    0xAE, 0x08, // tloadr r0, percent
     0x00, 0x48, // tloadrb r0, [r0, #0]
     0x41, 0xF1, // tshftls r1, r0, #5
     0x09, 0xEA, // tsubs r1, r1, r0
-    0xAC, 0x08, // tloadr r0, usb_power
+    0xAD, 0x08, // tloadr r0, usb_power
     0x00, 0x48, // tloadrb r0, [r0, #0]
     0x80, 0xF7, // tshftls r0, r0, #30
     0x02, 0xC5, // tjpl no_cable
@@ -185,7 +191,7 @@ pub(super) const CODE: [u8; 1236] = [
     0x09, 0xE8, // tadds r1, r1, r0    on the cable it runs up to 4 LEDs ahead, again and again
     // no_cable:
     0x06, 0x31, // tstorer r1, [sp, #24]
-    0xA9, 0x0D, // tloadr r5, buffer    r5 = place for the next LED, r6 = its number
+    0xAA, 0x0D, // tloadr r5, buffer    r5 = place for the next LED, r6 = its number
     0x00, 0xA6, // tmovs r6, #0
     // led:    r7 = LED within its ring, r2 = ring
     0x37, 0xEC, // tmovs r7, r6
@@ -204,12 +210,12 @@ pub(super) const CODE: [u8; 1236] = [
     0x01, 0xC0, // tjeq level
     0x41, 0x80, // tj sticks
     // to_sparks:
-    0x9B, 0x80, // tj sparks
+    0xA2, 0x80, // tj sparks
     // level:    battery: r0 = level 0-255 between second and first colour
     0x06, 0x38, // tloadr r0, [sp, #24]
     0x39, 0xF2, // tshftls r1, r7, #8
     0x40, 0xEA, // tsubs r0, r0, r1
-    0xAB, 0x80, // tj limit
+    0xB7, 0x80, // tj limit
     // rainbow:    the colour goes around once per ring and moves
     0x55, 0xA0, // tmovs r0, #85
     0x78, 0x03, // tmuls r0, r7
@@ -235,7 +241,7 @@ pub(super) const CODE: [u8; 1236] = [
     0x03, 0xAB, // tcmp r3, #3
     0xF0, 0xC1, // tjne hue
     0xFF, 0xA0, // tmovs r0, #255
-    0x98, 0x80, // tj paint
+    0xA4, 0x80, // tj paint
     // comet:    one figure of eight: left ring from its right side clockwise, right ring from its left
     0x00, 0xAA, // tcmp r2, #0    side the other way. Both go down in the middle, as the two lines of an 8 do
     0x03, 0xC1, // tjne right_way
@@ -268,17 +274,17 @@ pub(super) const CODE: [u8; 1236] = [
     0x00, 0xFA, // tshftrs r0, r0, #8
     0xFF, 0xA1, // tmovs r1, #255
     0x08, 0xEA, // tsubs r0, r1, r0
-    0x5D, 0xC4, // tjmi dark
+    0x64, 0xC4, // tjmi dark
     0x40, 0x03, // tmuls r0, r0
     0x00, 0xFA, // tshftrs r0, r0, #8
-    0x76, 0x80, // tj paint
+    0x82, 0x80, // tj paint
     0x08, 0xEC, // front: tmovs r0, r1
-    0x74, 0x80, // tj paint
+    0x80, 0x80, // tj paint
     // Like the stock effect 2, but each ring shows only its own side: the stick if it is moved, else the trigger if it is pressed,
     // else D-pad or A B X Y and the click of the stick. First colour on the second one. The values come from the second chip, so
     // settings of a profile (swapped or inverted sticks) change nothing here.
     // sticks:
-    0x6E,
+    0x6F,
     0x0B, // tloadr r3, stick_at    two bytes per axis, the upper one: x 255 = left, y 255 = down, 127 = middle
     0x90, 0xF0, // tshftls r0, r2, #2
     0x1B, 0xE8, // tadds r3, r3, r0
@@ -304,7 +310,7 @@ pub(super) const CODE: [u8; 1236] = [
     0x16, 0xC3, // tjcc trigger
     0x80, 0xF1, // tshftls r0, r0, #6
     0x40, 0x02, // tnegs r0, r0
-    0x62, 0x0B, // tloadr r3, stick_at
+    0x63, 0x0B, // tloadr r3, stick_at
     0x92, 0xF0, // tshftls r2, r2, #2
     0x9B, 0xE8, // tadds r3, r3, r2
     0x5F, 0x0A, // tloadr r2, sines_at
@@ -325,16 +331,23 @@ pub(super) const CODE: [u8; 1236] = [
     0x40,
     0xE8, // tadds r0, r0, r1    64 * way * (2 * cos - 1): all of it towards the stick, nothing 60 degrees beside
     0x40, 0xE1, // tasrs r0, r0, #5
-    0x41, 0x80, // tj limit
+    0x4D, 0x80, // tj limit
     // trigger:
-    0x66, 0x0B, // tloadr r3, keys
+    0x68, 0x0B, // tloadr r3, keys
     0x1B, 0x58, // tloadr r3, [r3, #0]
     0x18, 0xEC, // tmovs r0, r3
     0xC0, 0xFC, // tshftrs r0, r0, #19    LT, RT as a switch: pressed all the way
     0xD0, 0x00, // tshftrs r0, r2
     0xC0, 0xF7, // tshftls r0, r0, #31
-    0x05, 0xC1, // tjne all_the_way
-    0x54, 0x08, // tloadr r0, stick_at
+    0x0C, 0xC1, // tjne all_the_way
+    0x09, 0xA1, // tmovs r1, #9
+    0x51, 0x03, // tmuls r1, r2
+    0x52, 0x08, // tloadr r0, left_mark
+    0x40, 0xEA, // tsubs r0, r0, r1
+    0x00, 0x48, // tloadrb r0, [r0, #0]
+    0x01, 0xA8, // tcmp r0, #1
+    0x0E, 0xC0, // tjeq side_keys    the game does not see it either
+    0x52, 0x08, // tloadr r0, stick_at
     0x80, 0xE8, // tadds r0, r0, r2
     0x00, 0x4A, // tloadrb r0, [r0, #8]
     0x0B, 0xA8, // tcmp r0, #11
@@ -350,7 +363,7 @@ pub(super) const CODE: [u8; 1236] = [
     0x39, 0xF2, // tshftls r1, r7, #8
     0xC9, 0xEB, // tsubs r1, r1, r7
     0x40, 0xEA, // tsubs r0, r0, r1
-    0x2B, 0x80, // tj limit
+    0x30, 0x80, // tj limit
     // side_keys:    r3 = buttons. Each of the four has three LEDs
     0x01, 0xB7, // tadds r7, #1
     0x0B, 0xA0, // tmovs r0, #11
@@ -366,38 +379,43 @@ pub(super) const CODE: [u8; 1236] = [
     0x00, 0xA1, // tmovs r1, #0
     0x92, 0xF0, // click: tshftls r2, r2, #2
     0xBF, 0xE8, // tadds r7, r7, r2
-    0x43, 0x08, // tloadr r0, bits_at
+    0x3F, 0x08, // tloadr r0, bits_at
     0xC0, 0x1D, // tloadrb r0, [r0, r7]
     0xC3, 0x00, // tshftrs r3, r0
     0x19, 0x03, // tors r1, r3
     0xC9, 0xF7, // tshftls r1, r1, #31
     0x01, 0xC0, // tjeq dark
     0xFF, 0xA0, // tmovs r0, #255
-    0x1B, 0x80, // tj paint
+    0x20, 0x80, // tj paint
     0x00, 0xA0, // dark: tmovs r0, #0
-    0x19, 0x80, // tj paint
-    // sparks:    a wave from the button's side around the ring, weaker on its way
-    0xA3, 0xE8, // tadds r3, r4, r2
-    0x98, 0x4C, // tloadrb r0, [r3, #18]
-    0x9B, 0xE8, // tadds r3, r3, r2
-    0xDB, 0x29, // tloadrh r3, [r3, #14]    r3 = how far it is
-    0xC0, 0xEB, // tsubs r0, r0, r7
-    0x00, 0xC5, // tjpl way
-    0x40, 0x02, // tnegs r0, r0
-    0x06, 0xA8, // way: tcmp r0, #6
-    0x01, 0xC9, // tjls short_way
-    0x0C, 0xA1, // tmovs r1, #12
-    0x08, 0xEA, // tsubs r0, r1, r0
-    // short_way:
-    0x40, 0xF1, // tshftls r0, r0, #5
-    0xC0, 0xEA, // tsubs r0, r0, r3
-    0x00, 0xC5, // tjpl off
-    0x40, 0x02, // tnegs r0, r0
-    0x80, 0xF0, // off: tshftls r0, r0, #2
-    0x5B, 0xF8, // tshftrs r3, r3, #1
-    0xC0, 0xE8, // tadds r0, r0, r3
-    0xFF, 0xA1, // tmovs r1, #255
-    0x08, 0xEA, // tsubs r0, r1, r0
+    0x1E, 0x80, // tj paint
+    // sparks:    the brightest of the three that is on this LED
+    0x31, 0xEC, // tmovs r1, r6
+    0x17, 0xB1, // tadds r1, #23    r1 = a pair that begins one LED before this one
+    0x00, 0xAF, // tcmp r7, #0
+    0x00, 0xC1, // tjne within
+    0x0C, 0xB1, // tadds r1, #12    before the first one of a ring is its last one
+    0x37, 0xEC, // within: tmovs r7, r6
+    0x18, 0xB7, // tadds r7, #24    r7 = a pair that begins here
+    0x00, 0xA0, // tmovs r0, #0
+    0x0E, 0xA3, // tmovs r3, #14
+    0xE2, 0x1C, // each: tloadrb r2, [r4, r3]
+    0xB2, 0x02, // tcmp r2, r6
+    0x03, 0xC0, // tjeq here
+    0xBA, 0x02, // tcmp r2, r7
+    0x01, 0xC0, // tjeq here
+    0x8A, 0x02, // tcmp r2, r1
+    0x04, 0xC1, // tjne not_here
+    0xE2, 0xE8, // here: tadds r2, r4, r3
+    0x52, 0x48, // tloadrb r2, [r2, #1]
+    0x82, 0x02, // tcmp r2, r0
+    0x00, 0xC9, // tjls not_here
+    0x10, 0xEC, // tmovs r0, r2
+    // not_here:
+    0x02, 0xB3, // tadds r3, #2
+    0x14, 0xAB, // tcmp r3, #20
+    0xF0, 0xC1, // tjne each
+    0x05, 0x80, // tj paint
     0x00, 0xA8, // limit: tcmp r0, #0
     0x00, 0xCA, // tjge not_dark
     0x00, 0xA0, // tmovs r0, #0
@@ -435,28 +453,15 @@ pub(super) const CODE: [u8; 1236] = [
     0x01, 0xB6, // tadds r6, #1
     0x18, 0xAE, // tcmp r6, #24
     0x00, 0xC2, // tjcs drawn
-    0x1D, 0x87, // tj led
+    0x11, 0x87, // tj led
     // drawn:
-    // Move the waves
-    0x0E, 0xA3, // tmovs r3, #14
-    0xE0, 0x1A, // wave: tloadrh r0, [r4, r3]
-    0x41, 0xFA, // tshftrs r1, r0, #9
-    0x04, 0xC1, // tjne over    past the far side: stays there, dark
-    0x02, 0x39, // tloadr r1, [sp, #8]
-    0x49, 0xF8, // tshftrs r1, r1, #1
-    0x40, 0xE8, // tadds r0, r0, r1
-    0x08, 0xB0, // tadds r0, #8
-    0xE0, 0x12, // tstorerh r0, [r4, r3]
-    0x02, 0xB3, // over: tadds r3, #2
-    0x12, 0xAB, // tcmp r3, #18
-    0xF4, 0xC1, // tjne wave
     0x08, 0x60, // tadd sp, #32
     // Send it: 0x846D88 is the stock send buffer, length first
-    0x30, 0x08, // tloadr r0, buffer
+    0x32, 0x08, // tloadr r0, buffer
     0x08, 0xB8, // tsubs r0, #8
     0x4E, 0xA1, // tmovs r1, #78
     0x01, 0x50, // tstorer r1, [r0, #0]
-    0x2F, 0x09, // tloadr r1, head
+    0x31, 0x09, // tloadr r1, head
     0x41, 0x50, // tstorer r1, [r0, #4]    AA 05 48 00
     0x4D, 0xA1, // tmovs r1, #77    sum of 05 48 00
     0x02, 0xEC, // tmovs r2, r0
@@ -467,12 +472,12 @@ pub(super) const CODE: [u8; 1236] = [
     0xAA, 0x02, // tcmp r2, r5
     0xFA, 0xC1, // tjne sum
     0x29, 0x20, // tstorerh r1, [r5, #0]
-    0x1F, 0x09, // tloadr r1, timer
+    0x20, 0x09, // tloadr r1, timer
     0x09, 0x58, // tloadr r1, [r1, #0]
-    0x2A, 0x0A, // tloadr r2, on_wire
+    0x2B, 0x0A, // tloadr r2, on_wire
     0x89, 0xE8, // tadds r1, r1, r2
     0x61, 0x50, // tstorer r1, [r4, #4]
-    0x03, 0x90, 0x12, 0x9D, // tjl 0xFD84    stock routine: start the sender with this buffer
+    0x03, 0x90, 0x0D, 0x9D, // tjl 0xFD84    stock routine: start the sender with this buffer
     0xF0, 0x6D, // tpop {r4,r5,r6,r7,pc}
     0x08, 0x07, 0x09, 0x06, 0x0D, 0x04, 0x05,
     0x0C, // bits: 8, 7, 9, 6, 13, 4, 5, 12    down left up right, then A X Y B as the stock effect 2 has them
@@ -480,15 +485,18 @@ pub(super) const CODE: [u8; 1236] = [
     0x7E, // sines: 81, 109, 126, 126, 109, 81, 47, 19, 2, 2, 19, 47, 81, 109, 126    64 + 64 * sine of 15, 45, 75 ... degrees
     // What an effect looks like when the star button leads to it and the record is for another one: its colours can be black or make no
     // sense here. First and second colour (G R B), speed, 0. The same values as Rings::standard in 8bitdo4linux: 10, 20, 30, 15, 15 %.
-    0x00, 0x00, 0x00, // .align 4
+    0x00, // .align 4
     0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x1A, 0x00, // looks: 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 26, 0    rainbow
     0x60, 0xFF, 0x00, 0x00, 0x00, 0x10, 0x33, 0x00, // 0x60, 0xFF, 0x00, 0x00, 0x00, 0x10, 51, 0    comet
-    0xC0, 0x40, 0xFF, 0x00, 0x08, 0x08, 0x4D, 0x00, // 0xC0, 0x40, 0xFF, 0x00, 0x08, 0x08, 77, 0    sparks
+    0xE0, 0xFF, 0xA0, 0x02, 0x08, 0x00, 0x4D, 0x00, // 0xE0, 0xFF, 0xA0, 0x02, 0x08, 0x00, 77, 0    sparks
     0xFF, 0x00, 0x20, 0x00, 0x18, 0x00, 0x26, 0x00, // 0xFF, 0x00, 0x20, 0x00, 0x18, 0x00, 38, 0    battery
     0xC0, 0x40, 0xFF, 0x00, 0x00, 0x10, 0x26, 0x00, // 0xC0, 0x40, 0xFF, 0x00, 0x00, 0x10, 38, 0    sticks
-    0x7C, 0xC3, 0x00, 0x00, // looks_at: looks
-    0x62, 0xC3, 0x00, 0x00, // bits_at: bits
-    0x6A, 0xC3, 0x00, 0x00, // sines_at: sines
+    0x84, 0xC3, 0x00, 0x00, // looks_at: looks
+    0x6C, 0xC3, 0x00, 0x00, // bits_at: bits
+    0x74, 0xC3, 0x00, 0x00, // sines_at: sines
+    0xDC, 0x5F, 0x84,
+    0x00, // left_mark: 0x845FDC    1: the left trigger does not count below 78. 9 bytes before it the same for the right one
+    0x0D, 0x66, 0x19, 0x00, // factor: 1664525
     0x38, 0x6D, 0x84,
     0x00, // stick_at: 0x846D38    as the second chip sent them: left x y, right x y, 2 bytes each, then LT, RT, a byte each
     0x80, 0x77, 0x84, 0x00, // state: 0x847780
@@ -549,21 +557,30 @@ pub(super) const CODE: [u8; 1236] = [
     // breathing:
     0x01, 0xA7, // tmovs r7, #1
     0x3F, 0xF2, // tshftls r7, r7, #8    r7 = 256: all of the light
-    0x1E, 0x0A, // tloadr r2, started
+    0x21, 0x0A, // tloadr r2, started
     0x10, 0x48, // tloadrb r0, [r2, #0]
     0x00, 0xA8, // tcmp r0, #0
-    0x31, 0xC0, // tjeq input    after a start (the count is random), a press of star, command 40
-    0x1D, 0x08, // tloadr r0, all_keys
+    0x38, 0xC0, // tjeq input    after a start (the count is random), a press of star, command 40
+    0x20, 0x08, // tloadr r0, all_keys
     0x00, 0x58, // tloadr r0, [r0, #0]
     0x00, 0xA8, // tcmp r0, #0
-    0x2D, 0xC1, // tjne input
-    0x1C, 0x0B, // tloadr r3, all_sticks
+    0x34, 0xC1, // tjne input
+    0x1F, 0x0B, // tloadr r3, all_sticks
+    0x20, 0x09, // tloadr r1, right_mark
+    0x48, 0x4A, // tloadrb r0, [r1, #9]
+    0x01, 0xA8, // tcmp r0, #1
+    0x02, 0xC0, // tjeq no_left    the game does not see it either
     0x18, 0x4A, // tloadrb r0, [r3, #8]
     0x0B, 0xA8, // tcmp r0, #11
-    0x29, 0xC2, // tjcs input
+    0x2C, 0xC2, // tjcs input
+    // no_left:
+    0x08, 0x48, // tloadrb r0, [r1, #0]
+    0x01, 0xA8, // tcmp r0, #1
+    0x02, 0xC0, // tjeq no_right
     0x58, 0x4A, // tloadrb r0, [r3, #9]
     0x0B, 0xA8, // tcmp r0, #11
     0x26, 0xC2, // tjcs input
+    // no_right:
     0x07, 0xA1, // tmovs r1, #7
     0x58,
     0x1C, // axis: tloadrb r0, [r3, r1]    both sticks: 13 of 127 to each side are rest, as in the second chip
@@ -610,11 +627,11 @@ pub(super) const CODE: [u8; 1236] = [
     // counted:
     0xE3, 0x24, // tstorerh r3, [r4, #38]
     0x70, 0x07, // tjex lr
-    0x00, 0x00, // .align 4
     0xAC, 0x26, 0x00, 0x00, // five_minutes: 9900    frames, one every 30 ms. The number of the stock effects
     0x7F, 0x77, 0x84, 0x00, // started: 0x84777F    0 after a start
     0xE8, 0x5F, 0x84, 0x00, // all_keys: 0x845FE8    as keys
     0x38, 0x6D, 0x84, 0x00, // all_sticks: 0x846D38    as stick_at
+    0xD3, 0x5F, 0x84, 0x00, // right_mark: 0x845FD3    see left_mark
 ];
 
 /// The star button.
