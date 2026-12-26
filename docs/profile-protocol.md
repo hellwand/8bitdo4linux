@@ -160,9 +160,9 @@ dongle and, over the dongle, a controller [V]. We use channel 5 only: the dongle
 
 For `firmware install --with`. `build` puts in `switch-off` in version 1, `home-led` in version 2 and `rings` in version 4.
 All three were installed on one controller. `switch-off` and `home-led` work with the cable and over Bluetooth [V],
-`switch-off` over 2.4 GHz too [V]; of `home-led` only version 1 was tried there. Version 4 of `rings` was not tried on a
-controller yet, only in emulators. Version 1 works with the cable and over 2.4 GHz, version 2 with the cable and over
-Bluetooth, version 3 with the cable: the star button through all effects, and the breathing with rainbow and comet [V].
+`switch-off` over 2.4 GHz too [V]; of `home-led` only version 1 was tried there. Version 1 of `rings`
+works with the cable and over 2.4 GHz, version 2 with the cable and over Bluetooth, version 3 and 4 with the cable: the
+star button through all effects (version 3), the breathing, and the flashes of `sparks` (version 4) [V].
 The breathing over Bluetooth and 2.4 GHz was not tried. A function is a `Module`: the places in the running image of
 controller 1.10 that it changes, and its entry in the directory. `build` is one function without I/O: 8BitDo's file,
 known by its SHA-256, and a set of modules give a new file, always the same, whose SHA-256 has to be the known one of

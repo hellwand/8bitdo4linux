@@ -188,7 +188,7 @@ from any connection, closing the connection that sent `install`, and stopping th
 
 With `--with` the daemon puts changes of this project into 8BitDo's file and installs the result like any other. It
 installs `switch-off` in version 1, `home-led` in version 2 and `rings` in version 4. What was tried on a controller:
-[profile-protocol.md](profile-protocol.md), "Extra functions"; version 4 of `rings` was not tried yet. All combinations
+[profile-protocol.md](profile-protocol.md), "Extra functions". All combinations
 are possible, in any order. The daemon takes only 8BitDo's own file of controller 1.10, never a finished image, and the
 result has to have the known checksums of that combination. `bad_args` for an unknown function.
 

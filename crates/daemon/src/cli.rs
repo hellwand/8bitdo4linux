@@ -286,10 +286,9 @@ pub enum FirmwareCmd {
     /// lights around the sticks (`settings rings set comet`). What you do not name is taken out. Only for the
     /// controller, with 8BitDo's 1.10 as the file and 1.10 already installed. The result is not 8BitDo's firmware any
     /// more. All three were installed on one controller. `switch-off` and `home-led` work with the cable and over
-    /// Bluetooth, and `switch-off` over 2.4 GHz too; of `home-led` only the older version 1 was tried there. Version 4 of
-    /// `rings`, which this installs, was not tried on a controller yet, only version 1 to 3. With version 3 and the cable,
-    /// the star button went through all effects, and the breathing after 5 minutes worked with rainbow and comet. The
-    /// breathing over Bluetooth and 2.4 GHz was not tried. If the controller does not start with it, the way back is
+    /// Bluetooth, and `switch-off` over 2.4 GHz too; of `home-led` only the older version 1 was tried there. `rings`
+    /// works with the cable; over Bluetooth and 2.4 GHz only older versions of it were tried, and the breathing after 5
+    /// minutes not at all there. If the controller does not start with it, the way back is
     /// `firmware recover`, which was not tried on a controller yet. To get a new version in place of an older one, install
     /// it in the same way. To take all out, install the same file without --with.
     Install {

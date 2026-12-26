@@ -8,8 +8,8 @@
 //! the checksums of all blocks. All three were installed on one controller. [`SWITCH_OFF`] and [`HOME_LED`] work with
 //! the cable and over Bluetooth **[V]**. Over 2.4 GHz the switch-off time works too **[V]**; of [`HOME_LED`] only version 1
 //! was tried there. Of [`RINGS`] version 1 works with the cable and over 2.4 GHz, version 2 with the cable and over Bluetooth,
-//! and version 3 with the cable: the star button through all effects, and the breathing with rainbow and comet **[V]**.
-//! The breathing over Bluetooth and 2.4 GHz was not tried. Version 4 only ran in emulators.
+//! and version 3 and 4 with the cable: the star button through all effects (version 3), the breathing, and the flashes of
+//! sparks (version 4) **[V]**. The breathing over Bluetooth and 2.4 GHz was not tried.
 
 use crate::firmware::{BANK, Target};
 
@@ -21,9 +21,8 @@ mod rings;
 /// The only version that they fit into: every place in it is another one in 1.09.
 pub const VERSION: u16 = 110;
 
-const RINGS_TRIED: &str = "Version 4 of the ring light was not tried on a controller yet. Versions 1 to 3 were installed on \
-                           one controller. With version 3 and the cable, the star button went through all effects, and the \
-                           breathing worked with rainbow and comet. The breathing over Bluetooth and 2.4 GHz was not tried.";
+const RINGS_TRIED: &str = "The ring light was installed on one controller and works with the cable. Over Bluetooth only an \
+                           older version of it was tried, and its breathing over Bluetooth and 2.4 GHz not at all.";
 
 /// How far a set of functions was tried.
 pub fn tried(set: &[&Module]) -> String {
@@ -707,8 +706,8 @@ mod tests {
             let (_, only) = text.split_once("Over 2.4 GHz only version 1 of these was tried").expect(&text);
             assert!(functions.iter().all(|m| only.contains(m.title) == m.has_older()), "{text}");
             let rings = functions.contains(&&RINGS);
-            assert_eq!(text.contains("Version 4 of the ring light was not tried on a controller yet"), rings, "{text}");
-            assert_eq!(text.contains("breathing over Bluetooth and 2.4 GHz was not tried"), rings, "{text}");
+            assert_eq!(text.contains("Over Bluetooth only an older version of it was tried"), rings, "{text}");
+            assert_eq!(text.contains("breathing over Bluetooth and 2.4 GHz not at all"), rings, "{text}");
             assert_eq!(text.contains("The other functions work"), rings && functions.len() > 1, "{text}");
         }
         assert!(

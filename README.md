@@ -215,10 +215,9 @@ project in it. Install it only if you accept that risk: if the controller does n
 ["Repairing a controller"](#repairing-a-controller), and that was not tried on a controller yet.
 
 All three were installed on one controller. `switch-off` and `home-led` work with the cable and over Bluetooth, and
-`switch-off` over 2.4 GHz too; of `home-led` only the older version 1 was tried there. **Version 4 of `rings`, the one that
-is installed now, was not tried on a controller yet**, only the older ones: version 1 with the cable and over 2.4 GHz,
-version 2 with the cable and over Bluetooth, and version 3 with the cable. There the star button went through all effects,
-and the breathing described below worked with rainbow and comet. The breathing over Bluetooth and 2.4 GHz was not tried.
+`switch-off` over 2.4 GHz too; of `home-led` only the older version 1 was tried there. `rings` works with the
+cable. Over Bluetooth and 2.4 GHz only older versions of it were tried, and the breathing described below not at all
+there.
 
 | `--with` | version | what it adds |
 |---|---|---|
