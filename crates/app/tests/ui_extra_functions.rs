@@ -140,7 +140,7 @@ fn an_extra_function_goes_in_and_out_and_nothing_is_kept_quiet() {
     let now = t.0.request(vec!["firmware".into(), "compare".into()])["controller"].clone();
     assert!(now["functions"][0] == "home-led" && now["older"][0].is_null(), "{now}");
     t.compare();
-    assert!(!t.step().unwrap().1 && !t.0.shows("older version"));
+    assert!(!t.step().unwrap().1 && !t.0.shows("(older version)"));
     t.mock(&["firmware", "original"]);
     find_in::<gtk::Button>(compare.upcast_ref(), |_| true).unwrap().emit_clicked();
     pump(2000);

@@ -11,14 +11,16 @@ use app::{App, find_in, pump};
 use serde_json::{Value, json};
 
 const LED: &str = "Lighting effect for all profiles";
-const EFFECT: &str = "Extra effect";
+/// The group of the ring light has the name of the chosen effect.
+const RINGS: [&str; 6] = ["Rainbow", "Comet", "Sparks", "Battery", "Sticks", "Ring light"];
 
 fn ask(app: &App, line: &str) -> Value {
     app.request(line.split(' ').map(str::to_owned).collect())
 }
 
 fn group(app: &App, title: &str) -> adw::PreferencesGroup {
-    app.find::<adw::PreferencesGroup>(|g| g.title() == title).unwrap_or_else(|| panic!("no group {title}"))
+    let is = |t: &str| t == title || title == "Ring light" && RINGS.contains(&t);
+    app.find::<adw::PreferencesGroup>(|g| is(&g.title())).unwrap_or_else(|| panic!("no group {title}"))
 }
 
 fn shows(app: &App, title: &str, text: &str) -> bool {
@@ -45,7 +47,7 @@ fn open(app: &App) {
 /// The controller shows the ring light, and the whole page says so.
 fn is_on(app: &App) -> bool {
     ask(app, "settings rings get")["on"] == true
-        && app.chosen(LED) == "Ring light"
+        && RINGS[..5].contains(&app.chosen(LED).as_str())
         && shows(app, "Ring light", "The controller shows this effect")
         && app.shows("The controller shows the ring light")
 }
@@ -81,6 +83,7 @@ fn the_later_choice_of_a_light_counts_and_is_shown() {
     let brightness = app.find::<gtk::Scale>(|s| s.adjustment().upper() == 255.0).expect("brightness");
     brightness.set_value(if brightness.value() > 100.0 { 40.0 } else { 200.0 });
     let before = app.stored(1);
+    app.choose(LED, "Comet");
     press(&app, "Ring light", "Switch On");
     pump(7000);
     assert!(is_on(&app), "the older choice was written after it");
@@ -92,31 +95,78 @@ fn the_later_choice_of_a_light_counts_and_is_shown() {
     pump(2000);
     assert!(is_on(&app));
 
-    // Revert after a failed choice shows the effect from before it.
-    press(&app, "Ring light", "Switch Off");
+    // An effect of 8BitDo's is the later choice, also while the ring light is on.
+    app.choose(LED, "Fire Ring");
     pump(1500);
-    assert_eq!(app.chosen(LED), "Fire Ring");
+    assert_eq!(
+        (ask(&app, "settings led get")["effect"].clone(), app.chosen(LED)),
+        (json!("Hotwheel"), "Fire Ring".into())
+    );
+
+    // Back to the ring light while one of 8BitDo's is being written: that write cannot be stopped, but the choice after it
+    // must not get lost.
+    app.choose(LED, "Comet");
+    press(&app, "Ring light", "Switch On");
+    pump(3000);
+    assert!(is_on(&app));
+    ask(&app, "mock delay 3000");
+    app.choose(LED, "Fire Ring");
+    pump(2500);
+    app.choose(LED, "Comet");
+    pump(6000);
+    assert_eq!((ask(&app, "settings led get")["effect"].clone(), app.chosen(LED)), (json!("Hotwheel"), "Comet".into()));
+    assert!(shows(&app, "Ring light", "Not on the controller yet"));
+    press(&app, "Ring light", "Switch On");
+    pump(3000);
+    assert!(is_on(&app));
+    // It was no choice that stays: the page follows the star button again.
+    ask(&app, "mock effect 10");
+    pump(2500);
+    assert_eq!(app.chosen(LED), "Sparks");
+    ask(&app, "mock effect 7");
+    pump(2500);
+
+    // Saved with the ring light on all the time, after a failed choice: that one is over too.
+    fail(&app, "Dynamic");
+    app.choose(LED, "Comet");
+    slider(&app, "Ring light", "Speed").set_value(66.0);
+    press(&app, "Ring light", "Save");
+    pump(3000);
+    assert!(is_on(&app) && !has_revert(&app) && !app.shows("Not saved"));
+    app.choose(LED, "Fire Ring");
+    pump(1500);
 
     // Switched on after a failed choice: that is over, and nothing is left to be taken back.
     fail(&app, "Dynamic");
     assert!(has_revert(&app));
+    app.choose(LED, "Comet");
     press(&app, "Ring light", "Switch On");
     pump(3000);
     assert!(is_on(&app) && !has_revert(&app) && !app.shows("Not saved"));
     // The same if the one from before was chosen again after the failure.
-    press(&app, "Ring light", "Switch Off");
+    app.choose(LED, "Fire Ring");
     pump(1500);
     fail(&app, "Dynamic");
     app.choose(LED, "Fire Ring");
+    app.choose(LED, "Comet");
     press(&app, "Ring light", "Switch On");
     pump(3000);
     assert!(is_on(&app) && !has_revert(&app));
 
-    // Switched off after one: Revert must not switch it on again.
-    fail(&app, "Dynamic");
-    press(&app, "Ring light", "Switch Off");
+    // A failed choice, and then an effect of the ring light that is only chosen: Revert takes the failed one back, and
+    // neither it nor Apply writes one of 8BitDo's in place of the other.
+    app.choose(LED, "Fire Ring");
     pump(1500);
-    app.click("Revert");
+    for button in ["Revert", "Apply"] {
+        fail(&app, "Dynamic");
+        app.choose(LED, "Sparks");
+        app.click(button);
+        pump(1500);
+        assert_eq!((ask(&app, "settings led get")["effect"].clone(), has_revert(&app)), (json!("Hotwheel"), false));
+        assert!(app.chosen(LED) == "Sparks" && shows(&app, "Ring light", "Not on the controller yet"), "{button}");
+    }
+    app.choose(LED, "Fire Ring");
+    pump(1500);
     assert_eq!(
         (ask(&app, "settings led get")["effect"].clone(), app.chosen(LED)),
         (json!("Hotwheel"), "Fire Ring".into())
@@ -128,25 +178,25 @@ fn the_later_choice_of_a_light_counts_and_is_shown() {
     ask(&app, "settings rings set sparks --brightness 10");
     ask(&app, "settings home-led set 20");
     pump(4000);
-    assert!(is_on(&app) && app.chosen(EFFECT) == "Sparks");
+    assert!(is_on(&app) && app.chosen(LED) == "Sparks");
     assert_eq!(slider(&app, "Ring light", "Brightness").value(), 10.0);
     assert_eq!(slider(&app, "Home LED", "Brightness").value(), 20.0);
 
     // Another effect is only looked at; what was set before is still there, and not saved.
-    app.choose(EFFECT, "Comet");
+    app.choose(LED, "Comet");
     slider(&app, "Ring light", "Speed").set_value(77.0);
-    app.choose(EFFECT, "Sparks");
+    app.choose(LED, "Sparks");
     assert!(shows(&app, "Ring light", "The controller shows this effect"));
-    app.choose(EFFECT, "Comet");
+    app.choose(LED, "Comet");
     assert_eq!(slider(&app, "Ring light", "Speed").value(), 77.0);
-    assert!(shows(&app, "Ring light", "Not saved yet"));
+    assert!(shows(&app, "Ring light", "Not on the controller yet"));
     // Once it is saved, the controller has the last word again.
     press(&app, "Ring light", "Save");
     pump(2000);
     ask(&app, "settings rings set comet --speed 5");
     pump(4000);
-    app.choose(EFFECT, "Sparks");
-    app.choose(EFFECT, "Comet");
+    app.choose(LED, "Sparks");
+    app.choose(LED, "Comet");
     assert_eq!(slider(&app, "Ring light", "Speed").value(), 5.0);
 
     // The time was set on Maintenance since it was read here: while it is read again the question has to come.

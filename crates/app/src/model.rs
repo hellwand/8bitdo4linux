@@ -549,11 +549,11 @@ pub const LED_CHOICES: &[(LedEffect, &str, &str)] = &[
     (LedEffect::Off, "Off", "No lighting."),
 ];
 
-/// Title and hint for effects that are not offered here: those of the extra function "ring light", and any that we do not
-/// know.
+/// Title and hint for effects that are not offered: one of the extra function "ring light" while it is not known which one,
+/// and any that we do not know.
 pub const RING_LIGHT: (&str, &str) = ("Ring light", "Any other effect switches it off.");
-/// The hint if the controller cannot show it.
-pub const RING_LIGHT_DARK: &str = "The lights are dark now.";
+/// The same if the controller cannot show it.
+pub const RING_LIGHT_DARK: (&str, &str) = ("Ring light (dark)", "Choose another effect.");
 /// The hint is short, or a narrow window cuts the title off.
 pub const UNKNOWN_EFFECT: (&str, &str) = ("Unknown", "Not offered here.");
 

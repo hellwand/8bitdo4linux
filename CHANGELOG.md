@@ -6,6 +6,12 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Changed
+
+- Page Lighting: the effects of the ring light are in the same list as 8BitDo's, and the settings of the chosen one are
+  shown next to it. The second list "Extra effect" and the button "Switch Off" are gone: choosing an effect of 8BitDo's
+  switches the ring light off. An effect of the ring light still needs "Switch On" or "Save" (#116).
+
 ## [0.4.0] - 2026-12-26
 
 ### Added

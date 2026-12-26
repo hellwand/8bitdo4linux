@@ -265,7 +265,7 @@ still ends with an empty battery, with Home, and when the link is lost. With the
 
 Home LED: 0 is dark while the controller is connected. While it searches or pairs, the LED always has at least 1 %.
 
-Ring light:
+Ring light (in the app its effects are on the page Lighting, in the list of all lighting effects):
 
 - Speed and brightness are 0 to 100, colors are RRGGBB. What you leave out stays, or is the standard of the effect if
   another one was stored. `rainbow` has its own colors.
@@ -406,11 +406,13 @@ functions"](#extra-functions) first. Press "Compare" in that group, turn on what
 all off and installing again brings back 8BitDo's original. With an older version of a function in the controller,
 "Install" puts the newer one in.
 
-If the controller has them, "Ring light" and "Home LED" are on the page Lighting of every profile. They are for all
-profiles, and unlike the rest of that page they are not saved by themselves: nothing is sent before you press "Save" or
-"Switch On". Only one effect is stored: if you save another one, the page says before that this replaces your settings.
-"Switch Off" brings back the lighting effect from before, and choosing one of 8BitDo's effects on that page switches the
-ring light off too.
+If the controller has the ring light, its effects are in the list "Lighting effect for all profiles" on the page Lighting
+of every profile, between 8BitDo's own and "Off". An effect of 8BitDo's is saved as soon as you choose it, and switches
+the ring light off. An effect of the ring light is not sent before you press "Switch On", or "Save" if the ring light is on
+already; until then the page says that the controller does not show it yet. Its settings are next to the list while it is
+chosen. Only one effect is stored: if you save another one, the page says before that this replaces your settings.
+
+"Home LED" is on the same page. It is for all profiles too, and nothing is sent before you press "Save".
 
 If the controller has the switch-off time, the page Maintenance shows "Switch off after": 5 to 90 minutes or never, saved as soon as you choose it. Any other
 time from 1 to 109 minutes can be set on the command line; the page shows it when you open it again. Over the dongle the

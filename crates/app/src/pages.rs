@@ -6,7 +6,7 @@ use crate::backup;
 use crate::client::RpcError;
 use crate::commands;
 use crate::device::{CURRENT_SLOT, Ctl, EditPage, Open, Target, plain_row};
-use crate::extra_lights::Section;
+use crate::extra_lights::{Choice, EffectList, Extras, Section};
 use crate::library::{self, Steps};
 use crate::macro_editor::{self, Draft};
 use crate::macro_library::{MacroLibrary, choose_ini};
@@ -71,7 +71,7 @@ pub fn combo_row(title: &str, subtitle: &str, items: &[&str]) -> adw::ComboRow {
 }
 
 /// Shows the chosen entry of a combo row in full: in a narrow window the title wraps instead. Only for short entries.
-fn full_text_value() -> gtk::SignalListItemFactory {
+pub fn full_text_value() -> gtk::SignalListItemFactory {
     let f = gtk::SignalListItemFactory::new();
     f.connect_bind(|_, li| {
         let Some(li) = li.downcast_ref::<gtk::ListItem>() else { return };
@@ -1456,19 +1456,29 @@ fn bright_bar(adj: &gtk::Adjustment, factory: u8) -> gtk::Widget {
     bar.upcast()
 }
 
-/// The controller is set to the ring light, but shows nothing.
-fn ring_light_is_dark(ctl: &Ctl) -> bool {
-    ctl.led.borrow().is_some_and(|led| ctl.known.extras.borrow().are_dark(led))
-}
-
-/// What the list of lighting effects says about the chosen one.
-fn effect_hint(ctl: &Ctl, list: &adw::ComboRow) -> &'static str {
-    let title = list.selected_item().and_downcast::<gtk::StringObject>().map(|s| s.string());
-    match model::LED_CHOICES.get(list.selected() as usize) {
-        Some(c) => c.2,
-        None if title.is_some_and(|t| t == model::UNKNOWN_EFFECT.0) => model::UNKNOWN_EFFECT.1,
-        None if ring_light_is_dark(ctl) => model::RING_LIGHT_DARK,
-        None => model::RING_LIGHT.1,
+/// What the text under the picture says: what the lights of the controller show, with `list` as the choice.
+fn lights_caption(ctl: &Ctl, list: &EffectList) -> String {
+    let led = *ctl.led.borrow();
+    let (now, dark) = {
+        let known = ctl.known.extras.borrow();
+        (known.on_controller(led), led.is_some_and(|led| known.are_dark(led)))
+    };
+    match (&ctl.target, ctl.known.active()) {
+        (Target::File(_), _) => "Preview only. The lights on the controller do not change.".to_owned(),
+        _ if list.chosen() != now => format!("The controller does not show \u{201c}{}\u{201d} yet.", list.name()),
+        _ if dark => "The lights are dark: the controller is set to a ring light that it cannot show.".to_owned(),
+        _ if led.is_some_and(rings::is_ours) => {
+            "The controller shows the ring light, not the colors of a profile.".to_owned()
+        }
+        _ if matches!(led, Some(LedEffect::Other(_))) => {
+            "The controller has an effect that this app does not know.".to_owned()
+        }
+        (_, active) if active == Some(ctl.slot()) => "The controller shows your changes too.".to_owned(),
+        (_, active) => {
+            let names = slot_names(ctl);
+            let other = active.map_or("the factory default", |i| names[i].as_str());
+            format!("Preview of {}. The controller shows the lights of {other}.", ctl.name())
+        }
     }
 }
 
@@ -1485,10 +1495,8 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     } else {
         (group("Whole controller", ""), "Lighting effect for all profiles")
     };
-    let names: Vec<&str> = model::LED_CHOICES.iter().map(|(_, n, _)| *n).collect();
-    let effect = combo_row(title, model::LED_CHOICES[0].2, &names);
-    effect.set_factory(Some(&full_text_value()));
-    g.add(&effect);
+    let list = EffectList::new(title);
+    g.add(&list.row);
     let (picture, art) = art_card(ctl);
     picture.set_orientation(gtk::Orientation::Vertical);
     picture.remove(&art.area);
@@ -1503,33 +1511,17 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
         .margin_bottom(12)
         .build();
     picture.append(&caption);
-    let caption2 = caption.clone();
-    let (g2, effect2) = (g.clone(), effect.clone());
     // Settings of the controller too, but not of 8BitDo's firmware.
-    let extra = (!is_file).then(|| Section::new(ctl));
+    let extra = (!is_file).then(|| Section::new(ctl, &page, &list));
+    if let Some(extra) = &extra {
+        g.add(extra.newer_rings());
+    }
+    let (g2, caption2, list2) = (g.clone(), caption.clone(), list.clone());
     ctl.listeners.borrow_mut().push(Box::new(move |ctl| {
         if !is_file {
             g2.set_description(Some(&glib::markup_escape_text(&format!("Not part of {}.", ctl.name()))));
         }
-        caption.set_text(&match (&ctl.target, ctl.known.active()) {
-            (Target::File(_), _) => "Preview only. The lights on the controller do not change.".to_owned(),
-            _ if ring_light_is_dark(ctl) => {
-                "The lights are dark: the controller is set to a ring light that it cannot show.".to_owned()
-            }
-            _ if ctl.led.borrow().is_some_and(rings::is_ours) => {
-                "The controller shows the ring light, not the colors of a profile.".to_owned()
-            }
-            _ if matches!(*ctl.led.borrow(), Some(LedEffect::Other(_))) => {
-                "The controller has an effect that this app does not know.".to_owned()
-            }
-            (_, active) if active == Some(ctl.slot()) => "The controller shows your changes too.".to_owned(),
-            (_, active) => {
-                let names = slot_names(ctl);
-                let other = active.map_or("the factory default", |i| names[i].as_str());
-                format!("Preview of {}. The controller shows the lights of {other}.", ctl.name())
-            }
-        });
-        effect2.set_subtitle(effect_hint(ctl, &effect2)); // what the controller can show is known later
+        caption2.set_text(&lights_caption(ctl, &list2));
     }));
     let bright = ScaleRow::new(
         &page,
@@ -1641,12 +1633,11 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     }
 
     {
-        let (page, effect2) = (page.clone(), effect.clone());
+        let (page, c) = (page.clone(), Rc::downgrade(ctl));
         let (dr, hr, sr, pic) = (dyn_g.clone(), hot_g.clone(), speed_g.clone(), art);
-        let (sg, cu, tl, c) = (sel_g.clone(), custom.clone(), tools.clone(), Rc::downgrade(ctl));
-        let update = move || {
-            let e = model::LED_CHOICES.get(effect2.selected() as usize).map(|(e, _, _)| *e);
-            let is = |x: LedEffect| e == Some(x);
+        let (sg, cu, tl) = (sel_g.clone(), custom.clone(), tools.clone());
+        let update = move |list: &EffectList| {
+            let is = |x: LedEffect| list.chosen() == Choice::Led(x);
             dr.set_visible(is(LedEffect::Dynamic));
             hr.set_visible(is(LedEffect::Hotwheel));
             sr.set_visible(is(LedEffect::Hotwheel));
@@ -1655,42 +1646,35 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
             tl.set_visible(is(LedEffect::Custom));
             // Its own two rings show the lights already; the caption is about them too.
             pic.set_visible(!is(LedEffect::Custom));
-            caption2.set_margin_top(if is(LedEffect::Custom) { 12 } else { 0 });
+            caption.set_margin_top(if is(LedEffect::Custom) { 12 } else { 0 });
             if let Some(c) = c.upgrade() {
-                effect2.set_subtitle(effect_hint(&c, &effect2));
+                caption.set_text(&lights_caption(&c, list));
             }
         };
-        let (u, c) = (update.clone(), Rc::downgrade(ctl));
-        effect.connect_selected_notify(move |e| {
-            u();
-            // The ring light cannot be chosen here: it has a group of its own.
-            let extra = model::LED_CHOICES.len() as u32;
-            if !page.loading()
-                && e.selected() < extra
-                && let Some(all) = e.model().and_downcast::<gtk::StringList>().filter(|m| m.n_items() > extra)
-            {
-                all.remove(extra);
-            }
+        update(&list);
+        let c = Rc::downgrade(ctl);
+        list.connect_changed(move |list, by_user| {
+            update(list);
+            let Some(led) = list.chosen().vendor().filter(|_| by_user) else { return };
             if let Some(c) = c.upgrade().filter(|_| is_file) {
-                *c.led.borrow_mut() = model::LED_CHOICES.get(e.selected() as usize).map(|(e, _, _)| *e);
+                *c.led.borrow_mut() = Some(led);
             } else {
                 page.mark();
             }
         });
-        update();
     }
     {
-        let (effect2, dy, hot, a, sp) = (
-            effect.clone(),
+        let (list2, dy, hot, a, sp) = (
+            list.clone(),
             [dyn_btn.clone(), dyn_bg_btn.clone()],
             [hot_btn.clone(), hot_bg_btn.clone()],
             adj.clone(),
             speed.clone(),
         );
         let show: Rc<dyn Fn()> = Rc::new(move || {
-            let shown = match model::LED_CHOICES.get(effect2.selected() as usize) {
-                Some((LedEffect::Dynamic, ..)) => Some((&dy, None)),
-                Some((LedEffect::Hotwheel, ..)) => Some((&hot, Some(sp.get()))),
+            let shown = match list2.chosen() {
+                Choice::Led(LedEffect::Dynamic) => Some((&dy, None)),
+                Choice::Led(LedEffect::Hotwheel) => Some((&hot, Some(sp.get()))),
                 _ => None,
             };
             let brightness = a.value() / a.upper();
@@ -1709,10 +1693,10 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
         adj.connect_value_changed(move |_| s());
         let s = show.clone();
         speed.scale.connect_value_changed(move |_| s());
-        effect.connect_selected_notify(move |_| show());
+        list.connect_changed(move |_, _| show());
     }
 
-    let (e1, e2) = (effect.clone(), effect);
+    let (list1, extra1) = (list.clone(), extra.clone());
     let (db1, dbb1, hb1, hbb1, sp1, rg1) =
         (dyn_btn.clone(), dyn_bg_btn.clone(), hot_btn.clone(), hot_bg_btn.clone(), speed.clone(), rings.clone());
     let (db2, dbb2, hb2, hbb2, sp2, rg2) = (dyn_btn, dyn_bg_btn, hot_btn, hot_bg_btn, speed, rings);
@@ -1730,24 +1714,17 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     let (current1, filled) = (current.clone(), Cell::new(false));
     page.set_hooks(
         move |ctl| {
-            let led = *ctl.led.borrow();
-            let mut all: Vec<_> = model::LED_CHOICES.iter().map(|(e, n, _)| (*e, *n)).collect();
-            // One that is not offered is one more entry: called "Off", it could not be switched off.
-            all.extend(led.filter(|l| matches!(l, LedEffect::Other(_))).map(|l| (l, model::about_effect(l).0)));
-            let names: Vec<_> = all.iter().map(|c| c.1).collect();
-            let list = e1.model().and_downcast::<gtk::StringList>();
-            let shown = list.map_or(vec![], |l| (0..l.n_items()).filter_map(|i| l.string(i)).collect());
-            if shown != names {
-                e1.set_model(Some(&gtk::StringList::new(&names)));
+            if let Some(extra) = &extra1 {
+                extra.fill_list(ctl);
+            } else if let Some(led) = *ctl.led.borrow() {
+                list1.show(None, &Extras::default(), Choice::Led(led));
             }
-            set_combo_by_value(&e1, &all, led.unwrap_or(LedEffect::Off));
             if let Some(p) = ctl.profile.borrow().as_ref() {
                 // The colour buttons show full-brightness colours, the slider the brightness.
                 let dim = model::Lighting::of(p);
                 // The page's own write coming back: the wheels know the colours better than the
                 // controller, which has only their dimmed, rounded values.
                 if filled.replace(true) && current1() == dim {
-                    e1.notify("selected");
                     return;
                 }
                 let v = model::brightness_shown(&dim);
@@ -1760,11 +1737,10 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
                 sp1.set(f64::from(l.speed));
                 rg1.set_colours(l.single);
             }
-            e1.notify("selected");
         },
         move |ctl| {
-            // `None`: it stays as it is.
-            let eff = model::LED_CHOICES.get(e2.selected() as usize).map(|(e, _, _)| *e);
+            // `None`: it stays as it is. The effects of the ring light have a button of their own.
+            let eff = list.chosen().vendor();
             let l = current();
             let patch = match ctl.profile.borrow().as_ref() {
                 Some(p) => model::lighting_change(p, &l),
@@ -1777,13 +1753,13 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
             Ok(cmds)
         },
     );
-    let mut left: Vec<&gtk::Widget> = vec![picture.upcast_ref(), custom.upcast_ref(), g.upcast_ref()];
+    let left: Vec<&gtk::Widget> = vec![picture.upcast_ref(), custom.upcast_ref(), g.upcast_ref()];
     let mut right: Vec<&gtk::Widget> =
         vec![dyn_g.upcast_ref(), hot_g.upcast_ref(), speed_g.upcast_ref(), sel_g.upcast_ref(), tools.upcast_ref()];
     if let Some(extra) = &extra {
         let [ring_light, home_led] = extra.groups();
-        left.push(home_led.upcast_ref());
-        right.push(ring_light.upcast_ref());
+        // In a narrow window the right column comes last: the settings of the chosen effect go before the Home LED.
+        right.extend([ring_light.upcast_ref::<gtk::Widget>(), home_led.upcast_ref()]);
     }
     let page = columns(&left, &right);
     if let Some(extra) = extra {

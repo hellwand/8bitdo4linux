@@ -370,14 +370,9 @@ pub fn rings_set(r: &Rings) -> Args {
     a
 }
 
-/// Brings back an effect of the controller itself. What is stored stays.
-pub fn rings_off() -> Args {
-    args(["settings", "rings", "off"])
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct RingLight {
-    /// `None` if nothing is stored, and in the reply to [`rings_off`].
+    /// `None` if nothing is stored.
     pub rings: Option<Rings>,
     /// The lighting effect of the controller. What the ring light shows with it: [`eightbitdo_proto::rings::shown`].
     pub led: LedEffect,
@@ -386,7 +381,7 @@ pub struct RingLight {
     pub version: u8,
 }
 
-/// The reply to [`rings_get`], [`rings_set`] and [`rings_off`].
+/// The reply to [`rings_get`] and [`rings_set`].
 pub fn parse_rings(v: &Value) -> Result<RingLight, String> {
     let bad = || format!("unexpected reply about the ring light: {v}");
     let percent = |k: &str| v[k].as_u64().and_then(|p| Percent::new(u8::try_from(p).ok()?));

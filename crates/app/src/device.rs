@@ -515,10 +515,14 @@ impl EditPage {
     /// was filled: Apply writes the whole page, and must not put old values back. Edits that cannot
     /// be sent (a dead zone above the outer limit) stay as they are until they can.
     fn rebase(self: &Rc<Self>, ctl: &Rc<Ctl>) {
-        let (now, base) = (ctl.shown(), self.base.borrow().clone());
-        if now == base {
-            return;
+        if ctl.shown() != *self.base.borrow() {
+            self.rebase_now(ctl);
         }
+    }
+
+    /// The same if only the page is not what it was: a write that failed counts no more.
+    fn rebase_now(self: &Rc<Self>, ctl: &Rc<Ctl>) {
+        let (now, base) = (ctl.shown(), self.base.borrow().clone());
         // Without the macros to be added: they find their place in the profile as it is now, and if there
         // is none the page must still learn that one was deleted.
         let added = self.added.take();
@@ -793,6 +797,11 @@ impl Ctl {
         self.bar.lock_buttons(self.slow.get());
     }
 
+    /// Is a request running that leaves the page usable, such as the write of a page that saves by itself?
+    pub fn in_background(&self) -> bool {
+        self.busy.get() && self.quiet.get().is_some()
+    }
+
     /// Can changes be shown on the controller without saving each of them? Not those of a profile on
     /// this computer: they never reach it.
     fn live(&self) -> bool {
@@ -1038,28 +1047,16 @@ impl Ctl {
         });
     }
 
-    /// The lighting effect that a page is about to write, as its command.
-    pub fn chosen_effect(self: &Rc<Self>) -> Option<Args> {
-        self.dirty_pages().iter().find_map(|p| p.build_commands(self).ok()?.into_iter().find(is_effect))
-    }
-
     /// The controller has got `led` as its lighting effect, but not from a page: Revert must not bring back the one from
-    /// before. `replaces`: the choice from before that, which must not be written any more. Everything else that is not
-    /// saved stays.
-    pub fn effect_set(self: &Rc<Self>, led: LedEffect, replaces: Option<&Args>) {
+    /// before, and a page that could not write only its effect has nothing left to save. Everything else that is not saved
+    /// stays.
+    pub fn effect_set(self: &Rc<Self>, led: LedEffect) {
+        *self.led.borrow_mut() = Some(led);
         for p in self.dirty_pages() {
             p.undo.borrow_mut().led = None;
             p.tried.borrow_mut().iter_mut().for_each(|sent| sent.retain(|c| !is_effect(c)));
-            let chosen = p.build_commands(self).ok().and_then(|cmds| cmds.into_iter().find(is_effect));
-            if let Some(c) = chosen.filter(|c| Some(c) == replaces) {
-                // As if the page had been filled with it: then it is no edit (see `rebase`).
-                let base = p.base.borrow().clone();
-                if let Some(new) = with_commands(&base, &[c]) {
-                    *p.base.borrow_mut() = new;
-                }
-            }
+            p.rebase_now(self); // also if it is the effect from before the failure
         }
-        *self.led.borrow_mut() = Some(led);
         self.after_load();
     }
 
@@ -1410,6 +1407,7 @@ impl Ctl {
                 ctl.show_saved("Your changes are undone.".to_owned());
             }
             drop_edits(ctl, &pages);
+            ctl.notify_listeners(); // the lighting effect can be another one now
             then(ctl, Ok(()));
         });
     }

@@ -9,7 +9,9 @@ use adw::prelude::*;
 use app::{App, find_in, pump};
 use serde_json::{Value, json};
 
-const EFFECT: &str = "Extra effect";
+const EFFECT: &str = "Lighting effect for all profiles";
+/// The group of the ring light has the name of the chosen effect.
+const RINGS: [&str; 6] = ["Rainbow", "Comet", "Sparks", "Battery", "Sticks", "Ring light"];
 const ALL: [&str; 3] = ["switch-off", "home-led", "rings"];
 
 fn ask(app: &App, args: &[&str]) -> Value {
@@ -22,7 +24,8 @@ fn mock(app: &App, args: &[&str]) {
 
 /// The group of a function, if it is shown.
 fn group(app: &App, title: &str) -> Option<adw::PreferencesGroup> {
-    app.find::<adw::PreferencesGroup>(|g| g.title() == title)
+    let is = |t: &str| t == title || title == "Ring light" && RINGS.contains(&t);
+    app.find::<adw::PreferencesGroup>(|g| is(&g.title()))
 }
 
 fn shows(app: &App, title: &str, text: &str) -> bool {
@@ -90,7 +93,7 @@ fn the_extra_lights_are_there_only_with_their_function_and_sent_only_on_purpose(
     };
     reconnect(&app);
     assert!(group(&app, "Home LED").is_some() && group(&app, "Ring light").is_none());
-    assert!(!app.shows("There is a newer version"));
+    assert!(!app.shows("There is a newer"));
 
     // Nothing is sent before its button is pressed.
     let home = |app: &App| ask(app, &["settings", "home-led", "get"]);
@@ -111,9 +114,11 @@ fn the_extra_lights_are_there_only_with_their_function_and_sent_only_on_purpose(
     reconnect(&app);
     let rings = |app: &App| ask(app, &["settings", "rings", "get"]);
     let choices = app.choices(EFFECT).1;
-    assert_eq!(choices, ["Rainbow", "Comet", "Sparks", "Battery", "Sticks"]);
+    let all = ["Dynamic", "Fire Ring", "Custom", "Rainbow", "Comet", "Sparks", "Battery", "Sticks", "Off"];
+    assert_eq!(choices, all, "all effects are in one list (#116)");
+    assert!(group(&app, "Ring light").is_none(), "settings of an effect that is not chosen");
+    app.choose(EFFECT, "Rainbow");
     assert!(shows(&app, "Ring light", "not 8BitDo's") && shows(&app, "Ring light", "Switch On"));
-    assert!(button(&app, "Ring light", "Switch Off").is_none());
     // Each effect has what counts for it.
     for (effect, speed, colours) in [
         ("Rainbow", true, false),
@@ -126,13 +131,14 @@ fn the_extra_lights_are_there_only_with_their_function_and_sent_only_on_purpose(
         assert_eq!(slider(&app, "Ring light", "Speed").is_some(), speed, "{effect}");
         assert_eq!(slider(&app, "Ring light", "Background").is_some(), colours, "{effect}");
         assert!(slider(&app, "Ring light", "Brightness").is_some());
+        assert_eq!(group(&app, "Ring light").unwrap().title(), effect);
     }
     // Sparks come by themselves, and their speed is how many there are.
     app.choose(EFFECT, "Sparks");
     for text in ["Short flashes at random places", "Flash", "How many flashes"] {
-        assert!(shows(&app, "Ring light", text), "{text}");
+        assert!(app.shows(text), "{text}");
     }
-    assert!(!shows(&app, "Ring light", "button starts") && !shows(&app, "Ring light", "Wave"));
+    assert!(!app.shows("button starts") && !shows(&app, "Ring light", "Wave"));
     app.choose(EFFECT, "Comet");
     assert!(!shows(&app, "Ring light", "How many flashes"));
     // In a narrow window too, everything can be read.
@@ -140,7 +146,9 @@ fn the_extra_lights_are_there_only_with_their_function_and_sent_only_on_purpose(
     for effect in ["Rainbow", "Comet", "Sparks", "Battery", "Sticks"] {
         app.choose(EFFECT, effect);
         pump(500);
-        for g in ["Ring light", "Home LED"] {
+        let y = |g: &str| group(&app, g).unwrap().compute_bounds(&app.win).unwrap().y();
+        assert!(y("Ring light") < y("Home LED"), "the settings of the effect come first");
+        for g in ["Ring light", "Home LED", "Whole controller"] {
             let cut = |l: &gtk::Label| l.layout().is_ellipsized();
             let cut = find_in::<gtk::Label>(group(&app, g).unwrap().upcast_ref(), cut);
             assert!(cut.is_none(), "{effect}: {} is cut off", cut.unwrap().text());
@@ -151,7 +159,20 @@ fn the_extra_lights_are_there_only_with_their_function_and_sent_only_on_purpose(
     app.choose(EFFECT, "Comet");
     move_to(&app, "Ring light", "Speed", 35.0);
     pump(3000);
+    // It takes a write to the flash, so the choice alone sends nothing, and the page says that the controller has another
+    // one. It is no change of the page either, which would write itself.
     assert_eq!((rings(&app)["stored"].clone(), led(&app)), (json!(false), json!("Hotwheel")), "nothing is sent yet");
+    assert!(shows(&app, "Ring light", "Not on the controller yet") && shows(&app, "Ring light", "Fire Ring"));
+    assert!(app.shows("The controller does not show \u{201c}Comet\u{201d} yet") && !app.shows("Not saved yet"));
+    // The effect that is still on: nothing to write, and the choice is gone.
+    let writes = |app: &App| ask(app, &["status"])["devices"][0]["mock_commits"].clone();
+    let before = (writes(&app), app.controller());
+    app.choose(EFFECT, "Fire Ring");
+    pump(3000);
+    assert_eq!((writes(&app), app.controller(), led(&app)), (before.0, before.1, json!("Hotwheel")));
+    assert!(group(&app, "Ring light").is_none() && !app.shows("does not show"));
+    app.choose(EFFECT, "Comet");
+    assert_eq!(slider(&app, "Ring light", "Speed").unwrap().value(), 35.0, "what was set is still there");
     let profile = app.stored(1);
     press(&app, "Ring light", "Switch On");
     let v = rings(&app);
@@ -159,7 +180,7 @@ fn the_extra_lights_are_there_only_with_their_function_and_sent_only_on_purpose(
     assert_eq!((&v["color"], &v["color2"]), (&json!("ff6000"), &json!("000010")), "colors nobody has touched");
     assert!(shows(&app, "Ring light", "The controller shows this effect"));
     assert!(!button(&app, "Ring light", "Save").unwrap().is_sensitive());
-    assert_eq!(app.chosen("Lighting effect for all profiles"), "Ring light");
+    assert_eq!(app.chosen(EFFECT), "Comet");
     assert!(app.shows("The controller shows the ring light"));
 
     // A color for a background that is off has to be seen.
@@ -178,16 +199,17 @@ fn the_extra_lights_are_there_only_with_their_function_and_sent_only_on_purpose(
     press(&app, "Ring light", "Save");
     assert_eq!(rings(&app)["color2"], "200000");
 
-    // Off: back to the effect from before, and the settings stay for the next time.
-    press(&app, "Ring light", "Switch Off");
-    assert_eq!((led(&app), rings(&app)["stored"].clone()), (json!("Hotwheel"), json!(true)));
-    assert_eq!(app.chosen("Lighting effect for all profiles"), "Fire Ring");
-    assert_eq!((app.chosen(EFFECT).as_str(), slider(&app, "Ring light", "Speed").unwrap().value()), ("Comet", 35.0));
-    press(&app, "Ring light", "Switch On");
-    // 8BitDo's effects switch it off too.
-    app.choose("Lighting effect for all profiles", "Dynamic");
-    pump(3000);
-    assert!(led(&app) == "Dynamic" && shows(&app, "Ring light", "Switch On"));
+    // An effect of 8BitDo's switches it off, and the settings stay for the next time.
+    for effect in ["Dynamic", "Off"] {
+        app.choose(EFFECT, effect);
+        pump(3000);
+        assert_eq!((led(&app), rings(&app)["stored"].clone()), (json!(effect), json!(true)));
+        assert_eq!((app.chosen(EFFECT).as_str(), group(&app, "Ring light")), (effect, None));
+        app.choose(EFFECT, "Comet");
+        assert_eq!(slider(&app, "Ring light", "Speed").unwrap().value(), 35.0);
+        press(&app, "Ring light", "Switch On");
+        assert_eq!(led(&app), json!({"Other": 7}));
+    }
     assert_eq!(app.stored(1), profile, "none of it is in the profile");
 
     // Set on the command line, while the page is open.
@@ -204,8 +226,8 @@ fn the_extra_lights_are_there_only_with_their_function_and_sent_only_on_purpose(
     assert!(d.len() == 1 && d[0].body().contains("No ring light is stored now"));
     d[0].close();
     pump(3000);
-    assert!(app.chosen(EFFECT) == "Sparks" && shows(&app, "Ring light", "Not saved yet"));
-    press(&app, "Ring light", "Save");
+    assert!(app.chosen(EFFECT) == "Sparks" && shows(&app, "Ring light", "Not on the controller yet"));
+    press(&app, "Ring light", "Switch On");
     assert_eq!(rings(&app)["effect"], "sparks");
 
     // Another switch-off time than 15 minutes counts while something is saved.
@@ -233,19 +255,24 @@ fn the_extra_lights_are_there_only_with_their_function_and_sent_only_on_purpose(
     // An older version: without the effect that it does not have, and with the way to the new one.
     mock(&app, &["firmware", "older", ALL[0], ALL[1], ALL[2]]);
     reconnect(&app);
-    assert_eq!(app.choices(EFFECT).1, ["Rainbow", "Comet", "Sparks", "Battery"]);
-    assert!(shows(&app, "Ring light", "page Firmware") && shows(&app, "Home LED", "page Firmware"));
+    let older = ["Dynamic", "Fire Ring", "Custom", "Rainbow", "Comet", "Sparks", "Battery", "Off"];
+    assert_eq!(app.choices(EFFECT).1, older);
+    let newer = |app: &App| shows(app, "Whole controller", "There is a newer ring light");
+    assert!(newer(&app) && shows(&app, "Home LED", "page Firmware"));
     assert!(!shows(&app, "Ring light", "star button"), "only the new one has it");
 
     // Version 3 has the star button, but its sparks are waves, with other standard colors. What the page says and saves has
     // to be what those rings do.
     mock(&app, &["firmware", "older-3", ALL[0], ALL[1], ALL[2]]);
     reconnect(&app);
-    assert!(shows(&app, "Ring light", "star button") && shows(&app, "Ring light", "page Firmware"));
+    assert!(shows(&app, "Ring light", "star button") && newer(&app));
     assert!(!shows(&app, "Home LED", "page Firmware"), "that one is the newest");
+    app.choose(EFFECT, "Dynamic");
+    pump(2500);
+    assert!(group(&app, "Ring light").is_none() && newer(&app), "it has nothing to do with the effect that is on");
     app.choose(EFFECT, "Battery");
     app.choose(EFFECT, "Sparks");
-    assert!(shows(&app, "Ring light", "Each button starts a wave") && shows(&app, "Ring light", "Wave"));
+    assert!(app.shows("Each button starts a wave") && shows(&app, "Ring light", "Wave"));
     assert!(!shows(&app, "Ring light", "flashes") && !shows(&app, "Ring light", "Flash"));
     ask(&app, &["settings", "rings", "set", "comet"]);
     pump(5000);
