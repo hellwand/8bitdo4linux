@@ -2382,7 +2382,7 @@ fn build_overview(dev: &Device, ctl: &Rc<Ctl>) -> Overview {
     // The minimum width, not the size: two such columns must fit from `pages::COLUMNS_SP` on.
     art.area.set_content_width(300);
     let (toggles, views) = pages::view_toggles(&art);
-    views[2].set_visible(dinput); // only needed for what lights up
+    views[2].set_visible(dinput); // only L4 and R4 are there, and only this mode reports them
     // Hero: picture, name, then connection and battery as chips below the picture (never over it).
     let name = gtk::Label::builder().css_classes(["title-2"]).wrap(true).justify(gtk::Justification::Center).build();
     let connection = gtk::Label::builder().css_classes(["caption-heading"]).build();
@@ -2413,19 +2413,21 @@ fn build_overview(dev: &Device, ctl: &Rc<Ctl>) -> Overview {
     hero.append(&chips);
     toggles.set_margin_bottom(14);
     hero.append(&toggles);
+    let caption = gtk::Label::builder()
+        .wrap(true)
+        .xalign(0.0)
+        .css_classes(["dim-label", "caption"])
+        .margin_start(12)
+        .margin_end(12)
+        .margin_bottom(12)
+        .build();
+    hero.append(&caption);
+    let (live, a) = (Live::new(ctl), art.clone());
+    live.picture(&art, move |b| pages::show_in_art(&a, &views, b));
     if dinput {
-        let caption = gtk::Label::builder()
-            .wrap(true)
-            .xalign(0.0)
-            .css_classes(["dim-label", "caption"])
-            .margin_start(12)
-            .margin_end(12)
-            .margin_bottom(12)
-            .build();
-        hero.append(&caption);
-        let (live, a) = (Live::new(ctl), art.clone());
-        live.picture(&art, move |b| pages::show_in_art(&a, &views, b));
         live.dinput_caption(&caption);
+    } else {
+        live.overview_caption(&caption);
     }
 
     let (active, firmware, id) = (info_row("Active profile"), info_row("Firmware"), info_row("Serial number"));

@@ -7,8 +7,8 @@
 //! the ACTIVE profile's dead zone and outer limit in firmware, so the caption names that profile and
 //! says so when another one is being edited.
 //!
-//! The picture of the Buttons page lights up what is held in the same way (#99): the result of the active
-//! profile's mapping, which is all that the controller reports.
+//! The pictures of the Buttons page (#99) and the Overview (#147) light up what is held in the same
+//! way: the result of the active profile's mapping, which is all that the controller reports.
 
 use crate::art::{ACCENT_DARK, ACCENT_LIGHT, Art, Pressed};
 use crate::client::{self, InputSample, InputWatch};
@@ -87,6 +87,22 @@ fn pressed_caption(live: bool, active: Active, editing_active: bool, dirty: bool
     };
     format!(
         "Press a button on the controller: what it acts as lights up, not the button itself. Share and disabled buttons stay dark.{which}"
+    )
+}
+
+/// The caption under the picture of the Overview. No profile is edited there.
+fn overview_caption(live: bool, active: Active, _: bool, _: bool) -> String {
+    if !live {
+        return "No live input from the controller.".into();
+    }
+    let which = match active {
+        Active::Slot(a) => format!("This is the mapping of {a}, the active profile."),
+        Active::None => "No profile is active, so this is the factory default.".into(),
+        Active::Unknown => "This is the mapping of the active profile.".into(),
+    };
+    format!(
+        "Press a button on the controller: what it acts as lights up, not the button itself. P1, P2, L4 and R4 \
+         show up as what they are mapped to. Share and disabled buttons stay dark. {which}"
     )
 }
 
@@ -310,6 +326,10 @@ impl Live {
     /// The caption of [`Live::picture`].
     pub fn picture_caption(&self, label: &gtk::Label) {
         self.caption_in(label.clone(), pressed_caption);
+    }
+
+    pub fn overview_caption(&self, label: &gtk::Label) {
+        self.caption_in(label.clone(), overview_caption);
     }
 
     pub fn dinput_caption(&self, label: &gtk::Label) {
@@ -620,6 +640,21 @@ mod tests {
         assert!(pressed_caption(true, a, false, true).contains(other));
         assert!(pressed_caption(true, Active::None, false, false).contains("factory default"));
         assert_eq!(pressed_caption(false, a, true, false), "No live input from the controller.");
+    }
+
+    /// On the Overview nothing is edited: a text about "the one you are editing" would send the user looking
+    /// for it. Whose mapping it is still has to be said, or a paddle that lights up A looks broken.
+    #[test]
+    fn the_overview_names_the_active_profile_and_no_edited_one() {
+        for (active, which) in [
+            (Active::Slot("Profile 1: GTA"), "Profile 1: GTA, the active profile"),
+            (Active::None, "factory default"),
+            (Active::Unknown, "the active profile"),
+        ] {
+            let t = overview_caption(true, active, false, false);
+            assert!(t.contains(which) && t.contains("P1, P2, L4 and R4") && !t.contains("edit"), "{t}");
+        }
+        assert_eq!(overview_caption(false, Active::None, false, false), "No live input from the controller.");
     }
 
     /// The dot follows the saved values; a ring that follows the sliders would promise a range the
