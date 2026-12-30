@@ -284,6 +284,14 @@ impl Repair {
                 let (title, text) = started(&reply);
                 r.say(title, &text);
             }
+            // The daemon may have sent the start already.
+            Err(e @ RpcError::Transport(_)) => r.say(
+                "It is not known how this ended",
+                &format!(
+                    "{} Nothing was changed in the controller. \"Look Again\" shows whether it is still in its boot mode.",
+                    sentence(&e.message())
+                ),
+            ),
             Err(e) => r.say("The controller was not started", &sentence(&e.message())),
         });
     }

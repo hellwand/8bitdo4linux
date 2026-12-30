@@ -79,6 +79,19 @@ fn a_controller_in_its_boot_mode_is_repaired() {
     t.mock(&["update", "bootloader"]);
     click("Start It");
     assert!(shows("still in its boot mode") && shows("Let go of LB and RB") && !shows("command"));
+
+    // The daemon goes away meanwhile: the start may have been sent, so nobody may say that it was not.
+    click("Look Again");
+    t.mock(&["pause", "1000"]);
+    button("Start It").unwrap().emit_clicked();
+    pump(500);
+    t.0.stop_daemon();
+    pump(1500);
+    assert!(shows("It is not known how this ended") && shows("Nothing was changed") && !shows("was not started"));
+    t.0.start_daemon();
+    pump(2500);
+    t.mock(&["pause", "60"]);
+    t.mock(&["boot", "original"]);
     click("Look Again");
     click("Start It");
     assert!(shows("The controller runs again") && offers() == (false, false));
@@ -113,15 +126,22 @@ fn a_controller_in_its_boot_mode_is_repaired() {
     t.wait("Not possible like this");
     assert_eq!(t.installs(), 0);
 
+    // The record may be half written: a restart could start the damaged firmware, so nothing may ask for one.
+    t.mock(&["boot", "damaged"]);
+    t.mock(&["update", "unclear"]);
+    t.click("Check and Install");
+    t.wait("It is not known whether the firmware will be installed");
+    assert!(t.shows("Do not start it without LB and RB") && !t.shows("Restart the controller"));
+
     // Still in the boot mode after the installation: again, at once.
     t.mock(&["boot", "damaged"]);
     t.mock(&["update", "bootloader"]);
-    t.click("Check and Install");
+    t.click("Try Again");
     t.wait("Let go of LB and RB");
     assert!(!t.shows("command"));
     t.click("Try Again");
     t.wait("Done");
-    assert_eq!(t.installs(), 2);
+    assert_eq!(t.installs(), 3);
     assert_eq!(server.asked.lock().unwrap().len(), 2, "one download is enough");
     t.close();
 

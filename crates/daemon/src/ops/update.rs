@@ -316,7 +316,7 @@ impl Checks {
                 false,
                 format!(
                     "{text}. If it is the {it}: {}. If not, unplug it. For a controller that does not start any more there is \
-                     the command \"8bitdo4linux firmware recover\"",
+                     \"Repair a Controller\" in the main menu of the app, or the command \"8bitdo4linux firmware recover\"",
                     leave_bootloader(target)
                 ),
             );

@@ -766,13 +766,18 @@ impl Updater {
         if r.state == "cancelled" {
             return self.cancelled();
         }
-        let (icon, title, mut next) = result(&r.state, self.plan.target, self.plan.to);
+        let (mut icon, mut title, mut next) = result(&r.state, self.plan.target, self.plan.to);
         let mut text = sentence(&r.text);
         if self.plan.repair {
             // The same again does no harm, only not from a controller that runs.
             next = matches!(&*r.state, "cancelled" | "stopped" | "unclear" | "bootloader")
                 .then_some(Next::Retry("Try Again"));
             text = repair_text(&r.state, &r.text).unwrap_or(text);
+            // It is still in its boot mode, and a restart could start a damaged firmware.
+            if r.state == "unclear" {
+                (icon, title) =
+                    ("dialog-error-symbolic", "It is not known whether the firmware will be installed".to_owned());
+            }
         }
         if r.state == "installed" && self.plan.target == Target::Dongle {
             text += " You can switch the controller on again.";
