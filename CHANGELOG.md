@@ -12,6 +12,14 @@ All notable changes to this project are documented in this file. The format foll
   shows how to get it into its boot mode (hold LB and RB while you plug the cable in), looks at its firmware, and then
   starts it again or installs 8BitDo's 1.09 or 1.10 with its own download. So far this was only possible with
   `8bitdo4linux firmware recover`. Tried once on a real controller, which was **not damaged** (#111).
+- Page Overview: pressed buttons, triggers and stick movement light up in the picture in X-input mode too, as they
+  already did in D-input mode and on the page Buttons. It shows what the active profile makes of them, and the text
+  below names that profile: P1, P2, L4 and R4 show up as what they are mapped to (#147).
+- Page Lighting: each color wheel has a text field for the color as a hex value (`#RRGGBB`, `RRGGBB` or `#RGB`), also to
+  copy it. The controller gets exactly the value that you type, and the field shows what is really sent, with the
+  brightness in it. If the color is brighter than the brightness slider, the slider moves up to it and the other colors
+  keep their light. It works for the profile colors, the lights of the Custom effect and the ring light (#149, thanks
+  @Breinich).
 
 ### Fixed
 

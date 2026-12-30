@@ -14,7 +14,7 @@ Configure 8BitDo controllers on Linux, without the vendor's Windows software. Fi
   the command line.
 - **Macros:** record them from the controller or build them step by step, put them on any button, and
   keep any number of them on the computer.
-- **Lighting:** the stick ring effect, its colors on color wheels, brightness, Fire Ring speed (the
+- **Lighting:** the stick ring effect, its colors on color wheels or typed as hex values, brightness, Fire Ring speed (the
   picture of the controller shows it turning), and each of the 24 lights for the Custom effect.
 - **D-input mode:** battery and live view there too; settings need X-input mode ([Modes](#modes-of-the-controller)).
 - **Controller settings:** motion control, a vibration test per motor from the controller, guided stick and trigger
@@ -360,7 +360,7 @@ connected controller. They are stored in
 with the steps of the macros added). The controller picture (front, back and top view; artwork and
 generator in `crates/app/data/art`) lights the profile LEDs as the controller does (profile 2: LEDs 1 and 2).
 
-On the Buttons page of a profile on the controller, pressed buttons, triggers and sticks light up in the
+On the Overview page and on the Buttons page of a profile on the controller, pressed buttons, triggers and sticks light up in the
 picture, except Share, which the controller does not report. The picture turns to the view that has the pressed
 button, or the stick that is moved at least halfway, unless a button is selected. The controller reports only the result of the active profile's
 mapping: a button that acts as another lights up as that one, a disabled one not at all, and one with a macro

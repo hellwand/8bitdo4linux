@@ -2382,7 +2382,7 @@ fn build_overview(dev: &Device, ctl: &Rc<Ctl>) -> Overview {
     // The minimum width, not the size: two such columns must fit from `pages::COLUMNS_SP` on.
     art.area.set_content_width(300);
     let (toggles, views) = pages::view_toggles(&art);
-    views[2].set_visible(dinput); // only L4 and R4 are there, and only this mode reports them
+    views[2].set_visible(dinput); // L4 and R4 are only there, and only this mode reports them
     // Hero: picture, name, then connection and battery as chips below the picture (never over it).
     let name = gtk::Label::builder().css_classes(["title-2"]).wrap(true).justify(gtk::Justification::Center).build();
     let connection = gtk::Label::builder().css_classes(["caption-heading"]).build();
