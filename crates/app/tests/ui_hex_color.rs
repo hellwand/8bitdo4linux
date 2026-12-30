@@ -65,6 +65,33 @@ fn wheel(app: &App) -> gtk::GestureDrag {
     drag(&app.find(|w| drag(w).is_some()).expect("a wheel")).unwrap()
 }
 
+/// Types into the first field while somebody else changes the profile; the page is locked when this returns,
+/// because reading it again takes long.
+fn lock_while_typing(app: &App, text: &str, other: &Lighting) -> gtk::Entry {
+    let e = typing(app, 0, text);
+    e.set_position(3);
+    app.request(commands::settings_set(1, &eightbitdo4linux_app::model::lighting_patch(other)));
+    app.request(["mock", "delay", "2500"].map(str::to_owned).to_vec());
+    for _ in 0..40 {
+        pump(50);
+        if !e.is_sensitive() {
+            return e;
+        }
+    }
+    panic!("the page is not locked");
+}
+
+fn locked_while_typing(app: &App, text: &str, other: &Lighting) -> gtk::Entry {
+    let e = lock_while_typing(app, text, other);
+    pump(4000);
+    assert!(e.is_sensitive());
+    e
+}
+
+fn has_cursor(app: &App, e: &gtk::Entry) -> bool {
+    GtkWindowExt::focus(&app.win).is_some_and(|f| f.is_ancestor(e))
+}
+
 fn lights(app: &App) -> Lighting {
     Lighting::of(&app.stored(1))
 }
@@ -131,6 +158,33 @@ fn the_controller_gets_exactly_the_typed_color() {
     assert_eq!((e.text().as_str(), shown(&app, 1).as_str()), ("#1234", "#010203"));
     press(&app, Key::Return);
     assert_eq!((shown(&app, 0).as_str(), lights(&app)), ("#28323c", other));
+
+    // Reading that takes so long that the page is locked: the user goes on typing afterwards.
+    let e = locked_while_typing(&app, "#1234", &Lighting { hotwheel: ((41, 50, 60), (1, 2, 3)), ..other });
+    assert!(has_cursor(&app, &e) && e.has_css_class("error"));
+    assert_eq!((e.text().as_str(), e.position()), ("#1234", 3));
+    press(&app, Key::Escape);
+    pump(1500);
+    let l = lights(&app);
+    assert_eq!((shown(&app, 0).as_str(), l.hotwheel.0), ("#29323c", (41, 50, 60)), "Escape writes nothing");
+    let e = locked_while_typing(&app, "#123456", &other);
+    assert_eq!((e.text().as_str(), lights(&app)), ("#123456", other), "not sent by the lock");
+    press(&app, Key::Return);
+    pump(1500);
+    let l = Lighting { hotwheel: ((0x12, 0x34, 0x56), other.hotwheel.1), ..other };
+    assert_eq!((shown(&app, 0).as_str(), lights(&app)), ("#123456", l));
+    // Gone to another page meanwhile: the field shows the light again, and follows it.
+    let e = field(&app, 0);
+    lock_while_typing(&app, "#654321", &other);
+    app.section("sticks");
+    pump(3000);
+    app.section("lighting");
+    assert_eq!((e.text().as_str(), lights(&app)), ("#28323c", other));
+    slider(&app).set_value(100.0);
+    pump(1500);
+    assert_eq!(shown(&app, 0), hex(lights(&app).hotwheel.0), "follows the slider");
+    slider(&app).set_value(200.0);
+    pump(1500);
 
     // The field follows the wheel while it is dragged.
     let (drag, red) = (wheel(&app), slider(&app).value() as u8);

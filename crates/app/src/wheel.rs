@@ -212,21 +212,23 @@ impl ColourPick {
         pick.panel.append(&presets);
         pick.panel.append(&pick.entry);
 
-        // Enter leaves the field too, see `fields`.
-        let focus = gtk::EventControllerFocus::new();
+        // Enter leaves the field too, see `fields`. The text widget inside the entry has the focus. An event
+        // controller would not do: it misses that a locked page takes the focus away, and then the next one.
+        let inner = pick.entry.delegate().and_downcast::<gtk::Text>().expect("an entry has a text widget");
         let w = Rc::downgrade(&pick);
-        focus.connect_enter(move |_| {
-            if let Some(p) = w.upgrade() {
-                p.begun.replace(Some(p.entry.text().into()));
+        inner.connect_state_flags_changed(move |t, before| {
+            use gtk::StateFlags as F;
+            let Some(p) = w.upgrade().filter(|_| t.is_sensitive()) else { return };
+            if before.contains(F::INSENSITIVE) {
+                p.go_on_typing(t);
+                return;
+            }
+            match (before.contains(F::FOCUSED), t.state_flags().contains(F::FOCUSED)) {
+                (false, true) => *p.begun.borrow_mut() = Some(p.entry.text().into()),
+                (true, false) => p.take_text(),
+                _ => {}
             }
         });
-        let w = Rc::downgrade(&pick);
-        focus.connect_leave(move |_| {
-            if let Some(p) = w.upgrade() {
-                p.take_text();
-            }
-        });
-        pick.entry.add_controller(focus);
         let w = Rc::downgrade(&pick);
         pick.entry.connect_changed(move |e| {
             let Some(p) = w.upgrade() else { return };
@@ -279,12 +281,32 @@ impl ColourPick {
         }
     }
 
-    /// The field was left. Text that is the old one is no change, also if Escape has put it back. A page that
-    /// was locked took the focus away itself: the text may be only half of what the user wants.
+    /// The page is usable again. If it was locked while the field had the focus, the text may be only half of
+    /// what the user wants. So the user gets the focus and the text back, unless the focus is somewhere else by
+    /// now or the field is out of sight: then the text is dropped.
+    fn go_on_typing(&self, inner: &gtk::Text) {
+        if self.begun.borrow().is_none() {
+            return;
+        }
+        let (typed, at) = (self.entry.text(), self.entry.position());
+        let edited = *typed != **self.shown.borrow();
+        self.begun.take();
+        self.show_text(true);
+        // The focus comes back to the light of now, so that Escape has that to go back to.
+        let free = self.entry.is_mapped() && self.entry.root().is_some_and(|r| r.focus().is_none());
+        if free && inner.grab_focus_without_selecting() && self.begun.borrow().is_some() {
+            if edited {
+                self.entry.set_text(&typed);
+            }
+            self.entry.set_position(at);
+        }
+    }
+
+    /// The field was left. Text that is the old one is no change, also if Escape has put it back.
     fn take_text(&self) {
         let text = self.entry.text();
         let old = self.begun.take().is_some_and(|b| b == *text) || *text == **self.shown.borrow();
-        if let Some(c) = parse_hex(&text).filter(|_| !old && self.entry.is_sensitive())
+        if let Some(c) = parse_hex(&text).filter(|_| !old)
             && (self.blank.get() || c != self.light())
         {
             (self.take.borrow())(self, c);
