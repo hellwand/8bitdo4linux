@@ -20,9 +20,20 @@ All notable changes to this project are documented in this file. The format foll
   brightness in it. If the color is brighter than the brightness slider, the slider moves up to it and the other colors
   keep their light. It works for the profile colors, the lights of the Custom effect and the ring light (#149, thanks
   @Breinich).
+- Page Motion: the picture shows how the sticks move, so you can try the tilting right there.
+
+### Changed
+
+- Page Profiles: a button "Edit" in each profile opens it, in place of the small arrow, and the menu with the three dots
+  is the last one in the row. A click on the row still works.
+- Page Profiles: "Keep active" is called "Make permanent" now. It is there for a profile that is only active until the
+  controller is switched off.
+- Deleting a profile: "Keep a copy on this computer" starts as you left it the last time.
+- Page Lighting: in a wide window the Home LED is on the left, below the effect, so the page is shorter.
 
 ### Fixed
 
+- Page Lighting: the list of the effects no longer moves when you choose Custom or leave it.
 - Daemon: after switching to another user or logging out, the programs of the first user no longer see or change the
   controller. Before, the session was only checked when a program connected (#119).
 - Daemon: members of the group of `--group` are let in as well if the group comes from SSSD, LDAP or systemd-homed, and

@@ -6,9 +6,7 @@ use crate::library::{self, Macro};
 use crate::macro_editor::{self, Draft};
 use crate::macro_steps;
 use crate::model;
-use crate::pages::{
-    Sections, confirm_dialog, entry, flat_button, group, main_button, more_button, name_dialog, save_ini,
-};
+use crate::pages::{Sections, confirm_dialog, entry, group, main_button, more_button, name_dialog, save_ini};
 use adw::prelude::*;
 use eightbitdo_proto::macros::MacroFile;
 use gtk::gio;
@@ -143,7 +141,11 @@ impl MacroLibrary {
                 add.connect_clicked(move |_| run());
                 main_button(&self.bin, &row, &add);
             }
-            let edit = flat_button("document-edit-symbolic", "Edit the macro on this computer");
+            let edit = gtk::Button::builder()
+                .label("Edit")
+                .valign(gtk::Align::Center)
+                .tooltip_text("Edit the macro on this computer")
+                .build();
             let run = act(MacroLibrary::edit);
             edit.connect_clicked(move |_| run());
             row.add_suffix(&edit);

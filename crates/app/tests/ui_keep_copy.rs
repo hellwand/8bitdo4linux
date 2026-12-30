@@ -105,4 +105,24 @@ fn what_is_lost_is_kept_first() {
     app.answer("go");
     assert_eq!(filled(), 0);
     assert_eq!(kept(), [("GTA".to_owned(), 0)]);
+
+    // Deleting one starts as it was left the last time; a canceled question does not count. Reset always starts with the
+    // copies: there it is about all profiles.
+    for (first, then, answer, kept_copies) in
+        [(true, false, "cancel", 1), (true, false, "go", 1), (false, true, "go", 2), (true, true, "cancel", 2)]
+    {
+        app.request(commands::profile_set(0, &racing.slot));
+        pump(1500);
+        app.section("profiles");
+        app.more("Profile 1: Racing", 1, 0);
+        assert_eq!(switch(&app).is_active(), first);
+        switch(&app).set_active(then);
+        app.answer(answer);
+        pump(1000);
+        assert_eq!(kept().len(), kept_copies);
+        app.section("maintenance");
+        app.click("Reset\u{2026}");
+        assert!(filled() == 0 || switch(&app).is_active());
+        app.answer("cancel");
+    }
 }

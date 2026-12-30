@@ -417,11 +417,12 @@ const COLUMNS_SP: f64 = 760.0;
 /// two columns from [`COLUMNS_SP`] on, stacked below that. Wider windows grow the columns up to
 /// the clamp instead of leaving a 575 px strip in the middle.
 pub fn columns(left: &[&gtk::Widget], right: &[&gtk::Widget]) -> gtk::Widget {
-    columns_of(if right.is_empty() { 640 } else { 1100 }, left, right)
+    columns_of(if right.is_empty() { 640 } else { 1100 }, left, right, None)
 }
 
-/// [`columns`] with its own width of the clamp.
-fn columns_of(max: i32, left: &[&gtk::Widget], right: &[&gtk::Widget]) -> gtk::Widget {
+/// [`columns`] with its own width of the clamp. `last` is below the left column, and with the columns stacked it is the
+/// end of the page.
+fn columns_of(max: i32, left: &[&gtk::Widget], right: &[&gtk::Widget], last: Option<&gtk::Widget>) -> gtk::Widget {
     let col = |ws: &[&gtk::Widget]| {
         let b = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -433,9 +434,13 @@ fn columns_of(max: i32, left: &[&gtk::Widget], right: &[&gtk::Widget]) -> gtk::W
         b
     };
     let row = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(24).build();
-    row.append(&col(left));
+    let (left_col, right_col) = (col(left), col(right));
+    row.append(&left_col);
     if !right.is_empty() {
-        row.append(&col(right));
+        row.append(&right_col);
+    }
+    if let Some(w) = last {
+        right_col.append(w);
     }
     let clamp = adw::Clamp::builder()
         .maximum_size(max)
@@ -458,6 +463,20 @@ fn columns_of(max: i32, left: &[&gtk::Widget], right: &[&gtk::Widget]) -> gtk::W
         ));
         wide.add_setter(&row, "orientation", Some(&gtk::Orientation::Horizontal.to_value()));
         wide.add_setter(&row, "homogeneous", Some(&true.to_value()));
+        if let Some(w) = last {
+            // Weak: the page holds the breakpoint.
+            let move_to = |from: &gtk::Box, to: &gtk::Box| {
+                let (from, to, w) = (from.downgrade(), to.downgrade(), w.downgrade());
+                move |_: &adw::Breakpoint| {
+                    if let (Some(from), Some(to), Some(w)) = (from.upgrade(), to.upgrade(), w.upgrade()) {
+                        from.remove(&w);
+                        to.append(&w);
+                    }
+                }
+            };
+            wide.connect_apply(move_to(&right_col, &left_col));
+            wide.connect_unapply(move_to(&left_col, &right_col));
+        }
         bin.add_breakpoint(wide);
     }
     bin.set_child(Some(&scroll));
@@ -1508,26 +1527,29 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     picture.remove(&art.area);
     let (art, lights) = RingLights::over(&art);
     picture.append(&art);
-    let caption = gtk::Label::builder()
-        .wrap(true)
-        .justify(gtk::Justification::Center)
-        .css_classes(["dim-label", "caption"])
-        .margin_start(12)
-        .margin_end(12)
-        .margin_bottom(12)
-        .build();
-    picture.append(&caption);
+    // Under the picture, and under the two rings of the effect Custom, which take its place.
+    let captions = [(); 2].map(|()| {
+        gtk::Label::builder()
+            .wrap(true)
+            .justify(gtk::Justification::Center)
+            .css_classes(["dim-label", "caption"])
+            .margin_start(12)
+            .margin_end(12)
+            .margin_bottom(12)
+            .build()
+    });
+    picture.append(&captions[0]);
     // Settings of the controller too, but not of 8BitDo's firmware.
     let extra = (!is_file).then(|| Section::new(ctl, &page, &list));
     if let Some(extra) = &extra {
         g.add(extra.newer_rings());
     }
-    let (g2, caption2, list2) = (g.clone(), caption.clone(), list.clone());
+    let (g2, captions2, list2) = (g.clone(), captions.clone(), list.clone());
     ctl.listeners.borrow_mut().push(Box::new(move |ctl| {
         if !is_file {
             g2.set_description(Some(&glib::markup_escape_text(&format!("Not part of {}.", ctl.name()))));
         }
-        caption2.set_text(&lights_caption(ctl, &list2));
+        captions2.iter().for_each(|c| c.set_text(&lights_caption(ctl, &list2)));
     }));
     let bright = ScaleRow::new(
         &page,
@@ -1573,8 +1595,13 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     ring_labels.append(&gtk::Label::builder().label("Left stick").css_classes(["caption", "dim-label"]).build());
     ring_labels.append(&gtk::Label::builder().label("Right stick").css_classes(["caption", "dim-label"]).build());
     rings_box.append(&ring_labels);
+    rings_box.append(&captions[1]);
     let custom = group("Lights", "Click a light to select it; Ctrl+click adds more.");
     custom.add(&rings_box);
+    // As high as the higher one: the list of the effects below it must not move away under the pointer.
+    let lights_view = gtk::Stack::new();
+    lights_view.add_child(&picture);
+    lights_view.add_child(&custom);
     let sel_g = group("Color of the selected lights", "Select one or more lights first.");
     let p = page.clone();
     let sel_btn = crate::wheel::ColourPick::new("Color of the selected lights", move || p.follows_drag());
@@ -1641,21 +1668,23 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
 
     {
         let (page, c) = (page.clone(), Rc::downgrade(ctl));
-        let (dr, hr, sr, pic) = (dyn_g.clone(), hot_g.clone(), speed_g.clone(), art);
-        let (sg, cu, tl) = (sel_g.clone(), custom.clone(), tools.clone());
+        let (dr, hr, sr, pic) = (dyn_g.clone(), hot_g.clone(), speed_g.clone(), picture);
+        let (sg, cu, tl, view) = (sel_g.clone(), custom, tools.clone(), lights_view.clone());
         let update = move |list: &EffectList| {
             let is = |x: LedEffect| list.chosen() == Choice::Led(x);
             dr.set_visible(is(LedEffect::Dynamic));
             hr.set_visible(is(LedEffect::Hotwheel));
             sr.set_visible(is(LedEffect::Hotwheel));
             sg.set_visible(is(LedEffect::Custom));
-            cu.set_visible(is(LedEffect::Custom));
             tl.set_visible(is(LedEffect::Custom));
-            // Its own two rings show the lights already; the caption is about them too.
-            pic.set_visible(!is(LedEffect::Custom));
-            caption.set_margin_top(if is(LedEffect::Custom) { 12 } else { 0 });
+            // Its own two rings show the lights already.
+            if is(LedEffect::Custom) {
+                view.set_visible_child(&cu);
+            } else {
+                view.set_visible_child(&pic);
+            }
             if let Some(c) = c.upgrade() {
-                caption.set_text(&lights_caption(&c, list));
+                captions.iter().for_each(|l| l.set_text(&lights_caption(&c, list)));
             }
         };
         update(&list);
@@ -1778,15 +1807,17 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
             Ok(cmds)
         },
     );
-    let left: Vec<&gtk::Widget> = vec![picture.upcast_ref(), custom.upcast_ref(), g.upcast_ref()];
+    let left: Vec<&gtk::Widget> = vec![lights_view.upcast_ref(), g.upcast_ref()];
     let mut right: Vec<&gtk::Widget> =
         vec![dyn_g.upcast_ref(), hot_g.upcast_ref(), speed_g.upcast_ref(), sel_g.upcast_ref(), tools.upcast_ref()];
+    let mut last = None;
     if let Some(extra) = &extra {
         let [ring_light, home_led] = extra.groups();
-        // In a narrow window the right column comes last: the settings of the chosen effect go before the Home LED.
-        right.extend([ring_light.upcast_ref::<gtk::Widget>(), home_led.upcast_ref()]);
+        right.push(ring_light.upcast_ref());
+        // Like the effect it counts for the whole controller. In a narrow window the settings of the effect go before it.
+        last = Some(home_led.upcast_ref());
     }
-    let page = columns(&left, &right);
+    let page = columns_of(1100, &left, &right, last);
     if let Some(extra) = extra {
         page.connect_map(move |_| extra.opened());
     }
@@ -1847,8 +1878,24 @@ impl<T: PartialEq + Copy + 'static> MotionCombo<T> {
 
 fn motion(ctl: &Rc<Ctl>) -> gtk::Widget {
     let page = EditPage::new(ctl, "motion");
-    // The picture marks the stick that follows the tilt.
+    // The picture marks the stick that follows the tilt, and shows how it moves.
     let (card, art) = art_card(ctl);
+    // The controller never uses a profile that is only on this computer.
+    if matches!(ctl.target, Target::Slot(_)) {
+        let live = crate::live::Live::new(ctl);
+        live.picture(&art, |_| {}); // both sticks are in this view
+        let caption = gtk::Label::builder()
+            .wrap(true)
+            .xalign(0.0)
+            .css_classes(["dim-label", "caption"])
+            .margin_start(12)
+            .margin_end(12)
+            .margin_bottom(12)
+            .build();
+        live.motion_caption(&caption);
+        card.set_orientation(gtk::Orientation::Vertical);
+        card.append(&caption);
+    }
 
     let g = group("Motion control", "Each profile has its own motion settings.");
     let on = switch_row("Use motion control", "Steer a stick by tilting the controller.");
@@ -2078,6 +2125,8 @@ struct KeepCopy {
     slot: Option<usize>,
     /// What it held when the question was asked.
     asked: Option<Result<Option<Slot>, String>>,
+    /// The next question starts with the choice of this one.
+    remember: bool,
 }
 
 impl KeepCopy {
@@ -2092,8 +2141,16 @@ impl KeepCopy {
         let row = adw::SwitchRow::builder().title("Keep a copy on this computer").active(true).build();
         let list = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).build();
         list.append(&row);
-        let mut keep = KeepCopy { row, list, slot, asked: None };
+        let mut keep = KeepCopy { row, list, slot, asked: None, remember: false };
         keep.set_slot(ctl, slot);
+        keep
+    }
+
+    /// For deleting one profile: the switch is as it was the last time. All other questions start with a copy, because
+    /// there the loss is easier to miss.
+    fn deleted(ctl: &Ctl, slot: usize) -> KeepCopy {
+        let keep = KeepCopy { remember: true, ..KeepCopy::new(ctl, Some(slot)) };
+        keep.row.set_active(library::copy_on_delete());
         keep
     }
 
@@ -2115,6 +2172,9 @@ impl KeepCopy {
     /// Saves the copies if wanted, then runs `then`; not if one of them could not be saved, or if the slot
     /// does not hold what the question was about any more.
     fn run(&self, ctl: &Rc<Ctl>, then: impl FnOnce(&Rc<Ctl>) + 'static) {
+        if self.remember && self.row.get_visible() {
+            library::set_copy_on_delete(self.row.is_active());
+        }
         let (slot, asked) = (self.slot, self.asked.clone());
         let same = move |ctl: &Ctl| {
             let same = slot.is_none_or(|n| asked.is_some() && ctl.known.slot(n) == asked);
@@ -2207,8 +2267,8 @@ struct ProfileRow {
     check: gtk::Image,
     create: gtk::Button,
     activate: gtk::Button,
+    edit: gtk::Button,
     more: gtk::MenuButton,
-    arrow: gtk::Image,
 }
 
 fn check_mark() -> gtk::Image {
@@ -2218,8 +2278,9 @@ fn check_mark() -> gtk::Image {
     check
 }
 
-fn row_arrow() -> gtk::Image {
-    gtk::Image::from_icon_name("go-next-symbolic")
+/// Opens the profile of a row, like a click on the row itself.
+fn edit_button() -> gtk::Button {
+    gtk::Button::builder().label("Edit").valign(gtk::Align::Center).tooltip_text("Open this profile to edit it").build()
 }
 
 /// A page that hides the main buttons of its rows when it is narrow (see [`main_button`]).
@@ -2238,12 +2299,16 @@ pub fn rows_page() -> adw::BreakpointBin {
 /// Adds the main button of a row; on a narrow [`rows_page`] the name needs the space, and the
 /// row's More menu offers the action instead.
 pub fn main_button(bin: &adw::BreakpointBin, row: &adw::ActionRow, button: &impl IsA<gtk::Widget>) {
+    row.add_suffix(&unless_narrow(bin, button));
+}
+
+fn unless_narrow(bin: &adw::BreakpointBin, button: &impl IsA<gtk::Widget>) -> adw::Bin {
     let holder = adw::Bin::builder().child(button).build();
     bin.bind_property("current-breakpoint", &holder, "visible")
         .transform_to(|_, narrow: Option<adw::Breakpoint>| Some(narrow.is_none()))
         .sync_create()
         .build();
-    row.add_suffix(&holder);
+    holder
 }
 
 /// An entry of a menu and what it does.
@@ -2297,10 +2362,13 @@ fn profiles(ctl: &Rc<Ctl>) -> gtk::Widget {
     none_row.add_prefix(&none_check);
     let none_btn = gtk::Button::builder().label("Activate").valign(gtk::Align::Center).build();
     none_row.add_suffix(&none_btn);
-    // Nothing to open here: only the space of the arrow, so that the buttons line up.
-    let none_arrow = row_arrow();
-    fade(&none_arrow, false);
-    none_row.add_suffix(&none_arrow);
+    // Nothing to edit here: only the space of the two buttons of the other rows, so that all line up.
+    let [edits, mores] = [(); 2].map(|()| gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal));
+    let [no_edit, no_more] = [(); 2].map(|()| gtk::Box::new(gtk::Orientation::Horizontal, 0));
+    main_button(&bin, &none_row, &no_edit);
+    none_row.add_suffix(&no_more);
+    edits.add_widget(&no_edit);
+    mores.add_widget(&no_more);
     g.add(&none_row);
     {
         let c = Rc::downgrade(ctl);
@@ -2342,29 +2410,41 @@ fn profiles(ctl: &Rc<Ctl>) -> gtk::Widget {
             activate.connect_clicked(move |_| run());
             let run = act(create_profile);
             create.connect_clicked(move |_| run());
-            let run = act(|c, i| (c.open)(Target::Slot(i), None));
+            let open = act(|c, i| (c.open)(Target::Slot(i), None));
+            let run = open.clone();
             row.connect_activated(move |_| run());
-            let (btn, rename, copy, delete) =
-                (activate.clone(), act(rename_dialog), act(copy_dialog), act(delete_dialog));
+            let edit = edit_button();
+            let run = open.clone();
+            edit.connect_clicked(move |_| run());
+            let (btn, edit_btn) = (activate.clone(), edit.clone());
+            let (rename, copy, delete) = (act(rename_dialog), act(copy_dialog), act(delete_dialog));
             let more = more_button(move || {
                 let mut first = vec![
                     entry("Rename\u{2026}", rename.clone()),
                     entry("Save to this computer", save.clone()),
                     entry("Copy to\u{2026}", copy.clone()),
                 ];
-                // Its button is not shown in a narrow window.
+                // Their buttons are not shown in a narrow window.
+                if !edit_btn.is_mapped() {
+                    first.insert(0, entry("Edit", open.clone()));
+                }
                 if btn.get_visible() && !btn.is_mapped() {
                     first.insert(0, entry(btn.label().unwrap_or_default(), make_active.clone()));
                 }
                 vec![(None, first), (None, vec![entry("Delete\u{2026}", delete.clone())])]
             });
-            let arrow = row_arrow();
             main_button(&bin, &row, &activate);
-            row.add_suffix(&create);
+            // One of the two is shown, in the same place.
+            let place = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            place.append(&create);
+            place.append(&unless_narrow(&bin, &edit));
+            row.add_suffix(&place);
             row.add_suffix(&more);
-            row.add_suffix(&arrow);
+            edits.add_widget(&create);
+            edits.add_widget(&edit);
+            mores.add_widget(&more);
             g.add(&row);
-            ProfileRow { row, check, create, activate, more, arrow }
+            ProfileRow { row, check, create, activate, edit, more }
         })
         .collect();
 
@@ -2418,17 +2498,17 @@ fn profiles(ctl: &Rc<Ctl>) -> gtk::Widget {
             r.create.set_visible(!valid);
             r.activate.set_visible(valid && (!active || ctl.known.can_keep()));
             let (label, tip) = if active {
-                ("Keep active", "Keep this the active profile when the controller is switched off")
+                ("Make permanent", "Keep this the active profile when the controller is switched off")
             } else {
                 ("Activate", "Make this the active profile on the controller")
             };
             r.activate.set_label(label);
             r.activate.set_tooltip_text(Some(tip));
-            r.more.set_visible(valid);
-            fade(&r.arrow, valid);
+            r.edit.set_visible(valid);
+            fade(&r.more, valid);
         }
     }));
-    let groups = columns_of(1100, &[g.upcast_ref(), lib.group.upcast_ref(), lib.macros.group.upcast_ref()], &[]);
+    let groups = columns_of(1100, &[g.upcast_ref(), lib.group.upcast_ref(), lib.macros.group.upcast_ref()], &[], None);
     bin.set_child(Some(&groups));
     bin.upcast()
 }
@@ -2640,7 +2720,15 @@ impl Library {
             let slots = to_slot.clone();
             set_menu(&put, move || vec![(None, slots())]);
             main_button(&self.bin, &row, &put);
-            let (l, e2, p) = (Rc::downgrade(self), e.clone(), put.clone());
+            let edit = edit_button();
+            main_button(&self.bin, &row, &edit);
+            let open = {
+                let (open, e) = (self.open.clone(), e.clone());
+                move || open(Target::File(Box::new(e.clone())), None)
+            };
+            let run = open.clone();
+            edit.connect_clicked(move |_| run());
+            let (l, e2, p, run) = (Rc::downgrade(self), e.clone(), put.clone(), open.clone());
             row.add_suffix(&more_button(move || {
                 let act = |f: fn(&Rc<Library>, &library::Entry)| {
                     let (l, e) = (l.clone(), e2.clone());
@@ -2654,16 +2742,16 @@ impl Library {
                 if !p.is_mapped() && p.is_sensitive() {
                     all.push((Some("Put on controller"), to_slot()));
                 }
-                all.push((
-                    None,
-                    vec![entry("Export\u{2026}", act(Library::export)), entry("Rename\u{2026}", act(Library::rename))],
-                ));
+                let mut more =
+                    vec![entry("Export\u{2026}", act(Library::export)), entry("Rename\u{2026}", act(Library::rename))];
+                if !edit.is_mapped() {
+                    more.insert(0, entry("Edit", run.clone()));
+                }
+                all.push((None, more));
                 all.push((None, vec![entry("Delete\u{2026}", act(Library::delete))]));
                 all
             }));
-            row.add_suffix(&row_arrow());
-            let open = self.open.clone();
-            row.connect_activated(move |_| open(Target::File(Box::new(e.clone())), None));
+            row.connect_activated(move |_| open());
             rows.push(row);
         }
         if bad > 0 {
@@ -2901,7 +2989,7 @@ fn delete_dialog(ctl: &Rc<Ctl>, slot: usize) {
     };
     // The heading names the profile as the lists do ("Profile 1: GTA"), not only its number.
     let title = slot_titles(ctl).swap_remove(slot);
-    let keep = KeepCopy::new(ctl, Some(slot));
+    let keep = KeepCopy::deleted(ctl, slot);
     confirm_keep(ctl, keep, &format!("Delete \"{title}\"?"), &body, "Delete", move |c| {
         c.run("Deleting", vec![commands::profile_delete(slot)], true, |ctl, res| {
             if report(ctl, &res, "Profile deleted.") {

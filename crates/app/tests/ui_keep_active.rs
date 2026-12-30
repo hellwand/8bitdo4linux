@@ -27,10 +27,10 @@ fn a_profile_that_is_active_for_now_can_be_kept() {
     app.back();
     assert!(says(racing).starts_with(UNTIL_OFF));
     let before = commits();
-    app.click("Keep active");
+    app.click("Make permanent");
     assert_eq!(commits(), before + 1, "saved to the flash");
     assert!(says(racing).starts_with("Active on the controller"));
-    assert!(!app.shows("Keep active"));
+    assert!(!app.shows("Make permanent"));
 
     // Another one was only looked at: the one that is kept needs nothing.
     app.open(gta);
@@ -54,17 +54,17 @@ fn a_profile_that_is_active_for_now_can_be_kept() {
     assert!(says(racing).starts_with(UNTIL_OFF));
     app.request(["settings", "led", "off"].map(str::to_owned).to_vec());
     pump(2500);
-    assert!(says(racing).starts_with(UNTIL_OFF) && app.shows("Keep active"));
+    assert!(says(racing).starts_with(UNTIL_OFF) && app.shows("Make permanent"));
 
     // The one in the flash is active again, whoever chose it.
     app.request(eightbitdo4linux_app::commands::profile_activate(Some(0), false));
     pump(1500);
-    assert!(!app.shows(UNTIL_OFF) && !app.shows("Keep active"));
+    assert!(!app.shows(UNTIL_OFF) && !app.shows("Make permanent"));
 
     // A daemon that cannot know says neither, but it can be saved.
     app.request(["mock", "restart"].map(str::to_owned).to_vec());
     pump(1500);
     assert!(says(gta).starts_with("Active on the controller"));
-    app.click("Keep active");
-    assert!(!app.shows("Keep active"));
+    app.click("Make permanent");
+    assert!(!app.shows("Make permanent"));
 }

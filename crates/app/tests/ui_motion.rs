@@ -33,6 +33,10 @@ fn only_what_the_user_changes_is_written() {
     app.open("Profile 1: GTA");
     app.section("motion");
     assert_eq!(shown(), is("Off", "Share"));
+    // The picture shows how the stick moves, and the controller is only asked for that while the page is open.
+    let watching = || app.request(["mock", "watching"].map(str::to_owned).to_vec());
+    assert!(app.shows("tilt the controller: the stick moves here"));
+    assert_eq!(watching(), 1);
     switch(false);
     switch(true);
     assert_eq!(shown(), is("Off", "Share"));
@@ -43,6 +47,8 @@ fn only_what_the_user_changes_is_written() {
     assert_eq!((m.enabled(), m.target, m.button), (true, MotionTarget::Off, Output::Share));
     assert_ne!(m.sensitivity, 5);
     app.back();
+    pump(500);
+    assert_eq!(watching(), 0);
 
     app.open("Profile 2: Racing");
     app.section("motion");

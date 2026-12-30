@@ -44,6 +44,31 @@ fn data_dir() -> PathBuf {
     gtk::glib::user_data_dir().join("8bitdo4linux")
 }
 
+/// What the app remembers of its own dialogs.
+fn choices_path() -> PathBuf {
+    gtk::glib::user_config_dir().join("8bitdo4linux").join("app.ini")
+}
+
+const COPY_ON_DELETE: (&str, &str) = ("dialogs", "copy-on-delete");
+
+/// Was a copy wanted the last time that a profile of the controller was deleted? Yes if nobody was asked yet.
+pub fn copy_on_delete() -> bool {
+    let file = gtk::glib::KeyFile::new();
+    let read = file.load_from_file(choices_path(), gtk::glib::KeyFileFlags::NONE);
+    read.and_then(|()| file.boolean(COPY_ON_DELETE.0, COPY_ON_DELETE.1)).unwrap_or(true)
+}
+
+/// Not worth a message to the user if it fails: the next question starts with a copy.
+pub fn set_copy_on_delete(on: bool) {
+    let (path, file) = (choices_path(), gtk::glib::KeyFile::new());
+    let _ = file.load_from_file(&path, gtk::glib::KeyFileFlags::KEEP_COMMENTS); // there may be none yet
+    file.set_boolean(COPY_ON_DELETE.0, COPY_ON_DELETE.1, on);
+    let saved = create_dir(path.parent().unwrap()).and_then(|()| file.save_to_file(&path).map_err(|e| e.to_string()));
+    if let Err(e) = saved {
+        eprintln!("{}: {e}", path.display());
+    }
+}
+
 /// The folder of the profiles (created on first save).
 pub fn dir() -> PathBuf {
     data_dir().join("profiles")

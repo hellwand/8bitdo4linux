@@ -90,6 +90,22 @@ fn pressed_caption(live: bool, active: Active, editing_active: bool, dirty: bool
     )
 }
 
+/// The caption under the picture of the Motion page. The controller reports the stick only, not what moved it.
+fn motion_caption(live: bool, active: Active, editing_active: bool, dirty: bool) -> String {
+    if !live {
+        return "No live input from the controller.".into();
+    }
+    let which = match active {
+        _ if editing_active && dirty => " Your changes count once they are applied.".into(),
+        Active::Slot(a) if !editing_active => format!(" This is {a}, the active profile, not the one you are editing."),
+        Active::None => " No profile is active, so motion control is off.".into(),
+        _ => String::new(),
+    };
+    format!(
+        "Use the activation button and tilt the controller: the stick moves here as games see it, also when you move it by hand.{which}"
+    )
+}
+
 /// The caption under the picture of the Overview. No profile is edited there.
 fn overview_caption(live: bool, active: Active, _: bool, _: bool) -> String {
     if !live {
@@ -326,6 +342,10 @@ impl Live {
     /// The caption of [`Live::picture`].
     pub fn picture_caption(&self, label: &gtk::Label) {
         self.caption_in(label.clone(), pressed_caption);
+    }
+
+    pub fn motion_caption(&self, label: &gtk::Label) {
+        self.caption_in(label.clone(), motion_caption);
     }
 
     pub fn overview_caption(&self, label: &gtk::Label) {

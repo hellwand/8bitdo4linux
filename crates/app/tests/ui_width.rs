@@ -20,6 +20,25 @@ fn pump(ms: u64) {
     }
 }
 
+/// Where the visible group with this title is in the window.
+fn place(win: &gtk::Widget, title: &str) -> (f32, f32) {
+    fn find(w: &gtk::Widget, title: &str) -> Option<gtk::Widget> {
+        if w.is_mapped() && w.downcast_ref::<adw::PreferencesGroup>().is_some_and(|g| g.title() == title) {
+            return Some(w.clone());
+        }
+        let mut c = w.first_child();
+        while let Some(w) = c {
+            if let Some(g) = find(&w, title) {
+                return Some(g);
+            }
+            c = w.next_sibling();
+        }
+        None
+    }
+    let b = find(win, title).unwrap_or_else(|| panic!("no group {title}")).compute_bounds(win).unwrap();
+    (b.x(), b.y())
+}
+
 /// By how much the content of the visible pages needs more width than they have. `adw::BreakpointBin` cuts
 /// off what is too wide and gives only a warning.
 fn overflow(w: &gtk::Widget) -> i32 {
@@ -76,6 +95,18 @@ fn no_page_is_cut_off_at_any_width() {
                 let by = overflow(win.upcast_ref());
                 if by > 0 {
                     cut.push(format!("{page} at {width}: {by} px"));
+                }
+            }
+            // The Home LED is for the whole controller, like the effect: below it, so that the page stays short. In a
+            // narrow window it must not come between the effect and its settings.
+            if *page == "lighting" {
+                for (width, beside) in [(1400, true), (400, false), (1400, true)] {
+                    win.set_default_size(width, 800);
+                    pump(300);
+                    let [effect, colors, home] =
+                        ["Whole controller", "Colors", "Home LED"].map(|t| place(win.upcast_ref(), t));
+                    assert_eq!((home.0 == effect.0, home.0 < colors.0), (true, beside), "at {width}");
+                    assert!(home.1 > effect.1 && (beside || home.1 > colors.1), "at {width}");
                 }
             }
         }
