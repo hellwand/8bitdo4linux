@@ -711,6 +711,13 @@ impl Lighting {
         }
     }
 
+    /// For these wheel colours at brightness `v`: what they and the brightness have to be so that the light
+    /// `c` is possible too, if it is brighter than `v`. The light of the others stays exactly the same.
+    pub fn room_for(&self, v: u8, c: (u8, u8, u8)) -> Option<(Lighting, u8)> {
+        let top = c.0.max(c.1).max(c.2);
+        (top > v).then(|| (self.scaled(v, 255).scaled(255, top), top))
+    }
+
     pub fn of(s: &Slot) -> Lighting {
         Lighting {
             dynamic: (s.dynamic.colour.rgb(), s.dynamic.background.rgb()),
@@ -732,6 +739,18 @@ pub fn factory_on_wheel((r, g, b): (u8, u8, u8), v: u8, factory_v: u8) -> (u8, u
     let den = u32::from(v.max(factory_v).max(1));
     let ch = |c: u8| ((u32::from(c) * 255 + den / 2) / den).min(255) as u8;
     (ch(r), ch(g), ch(b))
+}
+
+/// The light of a wheel colour at brightness `v`, as [`Lighting::scaled`] sends it.
+pub fn dimmed(c: (u8, u8, u8), v: u8) -> (u8, u8, u8) {
+    let dim = |c: u8| ((u16::from(c) * u16::from(v) + 127) / 255) as u8;
+    (dim(c.0), dim(c.1), dim(c.2))
+}
+
+/// The wheel colour that gives exactly the light `c` at brightness `v`, which must not be below its
+/// brightest channel, see [`Lighting::room_for`].
+pub fn typed_on_wheel(c: (u8, u8, u8), v: u8) -> (u8, u8, u8) {
+    factory_on_wheel(c, v, 0)
 }
 
 /// Do two wheel colours give different light at brightness `v`? One step per channel is rounding.
@@ -1331,6 +1350,30 @@ mod tests {
             assert_eq!(dim.scaled(255, b).scaled(b, 255), dim, "brightness {v}");
         }
         assert_eq!(Lighting::of(&default_slot(0)).brightness(), 0xCC, "factory colours top out at 80 %");
+    }
+
+    /// Why: the user types the value that the controller has to get, not one near it, and no light that
+    /// was not touched may change.
+    #[test]
+    fn a_typed_colour_is_sent_exactly_and_leaves_the_other_lights() {
+        let mut wheels = Lighting::of(&default_slot(0));
+        wheels.dynamic = ((255, 165, 0), (139, 0, 255));
+        wheels.hotwheel = ((255, 255, 255), (0, 0, 0));
+        for (i, c) in wheels.single.iter_mut().enumerate() {
+            *c = (255, (i * 11) as u8, 255 - i as u8);
+        }
+        for v in 1..=255u8 {
+            let light = wheels.scaled(v, 255);
+            for x in 0..=255u8 {
+                let c = (x, x / 3, x.saturating_sub(1));
+                let (mut on, now) = wheels.room_for(v, c).unwrap_or((wheels, v));
+                assert_eq!(now, v.max(x), "the slider only goes up, and only as far as needed");
+                assert_eq!(on.scaled(now, 255), light, "{c:?} at {v}: the others");
+                on.single[5] = typed_on_wheel(c, now);
+                assert_eq!(on.scaled(now, 255).single[5], c, "at {v}");
+                assert_eq!(dimmed(on.single[5], now), c, "the field shows what is sent");
+            }
+        }
     }
 
     /// The wheels hold full-brightness colours, the factory colours are at 80 %: compared as they

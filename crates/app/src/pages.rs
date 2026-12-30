@@ -1599,6 +1599,7 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
         let update = move || {
             let any = r.any_selected();
             b.set_pickable(any);
+            b.set_blank(!any || r.is_mixed());
             sg.set_description(Some(if any {
                 "Click or drag in the wheel."
             } else {
@@ -1705,18 +1706,43 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
     let (list1, extra1) = (list.clone(), extra.clone());
     let (db1, dbb1, hb1, hbb1, sp1, rg1) =
         (dyn_btn.clone(), dyn_bg_btn.clone(), hot_btn.clone(), hot_bg_btn.clone(), speed.clone(), rings.clone());
-    let (db2, dbb2, hb2, hbb2, sp2, rg2) = (dyn_btn, dyn_bg_btn, hot_btn, hot_bg_btn, speed, rings);
-    let (br1, br2) = (bright.clone(), bright);
-    // What the page would write.
-    let current = Rc::new(move || {
-        model::Lighting {
-            dynamic: (db2.rgb(), dbb2.rgb()),
-            hotwheel: (hb2.rgb(), hbb2.rgb()),
-            speed: sp2.get(),
-            single: rg2.colours(),
-        }
-        .scaled(br2.get().max(1), 255)
+    let (db2, dbb2, hb2, hbb2, sp2, rg2) =
+        (dyn_btn.clone(), dyn_bg_btn.clone(), hot_btn.clone(), hot_bg_btn.clone(), speed, rings);
+    let picks = [&dyn_btn, &dyn_bg_btn, &hot_btn, &hot_bg_btn, &sel_btn].map(Clone::clone);
+    let (br1, br2) = (bright.clone(), bright.clone());
+    // The colours as the wheels have them: the brightness is still to come.
+    let wheels = Rc::new(move || model::Lighting {
+        dynamic: (db2.rgb(), dbb2.rgb()),
+        hotwheel: (hb2.rgb(), hbb2.rgb()),
+        speed: sp2.get(),
+        single: rg2.colours(),
     });
+    let show = Rc::new(move |l: model::Lighting, v: u8| {
+        br1.set(f64::from(v));
+        db1.set(l.dynamic.0, false);
+        dbb1.set(l.dynamic.1, false);
+        hb1.set(l.hotwheel.0, false);
+        hbb1.set(l.hotwheel.1, false);
+        sp1.set(f64::from(l.speed));
+        rg1.set_colours(l.single);
+    });
+    for pick in picks {
+        let (br, wheels, show, b) = (bright.clone(), wheels.clone(), show.clone(), bright.clone());
+        pick.connect_light(
+            move |c| model::dimmed(c, b.get().max(1)),
+            move |pick, c| {
+                let mut v = br.get().max(1);
+                if let Some((l, up)) = wheels().room_for(v, c) {
+                    show(l, up);
+                    v = up;
+                }
+                pick.set(model::typed_on_wheel(c, v), true);
+            },
+        );
+        adj.connect_value_changed(move |_| pick.light_changed());
+    }
+    // What the page would write.
+    let current = Rc::new(move || wheels().scaled(br2.get().max(1), 255));
     let (current1, filled) = (current.clone(), Cell::new(false));
     page.set_hooks(
         move |ctl| {
@@ -1734,14 +1760,7 @@ fn lighting(ctl: &Rc<Ctl>) -> gtk::Widget {
                     return;
                 }
                 let v = model::brightness_shown(&dim);
-                let l = dim.scaled(255, v);
-                br1.set(f64::from(v));
-                db1.set(l.dynamic.0, false);
-                dbb1.set(l.dynamic.1, false);
-                hb1.set(l.hotwheel.0, false);
-                hbb1.set(l.hotwheel.1, false);
-                sp1.set(f64::from(l.speed));
-                rg1.set_colours(l.single);
+                show(dim.scaled(255, v), v);
             }
         },
         move |ctl| {

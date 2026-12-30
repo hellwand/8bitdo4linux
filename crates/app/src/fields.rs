@@ -37,8 +37,10 @@ fn watch_window(win: &gtk::Window) {
         if g.current_event().is_some_and(|e| e.surface() != win.surface()) {
             return;
         }
-        // The whole row belongs to its field, with the title and the - and + buttons.
-        let field = t.ancestor(adw::PreferencesRow::static_type()).or_else(|| t.parent());
+        // The whole row belongs to its field, with the title and the - and + buttons. A plain entry in a row
+        // is one of several things there.
+        let entry = t.parent().filter(|p| p.is::<gtk::Entry>());
+        let field = entry.or_else(|| t.ancestor(adw::PreferencesRow::static_type())).or_else(|| t.parent());
         let hit = win.pick(x, y, gtk::PickFlags::DEFAULT);
         if !field.is_some_and(|f| hit.is_some_and(|h| h == f || h.is_ancestor(&f))) {
             leave(&win);

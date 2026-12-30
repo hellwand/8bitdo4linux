@@ -158,6 +158,12 @@ impl Rings {
         (0..COUNT).find(|i| sel[*i]).map(|i| self.colours.borrow()[i])
     }
 
+    /// Do the selected lights have different colours?
+    pub fn is_mixed(&self) -> bool {
+        let (first, sel, all) = (self.selected_colour(), self.selected.borrow(), self.colours());
+        (0..COUNT).any(|i| sel[i] && Some(all[i]) != first)
+    }
+
     pub fn any_selected(&self) -> bool {
         self.selected.borrow().iter().any(|s| *s)
     }

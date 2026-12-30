@@ -14,7 +14,7 @@ use crate::client::RpcError;
 use crate::commands::{self, Args, Comparison, RingLight};
 use crate::device::{Ctl, EditPage, plain_row};
 use crate::firmware_update::sentence;
-use crate::model::{self, LED_CHOICES};
+use crate::model::{self, LED_CHOICES, dimmed};
 use crate::pages::{combo_row, confirm_dialog, full_text_value, group, problem_dialog};
 use crate::switch_off::{may_be_over, press_first};
 use crate::versions::Version;
@@ -233,11 +233,6 @@ fn split(c: Rgb) -> (Rgb, u8) {
     }
     let full = |c: u8| ((u16::from(c) * 255 + u16::from(v) / 2) / u16::from(v)) as u8;
     ((full(c.0), full(c.1), full(c.2)), v)
-}
-
-fn dimmed(c: Rgb, v: u8) -> Rgb {
-    let dim = |c: u8| ((u16::from(c) * u16::from(v) + 127) / 255) as u8;
-    (dim(c.0), dim(c.1), dim(c.2))
 }
 
 /// A background that is off gets this brightness when a color is chosen for it, or nothing would be seen of that.
@@ -495,6 +490,21 @@ impl Section {
                 s.edited();
             });
         }
+        // The first color is sent as it is, the second one with its own brightness. That of the whole effect is a
+        // setting of its own, on the command line too, and in no color.
+        let (background, w) = (self.background.scale.clone(), Rc::downgrade(self));
+        self.picks[1].connect_light(
+            move |c| dimmed(c, background.value().round() as u8),
+            move |pick, c| {
+                let Some(s) = w.upgrade() else { return };
+                let (full, v) = split(c);
+                pick.set(full, false); // not as the user: black has to stay black
+                s.background.scale.set_value(f64::from(v));
+                s.edited();
+            },
+        );
+        let pick = Rc::downgrade(&self.picks[1]);
+        self.background.scale.connect_value_changed(move |_| pick.upgrade().iter().for_each(|p| p.light_changed()));
         let s = Rc::downgrade(self);
         self.list.connect_changed(move |list, by_user| {
             let Some(s) = s.upgrade() else { return };

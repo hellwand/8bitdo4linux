@@ -1,7 +1,8 @@
 //! A colour picker for LED colours, shown on the page: a colour wheel (hue around, saturation towards the
 //! edge) and the vendor app's pure presets. The wheel picks full-brightness colours only: the
 //! lights mix red, green and blue additively, and how bright they shine is the Brightness slider's
-//! job (see `model::Lighting::brightness`).
+//! job (see `model::Lighting::brightness`). The text field shows and takes the light as it is sent, with
+//! the brightness in it.
 
 use std::cell::{Cell, RefCell};
 use std::f64::consts::PI;
@@ -11,6 +12,31 @@ use gtk::prelude::*;
 
 pub type Rgb = (u8, u8, u8);
 type SetHook = Box<dyn Fn(Rgb, bool)>;
+/// From a colour on the wheel to the light that is sent.
+type Light = Box<dyn Fn(Rgb) -> Rgb>;
+/// Takes a light that was typed.
+type Take = Box<dyn Fn(&ColourPick, Rgb)>;
+
+/// The colour in `#RRGGBB`, `RRGGBB`, `#RGB` or `RGB`.
+pub fn parse_hex(text: &str) -> Option<Rgb> {
+    let t = text.trim();
+    let t = t.strip_prefix('#').unwrap_or(t);
+    // Checked first: the number parser would also take a sign.
+    if !t.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let n = u32::from_str_radix(t, 16).ok()?;
+    let ch = |shift: u32| (n >> shift) as u8;
+    match t.len() {
+        6 => Some((ch(16), ch(8), ch(0))),
+        3 => Some(((ch(8) & 15) * 17, (ch(4) & 15) * 17, (ch(0) & 15) * 17)),
+        _ => None,
+    }
+}
+
+pub fn hex((r, g, b): Rgb) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
 
 /// Hue (0..1, 0 = red) and saturation (0..1) at full brightness to RGB.
 pub fn hs_to_rgb(h: f64, s: f64) -> Rgb {
@@ -52,7 +78,7 @@ pub fn rgb_to_hs((r, g, b): Rgb) -> (f64, f64) {
 const SIZE: i32 = 164;
 
 pub struct ColourPick {
-    /// The wheel and the presets (the caller puts it on a card).
+    /// The wheel, the presets and the text field (the caller puts it on a card).
     pub panel: gtk::Box,
     wheel: gtk::DrawingArea,
     rgb: Cell<Rgb>,
@@ -63,6 +89,15 @@ pub struct ColourPick {
     on_set: RefCell<Vec<SetHook>>,
     /// Whether to report every movement of a drag too.
     live: Box<dyn Fn() -> bool>,
+    entry: gtk::Entry,
+    /// What the app has put into the field last.
+    shown: RefCell<String>,
+    /// The text from when the field got the focus, as long as it has it.
+    begun: RefCell<Option<String>>,
+    /// There is no single colour to show.
+    blank: Cell<bool>,
+    light: RefCell<Light>,
+    take: RefCell<Take>,
 }
 
 impl ColourPick {
@@ -71,6 +106,15 @@ impl ColourPick {
             gtk::DrawingArea::builder().content_width(SIZE).content_height(SIZE).halign(gtk::Align::Center).build();
         wheel.update_property(&[gtk::accessible::Property::Label(&format!("{name}: color wheel"))]);
         let panel = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).build();
+        let entry = gtk::Entry::builder()
+            .placeholder_text("#rrggbb")
+            .width_chars(9)
+            .max_width_chars(9)
+            .halign(gtk::Align::Center)
+            .margin_bottom(10)
+            .css_classes(["numeric"])
+            .build();
+        entry.update_property(&[gtk::accessible::Property::Label(&format!("{name}: hex color"))]);
         let pick = Rc::new(ColourPick {
             panel,
             wheel,
@@ -79,6 +123,12 @@ impl ColourPick {
             drag_start: Cell::new((0.0, 0.0)),
             on_set: RefCell::default(),
             live: Box::new(live),
+            entry,
+            shown: RefCell::default(),
+            begun: RefCell::default(),
+            blank: Cell::new(false),
+            light: RefCell::new(Box::new(|c| c)),
+            take: RefCell::new(Box::new(|p, c| p.set(c, true))),
         });
 
         let image = wheel_image();
@@ -134,12 +184,7 @@ impl ColourPick {
         });
         pick.wheel.add_controller(drag);
 
-        let presets = gtk::Box::builder()
-            .spacing(2)
-            .halign(gtk::Align::Center)
-            .margin_bottom(10)
-            .css_classes(["presets"])
-            .build();
+        let presets = gtk::Box::builder().spacing(2).halign(gtk::Align::Center).css_classes(["presets"]).build();
         for (rgb, name) in crate::model::LED_PRESETS {
             let dot = gtk::DrawingArea::builder().content_width(16).content_height(16).build();
             dot.set_draw_func(move |_, cr, w, h| {
@@ -165,7 +210,86 @@ impl ColourPick {
         pick.wheel.set_margin_top(14);
         pick.panel.append(&pick.wheel);
         pick.panel.append(&presets);
+        pick.panel.append(&pick.entry);
+
+        // Enter leaves the field too, see `fields`.
+        let focus = gtk::EventControllerFocus::new();
+        let w = Rc::downgrade(&pick);
+        focus.connect_enter(move |_| {
+            if let Some(p) = w.upgrade() {
+                p.begun.replace(Some(p.entry.text().into()));
+            }
+        });
+        let w = Rc::downgrade(&pick);
+        focus.connect_leave(move |_| {
+            if let Some(p) = w.upgrade() {
+                p.take_text();
+            }
+        });
+        pick.entry.add_controller(focus);
+        let w = Rc::downgrade(&pick);
+        pick.entry.connect_changed(move |e| {
+            let Some(p) = w.upgrade() else { return };
+            let wrong = parse_hex(&e.text()).is_none() && *e.text() != **p.shown.borrow();
+            if wrong {
+                e.add_css_class("error");
+            } else {
+                e.remove_css_class("error");
+            }
+            let state = if wrong { gtk::AccessibleInvalidState::True } else { gtk::AccessibleInvalidState::False };
+            e.update_state(&[gtk::accessible::State::Invalid(state)]);
+        });
+        pick.show_text(false);
         pick
+    }
+
+    /// The light that a colour of the wheel gives, if that is another one, and what a typed light changes.
+    /// `take` has to set the colour here too.
+    pub fn connect_light(&self, light: impl Fn(Rgb) -> Rgb + 'static, take: impl Fn(&ColourPick, Rgb) + 'static) {
+        *self.light.borrow_mut() = Box::new(light);
+        *self.take.borrow_mut() = Box::new(take);
+        self.show_text(false);
+    }
+
+    /// Call it when the light changes without the wheel.
+    pub fn light_changed(&self) {
+        self.show_text(false);
+    }
+
+    /// Leaves the field empty, for lights of different colours, until the user picks one.
+    pub fn set_blank(&self, blank: bool) {
+        self.blank.set(blank);
+        self.show_text(false);
+    }
+
+    fn light(&self) -> Rgb {
+        (self.light.borrow())(self.preview.get().unwrap_or(self.rgb.get()))
+    }
+
+    /// Text that is being typed stays, unless the user has picked something else since then.
+    fn show_text(&self, picked: bool) {
+        let typing = self.begun.borrow().is_some() && *self.entry.text() != **self.shown.borrow();
+        if typing && !picked {
+            return;
+        }
+        let text = if self.blank.get() { String::new() } else { hex(self.light()) };
+        self.shown.replace(text.clone());
+        if *self.entry.text() != *text {
+            self.entry.set_text(&text);
+        }
+    }
+
+    /// The field was left. Text that is the old one is no change, also if Escape has put it back. A page that
+    /// was locked took the focus away itself: the text may be only half of what the user wants.
+    fn take_text(&self) {
+        let text = self.entry.text();
+        let old = self.begun.take().is_some_and(|b| b == *text) || *text == **self.shown.borrow();
+        if let Some(c) = parse_hex(&text).filter(|_| !old && self.entry.is_sensitive())
+            && (self.blank.get() || c != self.light())
+        {
+            (self.take.borrow())(self, c);
+        }
+        self.show_text(true);
     }
 
     fn show_preview(&self, x: f64, y: f64) {
@@ -176,6 +300,8 @@ impl ColourPick {
         let rgb = hs_to_rgb(h, s);
         self.preview.set(Some(rgb));
         self.wheel.queue_draw();
+        self.blank.set(false);
+        self.show_text(true);
         if (self.live)() && rgb != self.rgb.get() {
             self.set(rgb, true);
         }
@@ -185,11 +311,16 @@ impl ColourPick {
     pub fn set(&self, rgb: Rgb, user: bool) {
         self.rgb.set(rgb);
         self.wheel.queue_draw();
+        if user {
+            self.blank.set(false);
+        }
+        self.show_text(user);
         self.on_set.borrow().iter().for_each(|f| f(rgb, user));
     }
 
-    /// Lets the user pick, or greys the wheel and presets out (other widgets on the panel stay).
+    /// Lets the user pick, or greys the wheel, presets and text field out (other widgets on the panel stay).
     pub fn set_pickable(&self, on: bool) {
+        self.entry.set_sensitive(on);
         let mut c = self.panel.first_child();
         while let Some(w) = c {
             if w == self.wheel.clone().upcast::<gtk::Widget>() || w.has_css_class("presets") {
@@ -254,5 +385,33 @@ mod tests {
         }
         assert_eq!(hs_to_rgb(0.0, 0.0), (255, 255, 255), "the centre is white");
         assert_eq!(rgb_to_hs((0, 0, 0)), (0.0, 0.0));
+    }
+
+    /// Why: a value from another program is pasted as it is; a wrong guess at half a value would change
+    /// the light.
+    #[test]
+    fn a_typed_color_is_read_in_every_usual_form_or_not_at_all() {
+        for t in ["#1aB2c3", "1Ab2C3", " #1ab2c3\n"] {
+            assert_eq!(parse_hex(t), Some((0x1a, 0xb2, 0xc3)), "{t}");
+        }
+        assert_eq!((parse_hex("#f0A"), parse_hex("f0a")), (Some((255, 0, 0xaa)), Some((255, 0, 0xaa))));
+        for t in [
+            "",
+            "#",
+            "#12",
+            "#1234",
+            "12345",
+            "#1234567",
+            "+12",
+            "+12345",
+            "##123",
+            "red",
+            "12 456",
+            "\u{e9}\u{e9}\u{e9}",
+        ] {
+            assert_eq!(parse_hex(t), None, "{t}");
+        }
+        assert_eq!(hex((0, 0x0a, 0xff)), "#000aff");
+        assert_eq!(parse_hex(&hex((1, 2, 3))), Some((1, 2, 3)));
     }
 }
